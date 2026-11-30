@@ -2,7 +2,7 @@ import { router } from "expo-router";
 import { Text, View, Pressable} from "react-native";
 import { useActiveStore } from "../../src/api";
 import { useSellerProducts } from "../../src/features/seller";
-import { Button, Card, Page, Pill, Section, colors, money, s } from "../../src/ui";
+import { Button, Card, Page, Pill, colors, money, s } from "../../src/ui";
 
 export default function SellerNegotiations() {
   const { store } = useActiveStore();
@@ -17,24 +17,21 @@ export default function SellerNegotiations() {
 
   return (
     <Page title="Negotiations">
-      <Section title="Active threads">
-        {mine.products.length === 0 ? (
-          <Card><Text style={s.muted}>No live products.</Text></Card>
-        ) : null}
-        {mine.products.map((product) => (
-          <Pressable key={product.id} onPress={() => openProduct(product)}>
-            <Card>
-              <View style={s.row}>
-                <View style={{ flex: 1 }}>
-                  <Text style={{ color: colors.ink, fontWeight: "800", fontSize: 17 }}>{product.shopItem}</Text>
-                </View>
-                <Pill active>{money(product.priceKobo)}</Pill>
+      {mine.products.length === 0 ? <Card><Text style={s.muted}>No active Negotiations.</Text></Card> : null}
+      {mine.products.map((product) => (
+        <Pressable key={product.id} onPress={() => openProduct(product)}>
+          <Card>
+            <View style={s.row}>
+              <View style={{ flex: 1 }}>
+                <Text style={{ color: colors.ink, fontWeight: "800", fontSize: 17 }}>{product.shopItem}</Text>
+                <Text style={s.muted}>{product.status}</Text>
               </View>
-              {product.status === "accepted" ? <Button title="View trip" secondary onPress={() => openProduct(product)} /> : null}
-            </Card>
-          </Pressable>
-        ))}
-      </Section>
+              <Pill active>{money(product.priceKobo)}</Pill>
+            </View>
+            {product.status === "accepted" ? <Button title="View Run" secondary onPress={() => openProduct(product)} /> : null}
+          </Card>
+        </Pressable>
+      ))}
     </Page>
   );
 }

@@ -32,12 +32,12 @@ export default function SignIn() {
     catch (error) { Alert.alert("Device key failed", error instanceof Error ? error.message : String(error)); }
     finally { setBusy(false); }
   };
-  if (!participant) return <Page eyebrow="SIGN IN" title="Welcome back"><Card><Text style={s.body}>Onboard first, or recover a participant on this device.</Text></Card></Page>;
+  if (!participant) return <Page title="Sign in"><Card><Text style={s.body}>No participant on this device.</Text></Card></Page>;
   return (
-    <Page eyebrow="SIGN IN" title={`Welcome back, ${participant.displayName}`}>
+    <Page title="Sign in">
       {problem ? <Card style={{ borderColor: colors.orange }}><Text style={s.body}>{problem}</Text></Card> : null}
       <Section title="Face sign-in">
-        <Text style={s.muted}>Consent biometric-capture-v2: captures are used for private liveness and 1:1 sign-in only. Login images are transit-only, are not sent to Smile ID, and are never used for 1:N search.</Text>
+        <Text style={s.muted}>biometric-capture-v2 · Seven fresh frames are used only for private liveness and 1:1 sign-in. Images are transit-only, never sent to Smile ID, and never used for 1:N search.</Text>
         <Button title={consented ? "✓ Consent recorded for this capture" : "I consent to biometric sign-in"} secondary onPress={() => setConsented(true)} />
         {!permission?.granted ? <Button title="Allow camera" onPress={requestPermission} /> : <>
           <View style={{ height: 240, overflow: "hidden", borderRadius: 18 }}><CameraView ref={camera} style={{ flex: 1 }} facing="front" /></View>

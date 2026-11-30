@@ -8,6 +8,7 @@ import {
   ClientCommandSchema,
   HandoffChallengeScannedSchema,
   HandoffConfirmedSchema,
+  HandoffInitiatedSchema,
   IntentPostedSchema,
   IntentRecordedSchema,
   KycVerificationResultSchema,
@@ -72,10 +73,10 @@ const run = {
   floorRateKobo: 180_000,
   delivery: { kind: "plus-code", plusCode: "6FR5+8X Lagos" },
   stops: [
-    { sellerName: "Amina's Fresh Store", exchangePoint: "Balogun Market, Stall B14", shopItems: ["Tomatoes"], status: "next" },
+    { sellerName: "Amina's Fresh Store", storeId: "store:amina", exchangePoint: "Balogun Market, Stall B14", shopItems: ["Tomatoes"], status: "next" },
   ],
   handoffs: [
-    { id: "handoff-1", type: "pickup", exchangePoint: "Balogun Market, Stall B14", counterparty: "Amina's Fresh Store", status: "pending", requestedAt: now - 40_000 },
+    { id: "handoff-1", type: "pickup", storeId: "store:amina", exchangePoint: "Balogun Market, Stall B14", counterparty: "Amina's Fresh Store", status: "pending", requestedAt: now - 40_000 },
   ],
 };
 
@@ -188,6 +189,7 @@ describe("cart family", () => {
       delivery: { kind: "plus-code", plusCode: "6FR5+8X Lagos" },
     });
     expect(plusCode.delivery.kind).toBe("plus-code");
+    expect(CheckoutRequestedSchema.parse({ ...plusCode, proposedDeliveryPriceKobo: 95_000 }).proposedDeliveryPriceKobo).toBe(95_000);
 
     const muster = CheckoutRequestedSchema.parse({
       type: "checkout.requested",
@@ -224,6 +226,25 @@ describe("run / handoff family", () => {
     const updated = roundTrip(RunUpdatedSchema, { type: "run.updated", run });
     expect(updated.run.status).toBe("collecting");
     expect(updated.run.stops[0]?.status).toBe("next");
+    expect(updated.run.stops[0]?.storeId).toBe("store:amina");
+    expect(updated.run.handoffs[0]?.storeId).toBe("store:amina");
+  });
+
+  it("keeps Store identity optional on legacy handoffs and carries it on initiation", () => {
+    const { storeId: _legacyStoreId, ...legacyHandoff } = run.handoffs[0]!;
+    expect(RunSchema.safeParse({ ...run, handoffs: [legacyHandoff] }).success).toBe(true);
+    const initiated = HandoffInitiatedSchema.parse({
+      type: "handoff.initiated",
+      handoffId: "handoff-1",
+      handoffType: "pickup",
+      runId: "run-1",
+      storeId: "store:amina",
+      exchangePointId: "Balogun Market, Stall B14",
+      counterparty: "Amina's Fresh Store",
+      requestedAt: now,
+      deadline: now + 180_000,
+    });
+    expect(initiated.storeId).toBe("store:amina");
   });
 
   it("parses an auto-confirmed handoff (buyer silence = consent)", () => {
@@ -231,10 +252,12 @@ describe("run / handoff family", () => {
       type: "handoff.confirmed",
       handoffId: "handoff-1",
       runId: "run-1",
+      storeId: "store:amina",
       confirmedAt: now + 3 * 60_000,
       autoConfirmed: true,
     });
     expect(confirmed.autoConfirmed).toBe(true);
+    expect(confirmed.storeId).toBe("store:amina");
   });
 
   it("rejects a QR scan without a handoff reference", () => {
@@ -277,6 +300,30 @@ describe("settlement family", () => {
       inputs: settlementInputs,
     });
     expect(settled.mode).toBe("completed");
+  });
+
+  it("round-trips the expired no-work Settlement and all additive hold/payable outcomes", () => {
+    const expired = SettlementReleasedSchema.parse({
+      type: "settlement.released",
+      runId: "run-expired",
+      buyerId: "buyer-1",
+      runnerId: "runner:unassigned",
+      mode: "expired",
+      sellers: [{ sellerId: "seller-1", amountKobo: 0 }],
+      runnerKobo: 0,
+      platformKobo: 0,
+      buyerRefundKobo: 250_500,
+      platformLossKobo: 0,
+      excessHoldRefundKobo: 500,
+      platformDeliveryPayableKobo: 0,
+      platformDeliveryRetainedKobo: 2_000,
+      releasedAt: now,
+      inputs: { ...settlementInputs, mode: "expired", buyerHoldKobo: 250_500 },
+    });
+    expect(expired.inputs.buyerHoldKobo).toBe(250_500);
+    expect(expired.excessHoldRefundKobo).toBe(500);
+    expect(expired.platformDeliveryPayableKobo).toBe(0);
+    expect(expired.platformDeliveryRetainedKobo).toBe(2_000);
   });
 
   it("rejects an unknown settlement mode", () => {

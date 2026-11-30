@@ -5,9 +5,9 @@ import type { SettlementOutcome } from "./settlement.js";
  *
  * Doctrine (ADR-0007/0008): the settlement function ALREADY ran — its
  * outcome IS the money decision. Dispatch is execution only: handing the
- * computed payout legs (seller payouts, runner payout, platform commission)
- * to the payment queue for the PSP abstraction to move. Nothing here
- * recomputes, rounds, or adjusts a single kobo.
+ * computed provider legs to the payment queue for the PSP abstraction to move.
+ * A platform-funded Runner/pool payable is manual and never becomes a provider
+ * leg (ADR-0037). Nothing here recomputes, rounds, or adjusts a single kobo.
  *
  * Vendor-neutral (ADR-0009): the wire speaks in accounts and references,
  * never in PSP shapes; the dispatcher implementation in apps/payments is
@@ -47,7 +47,7 @@ export function buildPaymentDispatchRequest(
       memo: "Seller settlement",
     });
   }
-  if (outcome.runnerKobo > 0) {
+  if (outcome.runnerKobo > 0 && outcome.platformDeliveryPayableKobo === undefined) {
     legs.push({
       account: "runner",
       partyId: context.runnerId,
@@ -79,10 +79,10 @@ export function buildPaymentDispatchRequest(
 
 /**
  * Buyer refunds are NOT dispatched as payout legs: they release against the
- * buyer's hold (ADR-0023). When the settlement outcome carries
- * buyerRefundKobo > 0 (aborts never refund fully — ADR-0008 — so this is
- * usually a partial amount), this builds the payment.refund-requested queue
- * message for the payments worker's refund rail. Returns null when the
+ * buyer's hold (ADR-0023). The amount already includes any explicit excess-hold
+ * component. Platform-funded aborts may refund the full actual buyer hold, but
+ * never platform funding (ADR-0037). This builds the payment.refund-requested
+ * queue message for the payments worker's refund rail and returns null when the
  * settlement refunds nothing.
  */
 export function buildPaymentRefundRequest(

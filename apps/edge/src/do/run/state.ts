@@ -4,11 +4,20 @@
  * (ADR-0010).
  */
 
-import type { HandoffType, Run } from "@market-runs/proto";
+import type {
+  HandoffType,
+  LocationFix,
+  Run,
+  RunRecipientSnapshot,
+  RunnerKind,
+  RunnerRiskAlert,
+} from "@market-runs/proto";
 
 export interface InternalHandoff {
   id: string;
   type: HandoffType;
+  /** Canonical pickup Store identity; legacy handoffs fall back to exchangePointId. */
+  storeId?: string;
   exchangePointId: string;
   counterparty: string;
   status: "pending" | "confirmed";
@@ -30,8 +39,8 @@ export interface SettlementConfig {
 
 export interface RunState {
   run?: Run;
-  /** Per-seller goods totals for the settlement function. */
-  legs: Array<{ sellerId: string; amountKobo: number }>;
+  /** Per-seller/store goods totals for the settlement function. */
+  legs: Array<{ sellerId: string; amountKobo: number; storeId?: string }>;
   settlementConfig?: SettlementConfig;
   /** Durable identities carried to settlement.released and run.retired. */
   buyerId?: string;
@@ -66,6 +75,25 @@ export interface RunState {
   disputeEvidenceRefs?: string[];
   /** Session-claimed runs keep enforcing a fresh fix during timer-driven auto-confirm. */
   locationRequired?: boolean;
+  /** Actual confirmed hold across initial checkout and any auction top-ups. */
+  buyerHoldKobo?: number;
+  proposedDeliveryPriceKobo?: number;
+  initialPaymentRefs?: string[];
+  auctionTopUps?: Record<string, number>;
+  pendingAuctionOfferId?: string;
+  platformDeliveryPayableCreatedAt?: number;
+  recipient?: RunRecipientSnapshot;
+  runnerKind?: RunnerKind;
+  runnerPoolId?: string;
+  runnerTelemetry?: {
+    location?: LocationFix;
+    heartbeatAt: number;
+    batteryLevel: number;
+    batteryObservedAt: number;
+  };
+  runnerRiskSnapshot?: { present: boolean; batteryPercent?: number | null };
+  riskAlerts?: RunnerRiskAlert[];
+  musterReceiptChallengeIssuedAt?: number;
   /** Deterministic-time seam: epoch offset added to Date.now(). 0 in production. */
   timeOffsetMs?: number;
 }

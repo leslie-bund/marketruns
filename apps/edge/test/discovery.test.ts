@@ -61,6 +61,31 @@ describe("MarketDO discovery read", () => {
     expect(lower.map((entry) => entry.intent.id)).toEqual(["disc-s-intent-tomato"]);
   });
 
+  it("uses the shared Shop Item normalization for Intent list, discovery, and seller media authorization", async () => {
+    const market = "disc-normalized";
+    await postIntent("disc-normalized-intent", market, "  Ｆｒｅｓｈ　Ｔｏｍａｔｏｅｓ  ", "buyer:ada");
+    const registered = await marketStub(market).fetch(internalPost("/store", {
+      type: "store.registered",
+      storeId: "disc-normalized-store",
+      market,
+      name: "Normalized Store",
+      sellerParticipantId: "seller:normalized",
+      exchangePoint: "Stall 1",
+      shopItems: ["fresh tomatoes"],
+    }));
+    expect(registered.status).toBe(200);
+    const scope = encodeURIComponent(" FRESH   TOMATOES ");
+
+    const listed = await marketStub(market).fetch(new Request(`http://do/intents?shopItems=${scope}`));
+    expect(((await listed.json()) as { intents: Array<{ id: string }> }).intents.map((intent) => intent.id)).toEqual(["disc-normalized-intent"]);
+    const discovered = await discovery(`/markets/${market}/discovery?shopItems=${scope}`);
+    expect(discovered.map((entry) => entry.intent.id)).toEqual(["disc-normalized-intent"]);
+    const media = await marketStub(market).fetch(new Request("http://do/intent-media/disc-normalized-intent", {
+      headers: { "x-resolved-participant-id": "seller:normalized", "x-resolved-participant-role": "seller" },
+    }));
+    expect(media.status).toBe(200);
+  });
+
   it("empty or absent scope returns nothing — discovery is the filtered pathway", async () => {
     const market = "disc-empty";
     await postIntent("disc-e-intent-1", market, "Tomatoes", "buyer:ada");

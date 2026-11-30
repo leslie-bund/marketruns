@@ -31,9 +31,9 @@ import { paymentNotification, type PaymentNotificationSink } from "./notificatio
  *   no hold   → the run settled without a gated collection (dev posture);
  *               acknowledged and logged, nothing to refund.
  *
- * Idempotency: refund ids are `refund:<settlementRecordId>` with a UNIQUE
- * settlement_record_id — one settlement refunds once; queue redelivery is a
- * no-op replay. Retry/backoff/DLQ posture matches dispatches (the consumer's
+ * Idempotency: refund ids are deterministic per Settlement and contributing
+ * hold, with a UNIQUE settlement/hold pair; queue redelivery is a no-op replay.
+ * Retry/backoff/DLQ posture matches dispatches (the consumer's
  * message.retry, the queue's max_retries + DLQ).
  */
 
@@ -91,7 +91,7 @@ export interface RefundExecutionResult {
 }
 
 export interface RefundStore {
-  /** Insert the pending row; returns false when the settlement already has one (replay). */
+  /** Insert the pending row; returns false when this settlement/hold allocation already exists. */
   insertPending(row: RefundRow): Promise<boolean>;
   bySettlementRecordId(settlementRecordId: string): Promise<RefundRow | null>;
   forSettlement(settlementRecordId: string): Promise<RefundRow[]>;
@@ -195,19 +195,34 @@ export async function handleRefundRequested(
   }
 
   let remainingKobo = value.amountKobo;
-  const planned = runHolds.map((hold) => {
-    const amountKobo = Math.min(remainingKobo, hold.amountKobo);
-    remainingKobo -= amountKobo;
-    return { hold, amountKobo };
-  });
-  if (remainingKobo > 0) planned[0] = { ...planned[0]!, amountKobo: planned[0]!.amountKobo + remainingKobo };
-
-  // One durable row per contributing hold. A retry skips committed rows, so a
-  // partial multi-hold failure can never repeat an earlier provider refund.
-  for (const { hold, amountKobo } of planned) {
-    if (amountKobo <= 0) continue;
+  const planned: Array<{
+    hold: HoldRow;
+    amountKobo: number;
+    availableKobo: number;
+    refundId: string;
+    existing: RefundRow | undefined;
+  }> = [];
+  for (const hold of runHolds) {
     const refundId = refundIdForSettlement(value.settlementRecordId, runHolds.length > 1 ? hold.id : undefined);
     const existing = existingRows.find((candidate) => candidate.id === refundId);
+    const committed = await refunds.committedForHold(hold.id);
+    const ownCommitment = existing && (existing.status === "processing" || existing.status === "completed") ? existing.amountKobo : 0;
+    const availableKobo = Math.max(0, hold.amountKobo - committed + ownCommitment);
+    const amountKobo = existing?.amountKobo ?? Math.min(Math.max(remainingKobo, 0), availableKobo);
+    remainingKobo -= amountKobo;
+    planned.push({ hold, amountKobo, availableKobo, refundId, existing });
+  }
+  if (remainingKobo < 0) throw new Error("idempotency conflict: stored refund allocations exceed the canonical refund");
+  if (remainingKobo > 0) {
+    const target = planned.find((entry) => !entry.existing || entry.existing.status === "pending" || entry.existing.status === "failed");
+    if (!target) throw new Error("idempotency conflict: canonical refund has no uncommitted hold allocation");
+    target.amountKobo += remainingKobo;
+  }
+
+  // One durable row per contributing hold. A retry keeps committed allocations
+  // unchanged and available funds exclude refunds committed by any Settlement.
+  for (const { hold, amountKobo, availableKobo, refundId, existing } of planned) {
+    if (amountKobo <= 0) continue;
     if (existing && (existing.holdId !== hold.id || existing.settlementRecordId !== value.settlementRecordId || existing.amountKobo !== amountKobo)) {
       throw new Error(`idempotency conflict: refund ${refundId} does not match the durable refund request`);
     }
@@ -252,8 +267,8 @@ export async function handleRefundRequested(
       message.retry({ delaySeconds: retryDelaySeconds(row.attempts + 1) });
     };
 
-    if (amountKobo > hold.amountKobo) {
-      await fail(`refund-exceeds-hold: ${value.amountKobo} kobo against ${runHolds.reduce((sum, candidate) => sum + candidate.amountKobo, 0)} kobo in holds`);
+    if (amountKobo > availableKobo) {
+      await fail(`refund-exceeds-hold: ${value.amountKobo} kobo against ${runHolds.reduce((sum, candidate) => sum + candidate.amountKobo, 0)} kobo in holds with prior commitments`);
       return;
     }
     if (gateway === null) {

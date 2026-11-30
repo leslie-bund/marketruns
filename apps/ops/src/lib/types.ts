@@ -54,14 +54,37 @@ export interface OpsMarket {
   updatedAt?: string;
 }
 
-export type RunStatus = "unassigned" | "assigned" | "collecting" | "delivering" | "delivered" | "closed" | "aborted";
+export type RunStatus = "unassigned" | "assigned" | "collecting" | "delivering" | "delivered" | "closed" | "aborted" | "expired";
+
+export interface RunDeliveryPricing {
+  runnerDeliveryBasisKobo: number;
+  buyerDeliveryChargeKobo: number;
+  platformDeliveryFundingKobo: number;
+  deliveryMarginKobo: number;
+  netRunnerPayableKobo: number;
+}
+
+export interface MusterPointSnapshot {
+  pointId: string;
+  marketId: string;
+  name: string;
+  location: GeoPoint;
+  chargePolicy: "buyer" | "platform";
+  collectionInstructions: string;
+}
 
 export interface LiveRun {
   kind: "live";
   runId: string;
   market: string;
   status: RunStatus;
+  runKind?: "buyer-location" | "muster-point";
   runnerId: string | null;
+  runnerKind?: "internal" | "gig";
+  runnerPoolId?: string;
+  deliveryPricing?: RunDeliveryPricing;
+  musterPoint?: MusterPointSnapshot;
+  auctionExpiresAt?: number;
   buyerId: string;
   startedAt: number;
   retiredAt: number | null;
@@ -77,6 +100,11 @@ export interface ArchivedRun {
   buyerId: string;
   runnerId: string;
   status: RunStatus;
+  runKind?: "buyer-location" | "muster-point";
+  runnerKind?: "internal" | "gig";
+  runnerPoolId?: string;
+  deliveryPricing?: RunDeliveryPricing;
+  musterPoint?: MusterPointSnapshot;
   floorRateKobo: number;
   startedAt: number | null;
   finalDeliveryAt: number | null;
@@ -118,13 +146,19 @@ export interface OpsRun {
   id: string;
   market: string;
   status: RunStatus;
+  kind?: "buyer-location" | "muster-point";
   floorRateKobo: number;
-  delivery: { kind: "plus-code"; plusCode: string } | { kind: "muster-point"; name: string };
+  deliveryPricing?: RunDeliveryPricing;
+  delivery: { kind: "plus-code"; plusCode: string } | { kind: "muster-point"; name: string; musterPointId?: string };
   receiver?: { kind: "buyer" } | { kind: "designated"; name: string };
   stops: RunStop[];
   handoffs: RunHandoff[];
   buyerId?: string;
   runnerId?: string;
+  runnerKind?: "internal" | "gig";
+  runnerPoolId?: string;
+  musterPoint?: MusterPointSnapshot;
+  auctionExpiresAt?: number;
   sellerParticipantIds?: string[];
   disputed?: boolean;
   finalDeliveryAt?: number | null;
@@ -142,9 +176,73 @@ export interface OpsRunDispute {
   evidenceRefs: string[];
 }
 
+export interface RunRecipientSnapshot {
+  kind: "pool" | "participant";
+  runnerKind: "internal" | "gig";
+  runnerId: string;
+  poolId?: string;
+  poolSettlementAccount?: PoolSettlementAccount;
+  payoutAccount?: { bankCode: string; accountNumber: string; accountName: string; verifiedAt: number };
+}
+
+export interface RunnerRiskAlert {
+  id: string;
+  runId: string;
+  runnerId: string;
+  kind: "presence-lost" | "battery-below-50";
+  observedAt: number;
+}
+
+export interface MusterPointReceipt {
+  runId: string;
+  cartId: string;
+  pointId: string;
+  challengeId: string;
+  photoCaptureRef: string;
+  receivedByOperatorId: string;
+  receivedAt: number;
+}
+
+export interface BuyerCollection {
+  runId: string;
+  pointId: string;
+  challengeId: string;
+  photoCaptureRef: string;
+  collectedByParticipantId?: string | null;
+  designatedReceiverName?: string | null;
+  confirmedByOperatorId: string;
+  collectedAt: number;
+}
+
+export interface PackageMeasurement {
+  packageId: string;
+  actualWeightKg: number;
+  dimensions?: { lengthCm: number; widthCm: number; heightCm: number };
+  notes?: string;
+}
+
+export interface MusterPointMeasurement {
+  id: string;
+  runId: string;
+  pointId: string;
+  packages: PackageMeasurement[];
+  totalActualWeightKg: number;
+  scaleId: string;
+  scaleDisplayCaptureRefs: string[];
+  measuredByOperatorId: string;
+  measuredAt: number;
+  notes?: string;
+}
+
 export interface OpsRunDetail {
   run: OpsRun | null;
   dispute?: OpsRunDispute | null;
+  recipient?: RunRecipientSnapshot;
+  musterReceipt?: MusterPointReceipt;
+  buyerCollection?: BuyerCollection;
+  measurements?: MusterPointMeasurement[];
+  measurementStatus?: "recorded" | "measurement-pending";
+  riskAlerts?: RunnerRiskAlert[];
 }
 
 export interface Dispute {
@@ -172,6 +270,7 @@ export interface Settlement {
   platformKobo: number;
   buyerRefundKobo: number;
   platformLossKobo: number;
+  deliveryPricing?: RunDeliveryPricing;
   releasedAt: number;
 }
 
@@ -294,7 +393,8 @@ export interface ShopItem {
   id: string;
   storeId: string;
   name: string;
-  attributes: Record<string, unknown>;
+  normalizedName?: string;
+  attributes?: Record<string, unknown>;
   active: boolean;
   createdAt?: string;
   updatedAt?: string;
@@ -306,6 +406,8 @@ export interface OpsStore {
   marketId: string;
   name: string;
   exchangePoint: string;
+  pickupLocation?: PickupLocation | null;
+  pendingRevision?: StoreRevision | null;
   joinedAt?: string;
   createdAt?: string;
   updatedAt?: string;
@@ -324,7 +426,10 @@ export interface RunnerPool {
   id: string;
   marketId: string;
   name: string;
+  riderAssociationId?: string | null;
   active: boolean;
+  approvedBy?: string | null;
+  approvedAt?: number | null;
   createdAt?: string;
   updatedAt?: string;
   members: RunnerPoolMember[];
@@ -419,4 +524,313 @@ export interface ArchiveQueueResponse extends ListEnvelope<ArchiveQueueMessage> 
   limit: number;
   offset: number;
   summary: Record<ArchiveQueueStatus, number> & { oldestUnresolvedAt: number | null };
+}
+
+export type CapabilityKind = "buyer" | "seller" | "runner";
+
+export interface ParticipantCapability {
+  participantId: string;
+  capability: CapabilityKind;
+  admission: "not-requested" | "pending" | "admitted" | "rejected";
+  suspendedAt?: number | null;
+  suspendedBy?: string | null;
+  suspensionReason?: string | null;
+  runnerKind?: "internal" | "gig" | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ParticipantCapabilityHistory {
+  id: string;
+  participantId: string;
+  capability: CapabilityKind;
+  action: "admission-requested" | "admitted" | "rejected" | "suspended" | "restored" | "runner-kind-changed";
+  actorId: string;
+  reason?: string;
+  occurredAt: number;
+}
+
+export interface MobilityVerification {
+  participantId: string;
+  transportMode: "walking" | "bicycle" | "motorcycle" | "car";
+  status: "not-required" | "pending" | "approved" | "rejected" | "expired" | "revoked";
+  evidenceRefs: string[];
+  submittedAt?: number | null;
+  reviewedBy?: string | null;
+  reviewedAt?: number | null;
+  revalidationDueAt?: number | null;
+  updatedAt: number;
+}
+
+export interface SellerReferralAttribution {
+  sellerParticipantId: string;
+  referrerRunnerId: string;
+  referralCode: string;
+  attributedAt: number;
+}
+
+export interface ParticipantGovernance {
+  capabilities: ParticipantCapability[];
+  history: ParticipantCapabilityHistory[];
+  mobility: MobilityVerification | null;
+  referral: SellerReferralAttribution | null;
+}
+
+export interface RiderAssociation {
+  id: string;
+  legalName: string;
+  contractRef: string;
+  status: "contracted" | "suspended" | "ended";
+  contactName: string;
+  contactPhone: string;
+  contactEmail?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface InternalRunnerApplication {
+  id: string;
+  participantId: string;
+  riderAssociationId: string;
+  marketId: string;
+  status: "pending" | "approved" | "rejected";
+  evidenceRefs: string[];
+  submittedAt: number;
+  reviewedBy?: string | null;
+  reviewedAt?: number | null;
+  reviewNote?: string | null;
+}
+
+export type TransportMode = "walking" | "bicycle" | "motorcycle" | "car";
+
+export interface TransportVerificationPolicy {
+  marketId: string;
+  transportMode: TransportMode;
+  requiresMobilityVerification: boolean;
+  updatedBy: string;
+  updatedAt: number;
+}
+
+export interface RunnerOperationalStatus {
+  runnerId: string;
+  available: boolean;
+  transportMode: TransportMode;
+  mobilityVerification: MobilityVerification["status"];
+  reputationBps: number;
+  completedRunCount: number;
+  currentWorkload: number;
+}
+
+export interface TripAuctionOffer {
+  id: string;
+  runId: string;
+  runnerId: string;
+  runnerKind: "internal" | "gig";
+  deliveryPriceKobo: number;
+  operationalStatus: RunnerOperationalStatus;
+  status: "open" | "selected" | "expired";
+  createdAt: number;
+  expiresAt: number;
+  selectedAt?: number | null;
+}
+
+export interface TripAuctionSelection {
+  runId: string;
+  offerId: string;
+  buyerId: string;
+  runnerId: string;
+  runnerKind: "internal" | "gig";
+  deliveryPriceKobo: number;
+  funding: {
+    selectedPriceKobo: number;
+    heldDeliveryKobo: number;
+    requiredTopUpKobo: number;
+    overHoldKobo: number;
+  };
+  selectedAt: number;
+}
+
+export interface OpsRunAuction {
+  runId: string;
+  auctionExpiresAt: number | null;
+  offers: TripAuctionOffer[];
+  selection?: TripAuctionSelection;
+}
+
+export interface OpsRunOfferDetail {
+  offer: TripAuctionOffer;
+  operationalStatus: RunnerOperationalStatus;
+}
+
+export interface OpsRunnerOperationalStatus {
+  runId: string;
+  offerId: string;
+  observedAt: number;
+  operationalStatus: RunnerOperationalStatus;
+}
+
+export interface RunnerContribution {
+  runId: string;
+  poolId: string;
+  runnerId: string;
+  amountKobo: number;
+  settlementRecordId: string;
+  dispatchStatus: string | null;
+  platformDeliveryPayableId: string | null;
+  platformDeliveryPayableStatus: "unpaid" | "resolved" | null;
+  closedAt: number;
+}
+
+export interface PickupLocation {
+  address: string;
+  location: GeoPoint;
+  instructions?: string;
+}
+
+export interface StoreRevision {
+  id: string;
+  storeId: string;
+  name: string;
+  pickupLocation: PickupLocation;
+  status: "pending" | "approved" | "rejected";
+  submittedAt: number;
+  eligibleAt: number;
+  reviewedBy?: string | null;
+  reviewedAt?: number | null;
+  reviewNote?: string | null;
+}
+
+export interface ReservedGoods {
+  id: string;
+  name: string;
+  description: string;
+  evidenceRequirements: string[];
+  active: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ReservedGoodsMapping {
+  id: string;
+  reservedGoodsId: string;
+  normalizedName: string;
+  createdBy: string;
+  createdAt: number;
+}
+
+export interface ReservedGoodsClearance {
+  id: string;
+  sellerParticipantId: string;
+  reservedGoodsId: string;
+  status: "pending" | "approved" | "rejected" | "expired" | "revoked";
+  evidenceRefs: string[];
+  submittedAt: number;
+  reviewedBy?: string | null;
+  reviewedAt?: number | null;
+  revalidationDueAt?: number | null;
+  updatedAt: number;
+}
+
+export interface GovernanceAuditRecord {
+  id: string;
+  actorId: string;
+  entityType: string;
+  entityId: string;
+  action: string;
+  evidenceRefs: string[];
+  metadata: Record<string, unknown>;
+  occurredAt: number;
+}
+
+export interface MarketMusterPolicy {
+  marketId: string;
+  defaultChargePolicy: "buyer" | "platform";
+  gigRunnersEligible: boolean;
+  updatedBy: string;
+  updatedAt: number;
+}
+
+export interface MusterPoint {
+  id: string;
+  marketId: string;
+  name: string;
+  location: GeoPoint;
+  partnerName: string;
+  partnerContactName: string;
+  partnerContactPhone: string;
+  partnerContactEmail?: string;
+  collectionInstructions: string;
+  chargePolicyOverride?: "buyer" | "platform" | null;
+  active: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface MusterPointStaffScope {
+  id: string;
+  pointId: string;
+  operatorId: string;
+  active: boolean;
+  scopedBy: string;
+  createdAt: number;
+  revokedAt?: number | null;
+}
+
+export interface CalibratedScale {
+  id: string;
+  pointId: string;
+  assetTag: string;
+  active: boolean;
+  calibrationDueAt: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ScaleCalibrationRecord {
+  id: string;
+  scaleId: string;
+  evidenceRefs: string[];
+  calibratedBy: string;
+  calibratedAt: number;
+  validUntil: number;
+}
+
+export interface PoolAccountResolution {
+  bankCode: string;
+  accountNumber: string;
+  accountName: string;
+}
+
+export interface PoolSettlementAccount {
+  id: string;
+  poolId: string;
+  bankCode: string;
+  accountNumber: string;
+  accountName: string;
+  resolvedAt: number;
+  createdBy: string;
+  createdAt: number;
+  revokedAt?: number | null;
+}
+
+export interface PlatformDeliveryPayable {
+  id: string;
+  settlementRecordId: string;
+  runId: string;
+  runnerId: string;
+  runnerKind: "internal" | "gig";
+  poolId?: string | null;
+  recipient: RunRecipientSnapshot;
+  amountKobo: number;
+  status: "unpaid" | "resolved";
+  createdAt: number;
+  updatedAt: number;
+  resolution: {
+    payableId: string;
+    externalReference: string;
+    evidenceRef: string;
+    note: string;
+    resolvedBy: string;
+    resolvedAt: number;
+  } | null;
 }

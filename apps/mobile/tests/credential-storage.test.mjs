@@ -136,6 +136,21 @@ test("web development keeps the flagged AsyncStorage device-secret fallback", as
   assert.equal(registeredSecret, "web-dev-secret");
 });
 
+test("face-job polling sends its participant-bound proof in a POST body, never the URL", async () => {
+  let seen;
+  const { auth } = loadAuth({
+    fetchImpl: async (url, init) => {
+      seen = { url, init };
+      return successfulFetch({ jobId: "job:one", participantId: "participant:one", kind: "enrollment", status: "pending", completedAt: null })();
+    },
+  });
+  await auth.pollFaceJob({ jobId: "job:one", participantId: "participant:one", enrollmentProof: "proof-secret" });
+  assert.equal(seen.url, "http://identity.test/auth/face/job");
+  assert.equal(seen.init.method, "POST");
+  assert.deepEqual(JSON.parse(seen.init.body), { jobId: "job:one", participantId: "participant:one", enrollmentProof: "proof-secret" });
+  assert.doesNotMatch(seen.url, /job:one|proof-secret/);
+});
+
 test("successful native sign-out removes device auth and bearer session state", async () => {
   const removed = [];
   let deletedSecret = false;

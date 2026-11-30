@@ -14,9 +14,12 @@ const base = {
 const partialSellers = [base.sellers[0]!, { ...base.sellers[1]!, stopCompleted: false }];
 
 function expectConserved(input: SettlementInput, outcome: SettlementOutcome): void {
-  const captured = input.sellers.reduce((sum, seller) => sum + BigInt(seller.amountKobo), 0n) + BigInt(input.deliveryPriceKobo);
+  const goods = input.sellers.reduce((sum, seller) => sum + BigInt(seller.amountKobo), 0n);
+  const buyerCharge = BigInt(input.deliveryPriceKobo ?? input.buyerDeliveryChargeKobo);
+  const captured = BigInt(input.buyerHoldKobo ?? Number(goods + buyerCharge)) + BigInt(input.platformDeliveryFundingKobo ?? 0);
   const released = outcome.sellers.reduce((sum, seller) => sum + BigInt(seller.amountKobo), 0n) +
-    BigInt(outcome.runnerKobo) + BigInt(outcome.platformKobo) + BigInt(outcome.buyerRefundKobo);
+    BigInt(outcome.runnerKobo) + BigInt(outcome.platformKobo) + BigInt(outcome.buyerRefundKobo) +
+    BigInt(outcome.platformDeliveryRetainedKobo ?? 0);
   expect(released).toBe(captured);
   expect(released).toBeLessThanOrEqual(captured);
   expect(outcome.runnerKobo).toBeGreaterThanOrEqual(0);

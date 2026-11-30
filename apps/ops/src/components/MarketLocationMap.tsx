@@ -21,6 +21,8 @@ interface MarketLocationMapProps {
   longitude: number;
   radiusMeters: number;
   onLocationChange: (latitude: number, longitude: number) => void;
+  marker?: { latitude: number; longitude: number };
+  label?: string;
 }
 
 function LocationEvents({ onLocationChange }: Pick<MarketLocationMapProps, "onLocationChange">) {
@@ -44,10 +46,11 @@ function FitGeofence({ latitude, longitude, radiusMeters }: Omit<MarketLocationM
   return null;
 }
 
-export default function MarketLocationMap({ latitude, longitude, radiusMeters, onLocationChange }: MarketLocationMapProps) {
+export default function MarketLocationMap({ latitude, longitude, radiusMeters, onLocationChange, marker, label = "Market location and geofence map" }: MarketLocationMapProps) {
   const center: [number, number] = [latitude, longitude];
+  const markerPosition: [number, number] = [marker?.latitude ?? latitude, marker?.longitude ?? longitude];
   return (
-    <div className="market-map-wrap" role="group" aria-label="Market location and geofence map">
+    <div className="market-map-wrap" role="group" aria-label={label}>
       <MapContainer className="market-map" center={center} zoom={15} scrollWheelZoom worldCopyJump>
         <TileLayer
           attribution='&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a> contributors'
@@ -59,7 +62,7 @@ export default function MarketLocationMap({ latitude, longitude, radiusMeters, o
         <Marker
           draggable
           icon={markerIcon}
-          position={center}
+          position={markerPosition}
           eventHandlers={{
             dragend(event) {
               const next = event.target.getLatLng();

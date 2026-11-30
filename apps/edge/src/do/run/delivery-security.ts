@@ -1,5 +1,36 @@
+import type { GovernanceAuditRecord } from "@market-runs/proto";
 import type { Env } from "../../config/env.js";
+import { coreRegistry } from "../../registry/index.js";
 import type { InternalHandoff } from "./state.js";
+
+export const MUSTER_COLLECTION_CHALLENGE_ACTION = "muster-collection-challenge-issued";
+
+export interface MusterCollectionChallengeIssuance {
+  issuedAt: number;
+  challengeId: string;
+  challengeHash: string;
+}
+
+export function collectionChallengeIssuanceFromAudits(
+  audits: GovernanceAuditRecord[],
+  runId: string,
+): MusterCollectionChallengeIssuance | null {
+  let audit: GovernanceAuditRecord | undefined;
+  for (const entry of audits) {
+    if (entry.action === MUSTER_COLLECTION_CHALLENGE_ACTION && entry.metadata.runId === runId &&
+        (!audit || entry.occurredAt >= audit.occurredAt)) {
+      audit = entry;
+    }
+  }
+  if (!audit) return null;
+  const { issuedAt, challengeId, challengeHash } = audit.metadata;
+  if (typeof issuedAt !== "number" || !Number.isSafeInteger(issuedAt) || issuedAt < 0 ||
+      typeof challengeId !== "string" || challengeId.length === 0 ||
+      typeof challengeHash !== "string" || !/^[a-f0-9]{64}$/.test(challengeHash)) {
+    throw new Error("persisted Buyer Collection challenge is invalid");
+  }
+  return { issuedAt, challengeId, challengeHash };
+}
 
 export const DELIVERY_CODE_TTL_MS = 60 * 60 * 1000;
 export const DELIVERY_CODE_MAX_ATTEMPTS = 5;
@@ -47,6 +78,35 @@ export async function hashDeliveryCode(env: Env, runId: string, code: string): P
 
 export async function pickupChallenge(env: Env, runId: string, handoff: InternalHandoff): Promise<string> {
   return base64Url(await digest(env, "pickup-challenge", `${runId}:${handoff.id}:${handoff.requestedAt}`));
+}
+
+export async function issueMusterChallenge(
+  env: Env,
+  runId: string,
+  transfer: "receipt" | "collection",
+  issuedAt: number,
+  persistedChallengeId?: string,
+): Promise<{ challengeId: string; challenge: string; challengeHash: string }> {
+  let challengeId = persistedChallengeId ?? `${transfer}:${issuedAt}`;
+  if (transfer === "collection" && persistedChallengeId === undefined) {
+    const registry = coreRegistry(env);
+    let persisted = false;
+    for (const point of await registry.listMusterPoints()) {
+      const issuance = collectionChallengeIssuanceFromAudits(
+        await registry.listGovernanceAudit("muster-point", point.id),
+        runId,
+      );
+      if (issuance) {
+        challengeId = issuance.challengeId;
+        persisted = true;
+        break;
+      }
+    }
+    if (!persisted) challengeId = `collection:unissued:${crypto.randomUUID()}`;
+  }
+  const challenge = base64Url(await digest(env, `muster-${transfer}-challenge`, `${runId}:${challengeId}`));
+  const challengeHash = hex(await digest(env, `muster-${transfer}-challenge-hash`, `${runId}:${challengeId}:${challenge}`));
+  return { challengeId, challenge, challengeHash };
 }
 
 export function secretsEqual(left: string, right: string): boolean {

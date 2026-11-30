@@ -18,7 +18,7 @@ function renderLayout(path: string) {
 describe("privacy notice", () => {
   it("publishes the canonical route and verified publication details", () => {
     expect(metadata.alternates).toEqual({ canonical: "https://www.marketruns.org/privacy" });
-    for (const detail of ["16 November 2026", "privacy-notice-v3", "Allegados Limited", "info@updates.marketruns.org"]) {
+    for (const detail of ["26 November 2026", "privacy-notice-v4", "Allegados Limited", "info@updates.marketruns.org"]) {
       expect(privacyHtml).toContain(detail);
       expect(notice).toContain(detail);
     }
@@ -39,7 +39,7 @@ describe("privacy notice", () => {
       "90 days after run close",
       "one current enrollment selfie",
       "promptly deleted",
-      "foreground-only",
+      "optional background telemetry",
       "static floor-rate estimates",
       "manual request and process",
       "do not promise immediate erasure",
@@ -54,6 +54,45 @@ describe("privacy notice", () => {
     }
     expect(privacyHtml).not.toContain("SFace");
     expect(notice).not.toContain("SFace");
+  });
+
+  it("describes Runner telemetry, Muster evidence, and Ops-only money handling consistently", () => {
+    for (const claim of [
+      "affirmative telemetry consent",
+      "precise foreground GPS",
+      "heartbeat timestamps",
+      "optional background telemetry",
+      "native development or production build",
+      "at least 50%, inclusive",
+      "blocks new work",
+      "deduplicated risk alerts",
+      "automatically reassign the Run",
+      "change Settlement",
+      "best-effort",
+      "never guarantees",
+      "separate custody events",
+      "fresh scale-display images",
+      "scheduled for deletion",
+      "90 days after Muster Point Receipt",
+      "receipt-anchored deadline",
+      "incident/legal hold",
+      "₦0",
+      "goods only",
+      "entire actual buyer hold",
+      "statutory consumer rights",
+      "Ops-only Pool Settlement Account",
+      "Per-Runner Contribution attribution remains read-only",
+      "unpaid Platform Delivery",
+      "not an automatic provider Dispatch or Flutterwave debit",
+      "write-once external payment",
+    ]) {
+      expect(privacyHtml).toContain(claim);
+      expect(notice).toContain(claim);
+    }
+    for (const obsolete of ["foreground-only", "background location is disabled"]) {
+      expect(privacyHtml).not.toContain(obsolete);
+      expect(notice).not.toContain(obsolete);
+    }
   });
 
   it("names the current service providers without placeholder or invented publication fields", () => {

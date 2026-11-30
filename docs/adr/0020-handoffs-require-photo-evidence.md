@@ -20,6 +20,10 @@ Final delivery 409s while any handoff is unconfirmed. Since a photoless handoff 
 
 A runner with a dead camera in a low-connectivity market stalls the run rather than settling it photoless. Ops settle (ADR-0017) remains the deliberate human escape hatch for that stuck handoff — an ops-settled close is a disputed-mode record, so the exception is visible in oversight rather than silent.
 
+## Amended for Muster Point custody (ADR-0036)
+
+The photo requirement remains, but buyer-silence auto-confirm does not apply to Muster Point custody. Muster Point Receipt requires authorized point-scoped Ops staff, a per-transfer challenge, and a fresh photo; it completes the Run and starts the dispute window and Settlement process. Buyer Collection later requires a separate challenge and fresh photo, never auto-confirms, and does not rewrite the completed Run. Only global administrators may make audited custody exceptions, and an account-less designated receiver is not proof of point custody. Direct-delivery confirmation rules remain unchanged. ADR-0036's Muster custody controls are implemented; live staging verification is not claimed here.
+
 ## Consequences
 
 - ADR-0019's "nudge-and-expose" posture survives only in the pending state: exposure of the gap, never confirmation of it.

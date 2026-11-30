@@ -32,11 +32,18 @@ export function useOpenIntents(shopItems?: string[] | null, storeId?: string) {
 
 /**
  * The store's live products: everything offered across the market by THIS
- * store. These are the store's negotiation threads. One discovery call scoped
+ * store. Store id is authoritative; sellerName is used only for legacy
+ * products that predate it. One discovery call scoped
  * to the store's shop items (from the active-store cache) returns the matching
  * intents with their products inline — no all-intents fetch, no per-intent
  * lookups.
  */
+export function sellerOwnsProduct(product: Pick<Product, "sellerName" | "storeId">, store: Store | null, legacyStoreName?: string): boolean {
+  return product.storeId !== undefined
+    ? product.storeId === store?.id
+    : product.sellerName === (store?.name ?? legacyStoreName);
+}
+
 export function useSellerProducts(storeName: string | undefined, intervalMs = 4000): {
   products: Product[];
   loading: boolean;
@@ -51,7 +58,7 @@ export function useSellerProducts(storeName: string | undefined, intervalMs = 40
       .flatMap((entry) => entry.products)
       .filter(
         (product) =>
-          product.sellerName === storeName &&
+          sellerOwnsProduct(product, store, storeName) &&
           // Accepted stays visible: it is the seller's door into the trip
           // carrying their product (view trip → handoff QR).
           (product.status === "available" || product.status === "negotiating" || product.status === "accepted"),
@@ -71,7 +78,13 @@ export function useSellerProducts(storeName: string | undefined, intervalMs = 40
  */
 export function sellerTripBadge(run: Run | null, store: Store | null): number {
   return run?.handoffs.filter(
-    (handoff) => handoff.exchangePoint === store?.exchangePoint && handoff.status === "pending" && handoff.scannedAt == null,
+    (handoff) =>
+      handoff.type === "pickup" &&
+      (handoff.storeId !== undefined
+        ? handoff.storeId === store?.id
+        : handoff.exchangePoint === store?.exchangePoint) &&
+      handoff.status === "pending" &&
+      handoff.scannedAt == null,
   ).length ?? 0;
 }
 

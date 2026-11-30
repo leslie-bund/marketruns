@@ -9,7 +9,7 @@ export function Page({ title, eyebrow, children, right }: PropsWithChildren<{ ti
     <SafeAreaView style={s.safe}>
       <ScrollView contentContainerStyle={s.page} keyboardShouldPersistTaps="handled">
         <View style={s.top}>
-          <View>
+          <View style={{ flex: 1 }}>
             {eyebrow ? <Text style={s.eyebrow}>{eyebrow}</Text> : null}
             <Text style={s.title}>{title}</Text>
           </View>

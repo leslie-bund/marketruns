@@ -37,7 +37,6 @@ export default function RefundResolutionDialog({ refundId, refundStatus, onClose
       <label>Evidence reference<input required value={evidenceRef} onChange={(event) => setEvidenceRef(event.target.value)} placeholder="Durable receipt, case, or evidence reference" /></label>
       <label>Resolution note<textarea required rows={4} maxLength={2000} value={note} onChange={(event) => setNote(event.target.value)} placeholder="What was reconciled, and why is this resolution safe?" /></label>
       {validation && <p className="form-error" role="alert">{validation}</p>}
-      <p className="field-help">Resolution is write-once. Ambiguous provider history must be reconciled before any retry.</p>
     </div>
   </ConfirmDialog>;
 }

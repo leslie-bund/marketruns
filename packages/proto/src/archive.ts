@@ -3,8 +3,11 @@ import { RequestIdSchema, TimestampSchema } from "./primitives.js";
 import { ProductSchema } from "./negotiation.js";
 import { CartSchema } from "./cart.js";
 import { DeliverySchema, KoboSchema } from "./primitives.js";
-import { RunHandoffSchema, RunStatusSchema, RunStopSchema } from "./run.js";
+import { RunHandoffSchema, RunKindSchema, RunStatusSchema, RunStopSchema } from "./run.js";
 import { SettlementModeSchema, SellerSettlementSchema } from "./settlement.js";
+import { RunnerKindSchema } from "./capabilities.js";
+import { PlatformDeliveryPayableSchema, RunDeliveryPricingSchema, RunRecipientSnapshotSchema } from "./delivery-payable.js";
+import { MusterPointSnapshotSchema } from "./muster.js";
 
 /**
  * Retirement = snapshot to Postgres/R2 via the archive queue, then delete DO
@@ -59,17 +62,21 @@ export const RunStartedSchema = z.object({
   runId: z.string().min(1),
   market: z.string().min(1),
   status: RunStatusSchema,
-  /** NULL until a Runner is assigned (internal runner at the floor rate at MVP). */
+  runKind: RunKindSchema.optional(),
+  /** NULL until a Runner is assigned. */
   runnerId: z.string().min(1).nullable(),
+  runnerKind: RunnerKindSchema.optional(),
+  runnerPoolId: z.string().min(1).optional(),
+  deliveryPricing: RunDeliveryPricingSchema.optional(),
+  musterPoint: MusterPointSnapshotSchema.optional(),
+  auctionExpiresAt: TimestampSchema.optional(),
   buyerId: z.string().min(1),
   startedAt: TimestampSchema,
   stopCount: z.number().int().nonnegative(),
   /**
-   * The stores with products in this run's cart — one entry per distinct
-   * store reference on the accepted Products. Products carry the store's
-   * trading identity as `sellerName` (the same textual reference
-   * archived_products.store_id records; migration 0001), so these are those
-   * references, not registry ids. Powers seller run discovery.
+   * Canonical Store ids with products in this run's cart. Products written
+   * before Store ids existed contribute their legacy sellerName instead.
+   * Powers seller run discovery without merging same-named Stores.
    */
   storeIds: z.array(z.string().min(1)),
   /** Participant ids resolved from accepted products when available; storeIds are never treated as participants. */
@@ -89,15 +96,25 @@ export const RunRetiredSchema = z.object({
   buyerId: z.string().min(1),
   runnerId: z.string().min(1),
   status: RunStatusSchema,
+  runKind: RunKindSchema.optional(),
+  runnerKind: RunnerKindSchema.optional(),
+  runnerPoolId: z.string().min(1).optional(),
+  recipient: RunRecipientSnapshotSchema.optional(),
+  deliveryPricing: RunDeliveryPricingSchema.optional(),
+  musterPoint: MusterPointSnapshotSchema.optional(),
   floorRateKobo: KoboSchema,
   delivery: DeliverySchema,
   stops: z.array(RunStopSchema),
+  /** Original Run start, retained for audit including no-work auction expiry. */
+  startedAt: TimestampSchema.optional(),
   mode: SettlementModeSchema,
   settlementLegs: z.array(SellerSettlementSchema),
   runnerKobo: KoboSchema,
   platformKobo: KoboSchema,
   buyerRefundKobo: KoboSchema,
   platformLossKobo: KoboSchema,
+  /** Committed with Settlement; never projected into payment.dispatch-requested. */
+  platformDeliveryPayable: PlatformDeliveryPayableSchema.optional(),
   closedAt: TimestampSchema,
   /**
    * The evidence layer, durable (ADR-0007): every handoff with its signed
@@ -122,3 +139,27 @@ export const RunRetiredSchema = z.object({
   requestId: RequestIdSchema.optional(),
 });
 export type RunRetired = z.infer<typeof RunRetiredSchema>;
+
+/** Distinct no-work notification: the same batch also carries an expired Run and canonical expired Settlement. */
+export const RunExpiredSchema = z.object({
+  type: z.literal("run.expired"),
+  runId: z.string().min(1),
+  cartId: z.string().min(1),
+  market: z.string().min(1),
+  buyerId: z.string().min(1),
+  status: z.literal("expired"),
+  reason: z.literal("auction-expired"),
+  storeIds: z.array(z.string().min(1)),
+  startedAt: TimestampSchema,
+  auctionExpiresAt: TimestampSchema,
+  expiredAt: TimestampSchema,
+  requestId: RequestIdSchema.optional(),
+});
+export type RunExpired = z.infer<typeof RunExpiredSchema>;
+
+export const PlatformDeliveryPayableRecordedSchema = z.object({
+  type: z.literal("platform-delivery-payable.recorded"),
+  payable: PlatformDeliveryPayableSchema,
+  requestId: RequestIdSchema.optional(),
+});
+export type PlatformDeliveryPayableRecorded = z.infer<typeof PlatformDeliveryPayableRecordedSchema>;

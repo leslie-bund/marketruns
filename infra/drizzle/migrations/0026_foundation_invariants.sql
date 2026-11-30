@@ -1,0 +1,5 @@
+ALTER TABLE "muster_evidence" DROP CONSTRAINT "muster_evidence_retention_valid";--> statement-breakpoint
+CREATE UNIQUE INDEX "live_runs_one_active_runner_unique" ON "live_runs" USING btree ("runner_id") WHERE "live_runs"."runner_id" IS NOT NULL AND "live_runs"."retired_at" IS NULL AND "live_runs"."status" IN ('assigned', 'collecting', 'delivering');--> statement-breakpoint
+CREATE UNIQUE INDEX "store_revisions_one_pending_unique" ON "store_revisions" USING btree ("store_id") WHERE "store_revisions"."status" = 'pending';--> statement-breakpoint
+CREATE UNIQUE INDEX "stores_one_seller_market_unique" ON "stores" USING btree ("market_id","seller_id");--> statement-breakpoint
+ALTER TABLE "muster_evidence" ADD CONSTRAINT "muster_evidence_retention_valid" CHECK ("muster_evidence"."delete_after" = "muster_evidence"."receipt_at" + interval '2160 hours' AND "muster_evidence"."captured_at" >= "muster_evidence"."receipt_at");

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Activity, Archive, BookOpenText, ChevronRight, ClipboardList, CreditCard, FileClock, Gauge, History, KeyRound, LogOut, Map, Menu, PackageSearch, RadioTower, Scale, ShieldCheck, Store, UserCog, Users, UsersRound, X } from "lucide-react";
+import { Activity, Archive, BookOpenText, ChevronRight, ClipboardList, CreditCard, Gauge, History, KeyRound, LogOut, Map, Menu, PackageSearch, RadioTower, Scale, Store, UserCog, Users, UsersRound, X } from "lucide-react";
 import { NavLink, Outlet, useLocation } from "react-router";
 import { signOut, type OpsUser } from "../lib/ops-api";
 import BrandMark from "./BrandMark";
@@ -25,7 +25,7 @@ const groups = [
     label: "Network",
     items: [
       { to: "/markets", label: "Markets", icon: Map },
-      { to: "/stores", label: "Stores & catalog", icon: Store },
+      { to: "/stores", label: "Stores", icon: Store },
       { to: "/runner-pools", label: "Runner pools", icon: UsersRound },
       { to: "/participants", label: "Participants", icon: Users },
     ],
@@ -86,18 +86,16 @@ export default function OperationsShell({ user, onSignedOut }: { user: OpsUser; 
             return <NavLink key={item.to} end={item.to === "/"} className={({ isActive }) => `nav-link${isActive ? " current" : ""}`} to={item.to} onClick={() => setMenuOpen(false)}><Icon size={17} /><span>{item.label}</span><ChevronRight className="nav-chevron" size={14} /></NavLink>;
           })}</div>;
         })}</nav>
-        <div className="sidebar-note"><ShieldCheck size={17} /><p>Every action is role-authorized and attributable. Money decisions stay inside settlement.</p></div>
         <div className="sidebar-operator"><div className="operator-avatar">{user.name.slice(0, 1).toUpperCase()}</div><div><strong>{user.name}</strong><span>{user.role}</span></div><button type="button" aria-label="Sign out" title="Sign out" disabled={signingOut} onClick={() => void logout()}><LogOut size={16} /></button></div>
       </aside>
 
       <div className="workspace-frame">
         <header className="topbar">
           <div className="topbar-location"><button className="menu-button" type="button" aria-label="Open navigation" aria-expanded={menuOpen} onClick={() => setMenuOpen(true)}><Menu size={20} /></button><PackageSearch size={16} /><span>Operations</span><ChevronRight size={13} /><strong>{pageName}</strong></div>
-          <div className="topbar-meta"><span className="environment-badge"><span />Staging</span><span className="topbar-email">{user.email}</span></div>
+          <div className="topbar-meta"><span className="topbar-email">{user.email}</span></div>
         </header>
         {error && <p className="topbar-error" role="alert">{error}</p>}
         <main className="workspace"><Outlet context={user} /></main>
-        <footer className="workspace-footer"><span>Market Runs Operations</span><span><FileClock size={13} />Durable records · Live operational state</span></footer>
       </div>
     </div>
   );

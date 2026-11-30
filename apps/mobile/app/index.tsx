@@ -16,6 +16,7 @@ import {
 } from "../src/api";
 import { usePoll } from "../src/api";
 import { Button, Card, Page, Pill, Section, colors, s } from "../src/ui";
+import { stopRunnerPresence } from "../src/features/runner/presence";
 
 const roles = [
   { name: "Buyer", role: "buyer" as const, icon: "🧺" },
@@ -37,6 +38,9 @@ export default function Launch() {
     return (await response.json()) as { service: string };
   }, 5000);
   const kycEligible = participant?.kycStatus === "verified" || participant?.kycStatus === "preverified";
+  const verificationLabel = participant?.kycStatus === "verified" ? "IDENTITY VERIFIED" :
+    participant?.kycStatus === "preverified" ? "PREVERIFIED · STAGING" :
+    participant?.kycStatus === "pending" ? "KYC PENDING" : "KYC NOT VERIFIED";
   const policyAccepted = participant?.consumerPolicyVersion === CONSUMER_POLICY_VERSION && Boolean(participant.consumerPolicyAcceptedAt);
   const transactionReady = Boolean(participant && session && kycEligible && policyAccepted);
   const visibleRoles = participant ? roles.filter((role) => role.role === participant.role) : roles;
@@ -66,6 +70,7 @@ export default function Launch() {
   const signOutAccount = async () => {
     setSigningOut(true);
     try {
+      await stopRunnerPresence();
       await signOut();
       router.replace("/");
     } catch (error) {
@@ -81,7 +86,7 @@ export default function Launch() {
         <View style={{ flexDirection: "row", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
           <Pill active>{market.toUpperCase()} · LAGOS</Pill>
           <Pill active={!health.error}>{health.data ? "● LIVE" : health.error ? "● OFFLINE" : "…"}</Pill>
-          {participant ? <Pill active={kycEligible}>{kycEligible ? "✓ VERIFIED" : participant.kycStatus === "pending" ? "KYC PENDING" : "KYC NOT VERIFIED"}</Pill> : null}
+          {participant ? <Pill active={kycEligible}>{verificationLabel}</Pill> : null}
         </View>
         {participant ? <Text style={{ color: "#fff", fontSize: 23, fontWeight: "800", lineHeight: 30, marginTop: 10 }}>Welcome back,{"\n"}{participant.displayName}.</Text> : null}
         <Text style={{ color: "#D3DDD5", fontSize: 13, lineHeight: 20 }}>
@@ -108,8 +113,9 @@ export default function Launch() {
       {participant?.kycStatus === "pending" ? (
         <Card style={{ borderColor: colors.orange, borderWidth: 2 }}>
           <Pill active>VERIFICATION PENDING</Pill>
-          <Text style={s.body}>Your participant is saved. Resume with the same document; face enrollment unlocks only after approval.</Text>
+          <Text style={s.body}>Your participant is saved. Re-enter the same document to continue its narrow initial document-and-face enrollment. You cannot transact until signed verification completes.</Text>
           <Button title="Resume identity verification" onPress={() => router.push({ pathname: "/onboarding/kyc", params: { role: participant.role, displayName: participant.displayName, market: participant.markets[0] ?? market } })} />
+          <Button title="Already completed face enrollment? Sign in" secondary onPress={() => router.push("/signin")} />
         </Card>
       ) : null}
 
@@ -140,6 +146,7 @@ export default function Launch() {
 
       {participant && session ? (
         <Section title="Account">
+          <Button title="Manage capabilities" onPress={() => router.push("/capabilities" as never)} />
           <Button title={signingOut ? "Signing out…" : "Sign out"} secondary disabled={signingOut} onPress={() => void signOutAccount()} />
         </Section>
       ) : null}

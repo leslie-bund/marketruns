@@ -34,6 +34,14 @@ describe("archive reputation mapping", () => {
     ]);
   });
 
+  it("excludes expired no-work records from buyer, Runner, and Seller reputation", () => {
+    expect(factsFromRunRows([
+      { runId: "run-expired", mode: "expired", status: "expired" },
+      { runId: "run-expired-legacy", mode: null, status: "expired" },
+    ], "buyer")).toEqual([]);
+    expect(factsFromSellerRows([{ runId: "run-expired", mode: "expired", stopCompleted: false }])).toEqual([]);
+  });
+
   it("validates the reputation query params", () => {
     expect(parseReputationQuery(new URL("http://a/reputation?participant=buyer-1&role=runner")))
       .toEqual({ participantId: "buyer-1", role: "runner" });

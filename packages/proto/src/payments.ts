@@ -37,7 +37,7 @@ export const PaymentFundsReleasedSchema = z.object({
 export type PaymentFundsReleased = z.infer<typeof PaymentFundsReleasedSchema>;
 
 /** `preverified` is a staging-only trusted fixture, never production verification. */
-export const KycVerificationStatusSchema = z.enum(["pending", "preverified", "verified", "failed"]);
+export const KycVerificationStatusSchema = z.enum(["pending", "preverified", "verified", "failed", "rejected", "expired"]);
 export type KycVerificationStatus = z.infer<typeof KycVerificationStatusSchema>;
 
 /** Edge → participant: identity verification outcome. */

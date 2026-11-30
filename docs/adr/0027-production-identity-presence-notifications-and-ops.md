@@ -18,11 +18,13 @@ Authentication is participant-keyed **1:1** comparison against the enrolled encr
 
 **Constraints:** pending capture retention is bounded by terminal cleanup, ten-minute job expiry, and scheduled sweeping. Routine login/recovery stays local; vendor SmartSelfie Authentication is reserved for a separately implemented high-risk step-up policy. Matching thresholds and liveness performance still require production benchmarking. No claim is made that liveness or matching is infallible.
 
-## Internal runner pool claims atomically
+## Runner assignment preserves exclusive ownership
 
-**Decision:** the launch delivery supply is an **Internal Runner Pool**. Assignment is an atomic claim: once one internal runner claims a run, competing claims fail and no second runner can acquire it. The claim is tied to the run's state transition and is idempotent for retries by the same runner.
+> **Superseded in part by ADR-0034.** This section originally made an atomic Internal Runner claim the general launch assignment model and deferred Trip Auction to v2. Buyer-location Runs now use private Internal and Gig Runner offers followed by explicit buyer selection; Muster Point Runs remain internally assigned. The original rationale—preventing two Runners from believing they own the same Run—still stands.
 
-**Rationale:** a floor-rate option is not sufficient if two runners can both believe they own the same trip. The internal pool preserves the one-runner-per-cart doctrine without introducing the v2 trip auction.
+**Decision:** every Run has exactly one assigned Runner, and a Runner has at most one active Run. Buyer selection or internal Muster Point assignment must transition the Run exclusively and idempotently; competing selections or claims cannot acquire it. Internal Runners have one active pool per Market, and each Run permanently snapshots its pool. Presence, battery, privacy, and the initially disabled post-PMF Gig Muster eligibility switch follow ADR-0034.
+
+**Rationale:** assignment exclusivity is independent of how the Runner was chosen. Buyer-judged auctions and internal Muster Point assignment can both preserve one-Runner-per-cart without automatic reassignment when telemetry becomes stale.
 
 ## Seller presence uses a 60-second heartbeat
 

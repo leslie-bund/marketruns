@@ -569,12 +569,12 @@ put_secret payments FLUTTERWAVE_WEBHOOK_SECRET_HASH "$FLUTTERWAVE_WEBHOOK_SECRET
 put_secret notifications RESEND_API_KEY "$RESEND_API_KEY"
 put_secret edge RESEND_API_KEY "$RESEND_API_KEY"
 
-stage "Migrations through 0018 and launch market"
+stage "Current migrations and launch market"
 say "Drizzle migrates Neon directly; Hyperdrive is runtime-only. Re-running is idempotent."
-if confirm "Apply pending migrations through 0018 to the captured staging database?"; then
+if confirm "Apply the exact current journal, including 0025–latest ADR foundation, expired Settlement mode, and 0030 runner referral codes, to the captured staging database?"; then
   (cd "$REPO_ROOT/infra/drizzle" && DATABASE_URL="$DATABASE_URL" npx drizzle-kit migrate) || fail_setup "Drizzle migration failed."
 else
-  fail_setup "Migration 0018 is a go/no-go requirement."
+  fail_setup "The complete current journal and ADR foundation are go/no-go requirements."
 fi
 MARKET_ARGS=("$LAUNCH_MARKET")
 if [[ "$LAUNCH_MARKET" != Balogun && "$LAUNCH_MARKET" != "Computer Village" ]]; then
@@ -632,7 +632,7 @@ else
 fi
 
 stage "Executable go/no-go and reconciliation"
-say "The checker validates resources, secret names, migration 0018, market/admin, health, auth, and money tie-out."
+say "The checker validates resources, secret names, exact current journal and ADR/expired-mode/referral schema, market/admin, health, auth, and money tie-out."
 say "It never prints secrets. Any FAIL, reconciliation WARN, or skipped paid vendor check is NO-GO."
 if confirm "Run the strict staging go/no-go now?"; then
   if bash "$REPO_ROOT/infra/staging-check.sh"; then

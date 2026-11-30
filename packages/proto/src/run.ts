@@ -1,5 +1,8 @@
 import { z } from "zod";
 import { DeliverySchema, GeoLocationSchema, KoboSchema, LocationFixSchema, TimestampSchema } from "./primitives.js";
+import { RunnerKindSchema } from "./capabilities.js";
+import { RunDeliveryPricingSchema } from "./delivery-payable.js";
+import { MusterPointSnapshotSchema } from "./muster.js";
 
 /**
  * One Runner's trip collecting every item in one Cart and delivering them.
@@ -14,8 +17,12 @@ export const RunStatusSchema = z.enum([
   "delivered",
   "closed",
   "aborted",
+  "expired",
 ]);
 export type RunStatus = z.infer<typeof RunStatusSchema>;
+
+export const RunKindSchema = z.enum(["buyer-location", "muster-point"]);
+export type RunKind = z.infer<typeof RunKindSchema>;
 
 export const StopStatusSchema = z.enum(["next", "upcoming", "completed"]);
 export type StopStatus = z.infer<typeof StopStatusSchema>;
@@ -29,6 +36,7 @@ export type GeoPointValue = z.infer<typeof GeoPointValueSchema>;
 
 export const RunStopSchema = z.object({
   sellerName: z.string().min(1),
+  /** Canonical stop identity; sellerName/exchangePoint are the legacy fallback. */
   storeId: z.string().min(1).optional(),
   sellerParticipantId: z.string().min(1).optional(),
   exchangePoint: z.string().min(1),
@@ -65,6 +73,8 @@ export type DeliveryReceiver = z.infer<typeof DeliveryReceiverSchema>;
 export const RunHandoffSchema = z.object({
   id: z.string().min(1),
   type: HandoffTypeSchema,
+  /** Canonical pickup Store identity; absent on delivery and legacy pickup records. */
+  storeId: z.string().min(1).optional(),
   exchangePoint: z.string().min(1),
   counterparty: z.string().min(1),
   status: z.enum(["pending", "confirmed"]),
@@ -91,7 +101,10 @@ export const RunSchema = z.object({
   id: z.string().min(1),
   market: z.string().min(1),
   status: RunStatusSchema,
+  kind: RunKindSchema.optional(),
   floorRateKobo: KoboSchema,
+  /** Absent means the legacy buyer-funded floor/deliveryPrice basis. */
+  deliveryPricing: RunDeliveryPricingSchema.optional(),
   delivery: DeliverySchema,
   receiver: DeliveryReceiverSchema.optional(),
   delegatedByParticipantId: z.string().min(1).optional(),
@@ -99,6 +112,10 @@ export const RunSchema = z.object({
   handoffs: z.array(RunHandoffSchema),
   buyerId: z.string().min(1).optional(),
   runnerId: z.string().min(1).optional(),
+  runnerKind: RunnerKindSchema.optional(),
+  runnerPoolId: z.string().min(1).optional(),
+  musterPoint: MusterPointSnapshotSchema.optional(),
+  auctionExpiresAt: TimestampSchema.optional(),
   sellerParticipantIds: z.array(z.string().min(1)).optional(),
   location: GeoLocationSchema.optional(),
   route: RunRouteSchema.optional(),
@@ -143,6 +160,8 @@ export const HandoffInitiatedSchema = z.object({
   handoffType: HandoffTypeSchema,
   runId: z.string().min(1),
   exchangePointId: z.string().min(1),
+  /** Canonical Store identity for pickup; exchangePointId remains the legacy location fallback. */
+  storeId: z.string().min(1).optional(),
   counterparty: z.string().min(1),
   requestedAt: TimestampSchema,
   deadline: TimestampSchema,
@@ -174,6 +193,8 @@ export const HandoffConfirmedSchema = z.object({
   type: z.literal("handoff.confirmed"),
   handoffId: z.string().min(1),
   runId: z.string().min(1),
+  /** Canonical Store identity for pickup confirmations; absent on legacy/delivery events. */
+  storeId: z.string().min(1).optional(),
   confirmedAt: TimestampSchema,
   confirmedBy: z.string().min(1).optional(),
   autoConfirmed: z.boolean(),

@@ -94,21 +94,21 @@ export default function HandoffScreen() {
   };
 
   if (run.run && !canRunnerMutate(run.run, runnerId)) {
-    return <Page eyebrow="HANDOFF" title="Claim required"><Card><Text style={s.body}>Return to the runner pool and claim this Run before scanning, capturing evidence, or sharing location.</Text></Card></Page>;
+    return <Page title="Claim required"><Card><Text style={s.body}>Only the assigned runner can scan codes, capture evidence, or share location.</Text></Card></Page>;
   }
   if (handoff === null && run.run !== null) {
-    return <Page eyebrow="HANDOFF" title="Handoff"><Card><Text style={s.body}>This handoff is unavailable or the run moved on.</Text></Card></Page>;
+    return <Page title="Handoff"><Card><Text style={s.body}>Handoff unavailable.</Text></Card></Page>;
   }
 
   return (
-    <Page eyebrow={delivery ? "DELIVERY RECEIPT" : "SELLER PICKUP"} title="Handoff">
+    <Page title={delivery ? "Delivery Handoff" : "Pickup Handoff"}>
       {gps.error ? <Card><Text style={s.body}>{gps.error}</Text></Card> : null}
-      {!gps.sharing && !gps.error ? <Card><Text style={s.muted}>Acquiring fresh GPS for pickup or delivery confirmation…</Text></Card> : null}
+      {!gps.sharing && !gps.error ? <Card><Text style={s.muted}>Acquiring fresh GPS…</Text></Card> : null}
       <Card>
         <Pill active={handoff?.status === "confirmed"}>{handoff?.status === "confirmed" ? `CONFIRMED · ${handoff.confirmedBy ?? "RECEIVER"}` : verified ? "CODE VERIFIED · FRESH PHOTO REQUIRED" : delivery ? "DELIVERY CODE REQUIRED" : "SIGNED QR REQUIRED"}</Pill>
         <Text style={{ color: colors.ink, fontSize: 19, fontWeight: "800" }}>{handoff?.counterparty ?? "…"}</Text>
-        <Text style={s.body}>Exchange Point · {handoff?.exchangePoint}</Text>
-        <Text style={s.muted}>{delivery ? "Ask the buyer or designated receiver for the 6-digit code. Code + a new photo + explicit confirmation are all required." : "Scan the seller's signed QR, then capture pickup evidence."}</Text>
+        <Text style={s.body}>{handoff?.exchangePoint}</Text>
+        <Text style={s.muted}>{delivery ? "Verify the receiver’s code, capture a new photo, then confirm." : "Scan the seller’s QR, then capture a new photo."}</Text>
       </Card>
 
       {delivery && !verified ? <Section title="Enter receiver's 6-digit code">
@@ -119,19 +119,19 @@ export default function HandoffScreen() {
 
       {!verified ? <Section title={delivery ? "Or scan the receiver's QR" : "Scan the seller's QR"}>
         {scanProblem ? <Card><Text style={s.body}>{scanProblem}</Text></Card> : null}
-        {busy ? <Text style={s.muted}>Verifying code…</Text> : !scanning ? <Button title="Retry scan" onPress={retryScan} /> : !permission ? <Text style={s.muted}>Checking camera permission…</Text> : !permission.granted ? <><Text style={s.body}>Camera access is used only for handoff QR scanning and evidence capture.</Text><Button title="Allow camera" onPress={requestPermission} /></> : (
+        {busy ? <Text style={s.muted}>Verifying code…</Text> : !scanning ? <Button title="Retry scan" onPress={retryScan} /> : !permission ? <Text style={s.muted}>Checking camera permission…</Text> : !permission.granted ? <><Text style={s.body}>Camera use is limited to Handoff QR scanning and photo evidence.</Text><Button title="Allow camera" onPress={requestPermission} /></> : (
           <View style={{ height: 240, overflow: "hidden", borderRadius: 18 }}><CameraView ref={camera} style={{ flex: 1 }} barcodeScannerSettings={{ barcodeTypes: ["qr"] }} onBarcodeScanned={onScan} /></View>
         )}
       </Section> : null}
 
-      {handoff?.status !== "confirmed" ? <Section title="Fresh photo evidence">
+      {handoff?.status !== "confirmed" ? <Section title="Photo evidence">
         {verified && permission?.granted ? <View style={{ height: 220, overflow: "hidden", borderRadius: 18 }}><CameraView ref={camera} style={{ flex: 1 }} /></View> : null}
-        <Button title={freshPhoto ? "New evidence attached ✓" : delivery && !verified ? "Verify code before photo" : "Capture new evidence"} secondary={freshPhoto} onPress={capturePhoto} />
+        <Button title={freshPhoto ? "Photo attached" : delivery && !verified ? "Verify code first" : "Capture photo"} secondary={freshPhoto} onPress={capturePhoto} />
         {handoff ? <HandoffPhoto handoff={handoff} /> : null}
       </Section> : null}
 
       {delivery && verified && freshPhoto && handoff?.status === "pending" ? (
-        run.run?.receiver?.kind === "designated" ? <Button title={busy ? "Confirming…" : "Confirm designated receiver received it"} onPress={confirm} /> : <Card><Text style={s.body}>The buyer must now tap “Confirm I received the delivery” in their Run view.</Text></Card>
+        run.run?.receiver?.kind === "designated" ? <Button title={busy ? "Confirming…" : "Confirm receiver’s Handoff"} onPress={confirm} /> : <Card><Text style={s.body}>Buyer confirmation required in their Run view.</Text></Card>
       ) : null}
       {handoff?.status === "confirmed" ? <Pill active>Handoff complete · evidence locked</Pill> : null}
       {handoff?.status !== "confirmed" && verified ? <Button title="Scan / enter another code" secondary onPress={retryScan} /> : null}

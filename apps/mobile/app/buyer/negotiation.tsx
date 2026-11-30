@@ -15,13 +15,13 @@ import { productCaptureUrl } from "../../src/api";
 export default function NegotiationThread() {
   const { productId } = useLocalSearchParams<{ productId: string }>();
   const thread = usePoll(() => getProduct(productId), 15000);
-  const live = useLiveEvents(`/products/${encodeURIComponent(productId)}`, () => thread.refresh(), () => thread.refresh());
+  useLiveEvents(`/products/${encodeURIComponent(productId)}`, () => thread.refresh(), () => thread.refresh());
   const [offer, setOffer] = useState("");
   const [busy, setBusy] = useState(false);
 
   if (thread.data === null && thread.error) {
     return (
-      <Page eyebrow="PRIVATE · 1:1" title="Negotiation">
+      <Page title="Negotiation">
         <Card><Text style={s.body}>{thread.error}</Text></Card>
       </Page>
     );
@@ -64,11 +64,11 @@ export default function NegotiationThread() {
   };
 
   return (
-    <Page eyebrow={`PRIVATE · 1:1 · ${live ? "LIVE" : "POLLING"}`} title={current?.shopItem ?? "Negotiation"}>
+    <Page title={current?.shopItem ?? "Negotiation"}>
       {waitingOn !== null && current?.status !== "accepted" ? (
         <Card style={{ backgroundColor: colors.green, borderColor: colors.green }}>
           <Text style={{ color: "white", fontWeight: "700" }}>
-            {waitingOn === "you" ? "Seller updated the price — your turn." : "Waiting on the seller…"}
+            {waitingOn === "you" ? "Seller updated the price." : "Waiting for seller"}
           </Text>
         </Card>
       ) : null}

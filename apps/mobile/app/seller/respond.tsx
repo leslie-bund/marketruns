@@ -44,22 +44,20 @@ export default function Respond() {
   };
 
   return (
-    <Page eyebrow="PRODUCT" title="Respond to Intent">
-      <Card style={{ backgroundColor: colors.ink }}>
-        <Text style={{ color: "white", fontSize: 20, fontWeight: "800" }}>{item || "Selected intent"}</Text>
-      </Card>
+    <Page title="New Product">
+      <Card><Text style={{ color: colors.ink, fontSize: 20, fontWeight: "800" }}>{item || "Selected Intent"}</Text></Card>
 
-      <CaptureMediaInput purpose="product" value={media} onChange={setMedia} onBusyChange={setCapturing} />
-
-      <Section title="Your Product">
+      <Section title="Offer">
         <View style={{ flexDirection: "row", gap: 10 }}>
           <View style={{ flex: 1 }}><Label>Quantity</Label><Field value={qty} onChangeText={setQty} keyboardType="number-pad" /></View>
           <View style={{ flex: 1 }}><Label>Unit</Label><Field value={unit} onChangeText={setUnit} /></View>
         </View>
         <Label>Price (₦)</Label>
         <Field value={price} onChangeText={setPrice} keyboardType="decimal-pad" placeholder="0.00" />
-        <Button title={busy ? "Sending…" : "Send Product"} disabled={busy || capturing} onPress={send} />
       </Section>
+
+      <CaptureMediaInput purpose="product" value={media} onChange={setMedia} onBusyChange={setCapturing} />
+      <Button title={busy ? "Sending…" : "Send Product"} disabled={busy || capturing} onPress={send} />
     </Page>
   );
 }

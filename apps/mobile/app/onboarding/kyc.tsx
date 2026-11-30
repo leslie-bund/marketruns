@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { router, useLocalSearchParams } from "expo-router";
 import { Alert, Pressable, Text, View } from "react-native";
 import { CONSUMER_POLICY_VERSION } from "@market-runs/proto";
-import { onboardParticipant, setActiveParticipant, setActiveMarket, useActiveParticipant } from "../../src/api";
+import { onboardParticipant, setActiveParticipant, setActiveMarket, setPendingEnrollment, useActiveParticipant } from "../../src/api";
 import { Button, Card, Field, Label, Page, Pill, Section, colors, s } from "../../src/ui";
 
 const ONBOARDING_CONSENT_VERSION = "kyc-onboarding-v1";
@@ -20,7 +20,7 @@ export default function OnboardingKyc() {
   const [consented, setConsented] = useState(false);
   const [policyAccepted, setPolicyAccepted] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [status, setStatus] = useState<string | null>(pending ? "Verification is still pending." : null);
+  const [status, setStatus] = useState<string | null>(pending ? "Document verification is ready to continue." : null);
   const retrying = useRef(false);
   const resumeRef = useRef<(silent?: boolean) => Promise<void>>(async () => undefined);
 
@@ -60,17 +60,18 @@ export default function OnboardingKyc() {
       const { participant, enrollmentProof } = recorded;
       // Pending is durable device state too: retries and relaunches reuse this id.
       await setActiveParticipant(participant);
-      if (participant.kycStatus === "pending") {
-        setStatus("Verification is still pending. We’ll retry automatically; face enrollment stays locked until approval.");
-        return;
-      }
-      if (participant.kycStatus !== "verified" && participant.kycStatus !== "preverified") {
+      if (participant.kycStatus !== "verified" && participant.kycStatus !== "preverified" && participant.kycStatus !== "pending") {
         setStatus("The document could not be verified. Check the number and contact support before trying again.");
         return;
       }
       if (!enrollmentProof) throw new Error("The identity service did not return an enrollment proof. Please retry.");
+      setPendingEnrollment({
+        participantId: participant.id,
+        enrollmentProof,
+        identityDocument: { country: "NG", idType: docType.toUpperCase() as "BVN" | "NIN", idNumber: docNumber },
+      });
       await setActiveMarket(participant.markets[0] ?? params.market ?? "Balogun");
-      router.replace({ pathname: "/onboarding/face", params: { role: participant.role, enrollmentProof, docType, docNumber } });
+      router.replace({ pathname: "/onboarding/face", params: { role: participant.role } });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (silent) setStatus(`Could not refresh verification: ${message}`);
@@ -86,7 +87,7 @@ export default function OnboardingKyc() {
     if (!pending) return;
     setDocType(pending.idDocumentType);
     setEmail((current) => current || pending.email || "");
-    setStatus("Verification is still pending. Re-enter the same document to resume; retries reuse your saved participant.");
+    setStatus("Document verification is ready to continue. Re-enter the same document to resume; retries reuse your saved participant.");
   }, [pending?.id]);
 
   useEffect(() => {
@@ -147,7 +148,7 @@ export default function OnboardingKyc() {
         </Pressable>
       </Section>
 
-      <Button title={busy ? "Verifying…" : pending ? "Retry verification" : "Verify and join"} onPress={() => { void resume(); }} />
+      <Button title={busy ? "Verifying…" : pending ? "Continue enrollment" : "Verify and join"} onPress={() => { void resume(); }} />
     </Page>
   );
 }

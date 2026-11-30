@@ -1,4 +1,4 @@
-import type { MarketConfig, OpsMarket, OpsStore, RecoveryAction, RunnerPool, ShopItem } from "./types";
+import type { CalibratedScale, CapabilityKind, InternalRunnerApplication, MarketConfig, MarketMusterPolicy, MobilityVerification, OpsMarket, OpsStore, PickupLocation, PlatformDeliveryPayable, PoolAccountResolution, PoolSettlementAccount, RecoveryAction, RiderAssociation, RunnerPool, ShopItem, StoreRevision, TransportMode, TransportVerificationPolicy } from "./types";
 
 export type { OpsMarket } from "./types";
 
@@ -39,6 +39,10 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 function post<T>(path: string, body: unknown = {}): Promise<T> {
   return request<T>(path, { method: "POST", body: JSON.stringify(body) });
+}
+
+function put<T>(path: string, body: unknown = {}): Promise<T> {
+  return request<T>(path, { method: "PUT", body: JSON.stringify(body) });
 }
 
 function patch<T>(path: string, body: unknown): Promise<T> {
@@ -140,7 +144,7 @@ export async function updateMarketConfig(market: string, config: MarketConfig): 
   await post(`/ops/api/markets/${id(market)}/config`, { ...config, opsConfigured: true });
 }
 
-export async function moderateVocabulary(market: string, input: { action: "remove"; item: string } | { action: "rename"; from: string; to: string }): Promise<void> {
+export async function moderateVocabulary(market: string, input: { action: "remove"; item: string } | { action: "rename"; from: string; to: string } | { action: "merge"; from: string; into: string }): Promise<void> {
   await post(`/ops/api/markets/${id(market)}/vocabulary`, input);
 }
 
@@ -191,6 +195,7 @@ export interface CreateStoreInput {
   sellerId: string;
   name: string;
   exchangePoint: string;
+  pickupLocation?: PickupLocation;
 }
 
 export async function createStore(input: CreateStoreInput): Promise<void> {
@@ -206,11 +211,11 @@ export async function deleteStore(store: string): Promise<void> {
   await remove(`/ops/api/stores/${id(store)}`);
 }
 
-export async function createShopItem(store: string, input: { name: string; attributes: Record<string, unknown>; active: boolean }): Promise<void> {
+export async function createShopItem(store: string, input: { name: string; active: boolean }): Promise<void> {
   await post(`/ops/api/stores/${id(store)}/items`, input);
 }
 
-export async function updateShopItem(store: string, item: string, input: Partial<Pick<ShopItem, "name" | "attributes" | "active">>): Promise<void> {
+export async function updateShopItem(store: string, item: string, input: Partial<Pick<ShopItem, "name" | "active">>): Promise<void> {
   await patch(`/ops/api/stores/${id(store)}/items/${id(item)}`, input);
 }
 
@@ -218,7 +223,16 @@ export async function deleteShopItem(store: string, item: string): Promise<void>
   await remove(`/ops/api/stores/${id(store)}/items/${id(item)}`);
 }
 
-export async function createRunnerPool(input: { marketId: string; name: string; active: boolean }): Promise<void> {
+export interface CreateRunnerPoolInput {
+  marketId: string;
+  name: string;
+  active: boolean;
+  riderAssociationId: string;
+  approvalEvidenceRef: string;
+  approvalNote: string;
+}
+
+export async function createRunnerPool(input: CreateRunnerPoolInput): Promise<void> {
   await post("/ops/api/runner-pools", input);
 }
 
@@ -242,3 +256,195 @@ export async function removeRunner(pool: string, runner: string): Promise<void> 
 export async function decideDeviceReset(resetId: string, decision: "approved" | "rejected", revokeSessions: boolean): Promise<void> {
   await post(`/ops/api/device-resets/${id(resetId)}/decision`, { decision, revokeSessions });
 }
+
+export interface RiderAssociationInput {
+  legalName: string;
+  contractRef: string;
+  contactName: string;
+  contactPhone: string;
+  contactEmail?: string;
+  status: RiderAssociation["status"];
+}
+
+export async function createRiderAssociation(input: RiderAssociationInput): Promise<RiderAssociation> {
+  const data = await post<{ association: RiderAssociation }>("/ops/api/rider-associations", input);
+  return data.association;
+}
+
+export async function updateRiderAssociation(associationId: string, input: Partial<RiderAssociationInput>): Promise<RiderAssociation> {
+  const data = await patch<{ association: RiderAssociation }>(`/ops/api/rider-associations/${id(associationId)}`, input);
+  return data.association;
+}
+
+export async function endRiderAssociation(associationId: string): Promise<void> {
+  await remove(`/ops/api/rider-associations/${id(associationId)}`);
+}
+
+export async function reviewInternalRunnerApplication(applicationId: string, input: { status: "approved" | "rejected"; reviewNote?: string }): Promise<InternalRunnerApplication> {
+  const data = await post<{ application: InternalRunnerApplication }>(`/ops/api/internal-runner-applications/${id(applicationId)}/review`, input);
+  return data.application;
+}
+
+export async function reviewCapabilityAdmission(participantId: string, capability: CapabilityKind, input: { admission: "admitted" | "rejected"; marketId?: string; reason?: string }): Promise<void> {
+  await post(`/ops/api/participant-capabilities/${id(participantId)}/capabilities/${capability}/admission`, input);
+}
+
+export async function updateTransportVerificationPolicy(marketId: string, transportMode: TransportMode, requiresMobilityVerification: boolean): Promise<TransportVerificationPolicy> {
+  const data = await put<{ policy: TransportVerificationPolicy }>(`/ops/api/transport-verification-policies/${id(marketId)}/${transportMode}`, { requiresMobilityVerification });
+  return data.policy;
+}
+
+export async function resolvePoolSettlementAccount(poolId: string, input: { bankCode: string; accountNumber: string }): Promise<PoolAccountResolution> {
+  const data = await post<{ resolution: PoolAccountResolution }>(`/ops/api/runner-pools/${id(poolId)}/settlement-account/resolve`, input);
+  return data.resolution;
+}
+
+export async function savePoolSettlementAccount(poolId: string, input: { bankCode: string; accountNumber: string }): Promise<PoolSettlementAccount> {
+  const data = await put<{ account: PoolSettlementAccount }>(`/ops/api/runner-pools/${id(poolId)}/settlement-account`, input);
+  return data.account;
+}
+
+export async function setCapabilitySuspension(participantId: string, capability: CapabilityKind, reason?: string): Promise<void> {
+  await post(`/ops/api/participant-capabilities/${id(participantId)}/capabilities/${capability}/${reason === undefined ? "restoration" : "suspension"}`, reason === undefined ? {} : { reason });
+}
+
+export interface MobilityReviewInput {
+  transportMode: MobilityVerification["transportMode"];
+  status: "approved" | "rejected" | "revoked";
+  evidenceRefs: string[];
+  revalidationDueAt?: number;
+}
+
+export async function reviewMobility(participantId: string, input: MobilityReviewInput): Promise<void> {
+  await post(`/ops/api/participant-capabilities/${id(participantId)}/mobility-verification`, input);
+}
+
+export async function setSellerSuspension(participantId: string, reason?: string): Promise<void> {
+  const path = `/ops/api/admin/sellers/${id(participantId)}/suspension`;
+  if (reason === undefined) await remove(path);
+  else await post(path, { reason });
+}
+
+export async function reviewStoreRevision(revisionId: string, decision: "approved" | "rejected", note?: string): Promise<void> {
+  await post(`/ops/api/admin/store-revisions/${id(revisionId)}/${decision === "approved" ? "approve" : "reject"}`, note ? { note } : {});
+}
+
+export interface ReservedGoodsInput {
+  name: string;
+  description: string;
+  evidenceRequirements: string[];
+}
+
+export async function createReservedGoods(input: ReservedGoodsInput): Promise<void> {
+  await post("/ops/api/admin/reserved-goods", input);
+}
+
+export async function updateReservedGoods(goodsId: string, input: Partial<ReservedGoodsInput & { active: boolean }>): Promise<void> {
+  await patch(`/ops/api/admin/reserved-goods/${id(goodsId)}`, input);
+}
+
+export async function createReservedGoodsMapping(input: { reservedGoodsId: string; name: string }): Promise<void> {
+  await post("/ops/api/admin/reserved-goods-mappings", input);
+}
+
+export async function updateReservedGoodsMapping(mappingId: string, input: { reservedGoodsId?: string; name?: string }): Promise<void> {
+  await patch(`/ops/api/admin/reserved-goods-mappings/${id(mappingId)}`, input);
+}
+
+export async function deleteReservedGoodsMapping(mappingId: string): Promise<void> {
+  await remove(`/ops/api/admin/reserved-goods-mappings/${id(mappingId)}`);
+}
+
+export async function reviewReservedGoodsClearance(clearanceId: string, input: { status: "approved" | "rejected"; revalidationDueAt?: number; note?: string }): Promise<void> {
+  await post(`/ops/api/admin/reserved-goods-clearances/${id(clearanceId)}/review`, input);
+}
+
+export async function revalidateReservedGoodsClearance(clearanceId: string, revalidationDueAt: number): Promise<void> {
+  await post(`/ops/api/admin/reserved-goods-clearances/${id(clearanceId)}/revalidation`, { revalidationDueAt });
+}
+
+export async function revokeReservedGoodsClearance(clearanceId: string, reason: string): Promise<void> {
+  await post(`/ops/api/admin/reserved-goods-clearances/${id(clearanceId)}/revoke`, { reason });
+}
+
+export async function updateMusterPolicy(marketId: string, input: Pick<MarketMusterPolicy, "defaultChargePolicy" | "gigRunnersEligible">): Promise<void> {
+  await put(`/ops/api/admin/muster/markets/${id(marketId)}/policy`, input);
+}
+
+export interface MusterPointInput {
+  marketId: string;
+  name: string;
+  location: { latitude: number; longitude: number };
+  partnerName: string;
+  partnerContactName: string;
+  partnerContactPhone: string;
+  partnerContactEmail?: string;
+  collectionInstructions: string;
+  chargePolicyOverride?: "buyer" | "platform" | null;
+}
+
+export async function createMusterPoint(input: MusterPointInput): Promise<void> {
+  await post("/ops/api/admin/muster/points", input);
+}
+
+export async function updateMusterPoint(pointId: string, input: Partial<Omit<MusterPointInput, "marketId"> & { active: boolean }>): Promise<void> {
+  await patch(`/ops/api/admin/muster/points/${id(pointId)}`, input);
+}
+
+export async function deactivateMusterPoint(pointId: string): Promise<void> {
+  await remove(`/ops/api/admin/muster/points/${id(pointId)}`);
+}
+
+export async function setMusterPointStaff(pointId: string, operatorId: string, active: boolean): Promise<void> {
+  const path = `/ops/api/admin/muster/points/${id(pointId)}/staff/${id(operatorId)}`;
+  if (active) await put(path);
+  else await remove(path);
+}
+
+export async function createCalibratedScale(pointId: string, input: { assetTag: string; evidenceRefs: string[]; validUntil: number }): Promise<void> {
+  await post(`/ops/api/admin/muster/points/${id(pointId)}/scales`, input);
+}
+
+export async function revalidateScale(scaleId: string, input: { evidenceRefs: string[]; validUntil: number }): Promise<void> {
+  await post(`/ops/api/admin/muster/scales/${id(scaleId)}/calibrations`, input);
+}
+
+export async function setScaleActive(scaleId: string, active: boolean): Promise<CalibratedScale> {
+  const data = await patch<{ scale: CalibratedScale }>(`/ops/api/admin/muster/scales/${id(scaleId)}`, { active });
+  return data.scale;
+}
+
+export interface MeasurementInput {
+  measurementId: string;
+  packages: Array<{ packageId: string; actualWeightKg: number; dimensions?: { lengthCm: number; widthCm: number; heightCm: number }; notes?: string }>;
+  totalActualWeightKg: number;
+  scaleId: string;
+  scaleDisplayCaptureRefs: string[];
+  notes?: string;
+}
+
+export async function recordMeasurement(runId: string, input: MeasurementInput): Promise<void> {
+  await post(`/ops/api/admin/muster/runs/${id(runId)}/measurements`, input);
+}
+
+export interface CustodyExceptionInput {
+  event: "receipt" | "collection";
+  pointId: string;
+  challengeId: string;
+  challenge: string;
+  photoCaptureRef: string;
+  reason: string;
+  collectedByParticipantId?: string;
+  designatedReceiverName?: string;
+}
+
+export async function recordCustodyException(runId: string, input: CustodyExceptionInput): Promise<void> {
+  await post(`/ops/api/admin/muster/runs/${id(runId)}/custody-exception`, input);
+}
+
+export async function resolvePlatformDeliveryPayable(payableId: string, input: { externalReference: string; evidenceRef: string; note: string }): Promise<PlatformDeliveryPayable> {
+  const data = await post<{ payable: PlatformDeliveryPayable }>(`/ops/api/admin/platform-delivery-payables/${id(payableId)}/resolution`, input);
+  return data.payable;
+}
+
+export type { StoreRevision };

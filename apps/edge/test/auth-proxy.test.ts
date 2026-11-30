@@ -106,14 +106,12 @@ describe("/auth/* proxy x-identity-internal injection", () => {
     expect(queue.seen()?.["x-identity-internal"]).toBe(TOKEN);
   });
 
-  it("never sends the token on unguarded /auth/* routes, even when set", async () => {
+  it("never sends the token on unguarded /auth/* routes and blocks public reset creation", async () => {
     const verify = interceptPost("/auth/face/verify");
-    const resetRequest = interceptPost("/auth/device-reset");
     const env = withInternalToken(TOKEN);
     expect((await postAuth("/auth/face/verify", env)).status).toBe(200);
-    expect((await postAuth("/auth/device-reset", env)).status).toBe(200);
+    expect((await postAuth("/auth/device-reset", env)).status).toBe(404);
     expect(verify.seen()?.["x-identity-internal"]).toBeUndefined();
-    expect(resetRequest.seen()?.["x-identity-internal"]).toBeUndefined();
   });
 
   it("sends nothing on the guarded routes when IDENTITY_INTERNAL_TOKEN is unset (dev posture)", async () => {
@@ -126,6 +124,16 @@ describe("/auth/* proxy x-identity-internal injection", () => {
     const listed = await getAuth("/auth/device-reset?status=pending", withInternalToken(undefined));
     expect(listed.status).toBe(200);
     expect(queue.seen()?.["x-identity-internal"]).toBeUndefined();
+  });
+
+  it("refuses oversized capture bodies without forwarding them to identity", async () => {
+    const response = await createApp().fetch(new Request(`${BASE}/auth/face/verify`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ image: "a".repeat(16 * 1024 * 1024 + 1) }),
+    }), withInternalToken(TOKEN));
+    expect(response.status).toBe(413);
+    expect((await readJson(response)).error).toBe("capture-too-large");
   });
 
   it("forwards the live session on the final onboarding display-name PATCH", async () => {

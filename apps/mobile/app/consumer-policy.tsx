@@ -3,7 +3,7 @@ import { router } from "expo-router";
 import { Alert, Linking, Pressable, Text } from "react-native";
 import { CONSUMER_POLICY, CONSUMER_POLICY_VERSION } from "@market-runs/proto";
 import { acceptConsumerPolicy, setActiveParticipant, useActiveParticipant, useAuthSession } from "../src/api";
-import { Button, Card, Page, Pill, Section, colors, s } from "../src/ui";
+import { Button, Card, KeyValue, Page, Pill, Section, colors, s } from "../src/ui";
 
 export default function ConsumerPolicyScreen() {
   const { participant } = useActiveParticipant();
@@ -28,7 +28,11 @@ export default function ConsumerPolicyScreen() {
   };
 
   return (
-    <Page eyebrow={`${CONSUMER_POLICY.version} · EFFECTIVE ${CONSUMER_POLICY.effectiveDate}`} title={CONSUMER_POLICY.title}>
+    <Page title={CONSUMER_POLICY.title}>
+      <Card>
+        <KeyValue label="Version" value={CONSUMER_POLICY.version} />
+        <KeyValue label="Effective" value={CONSUMER_POLICY.effectiveDate} />
+      </Card>
       <Card style={{ backgroundColor: colors.ink }}>
         <Text style={{ color: "#FFFFFF", fontWeight: "800" }}>Your statutory rights continue</Text>
         <Text style={{ color: "#D3DDD5", lineHeight: 20 }}>

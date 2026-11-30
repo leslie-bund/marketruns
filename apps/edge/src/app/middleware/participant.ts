@@ -1,9 +1,10 @@
 import type { Context, MiddlewareHandler } from "hono";
 import { verifySessionToken } from "@market-runs/domain";
-import { CONSUMER_POLICY_VERSION } from "@market-runs/proto";
+import { CONSUMER_POLICY_VERSION, type TransportMode } from "@market-runs/proto";
 import type { Env } from "../../config/env.js";
 import { errorResponse } from "../../do/runtime/index.js";
 import { canTransact, coreRegistry, headerAuthAllowed, preverifiedTransactionsAllowed } from "../../registry/index.js";
+import { approvedInternalRunnerPool } from "../runner-work.js";
 
 /** The single identity seam: resolved id and role are authoritative regardless of auth source. */
 export type Role = "buyer" | "seller" | "runner" | "ops";
@@ -80,7 +81,67 @@ export async function requireTransactionRole(
   if (profile.consumerPolicyVersion !== CONSUMER_POLICY_VERSION || !profile.consumerPolicyAcceptedAt) {
     return errorResponse(403, "consumer-policy-acceptance-required", "review and accept the current consumer and refund policy before transacting");
   }
+  if (profile.capabilities !== undefined) {
+    const capability = profile.capabilities.find((entry) => entry.capability === role);
+    if (!capability || capability.admission !== "admitted") {
+      return errorResponse(403, "capability-admission-required", `the ${role} capability has not been admitted`);
+    }
+    if (capability.suspendedAt != null) {
+      return errorResponse(403, "capability-suspended", `the ${role} capability is suspended`);
+    }
+  }
   return null;
+}
+
+/** Universal transaction identity/policy gate, deliberately independent of the currently selected capability. */
+export async function requireVerifiedParticipant(c: Context<{ Bindings: Env }>): Promise<Response | null> {
+  const who = c.get("participant");
+  if (who.source !== "session") return headerAuthAllowed(c.env) ? null : errorResponse(401, "unauthorized", "a Bearer session is required");
+  const profile = await coreRegistry(c.env).participant(who.id);
+  if (!profile || profile.role !== who.role) return errorResponse(403, "forbidden", "the session does not match the durable participant profile");
+  if (!canTransact(profile.kycStatus, preverifiedTransactionsAllowed(c.env))) {
+    return errorResponse(403, "kyc-required", "verified KYC is required before transacting");
+  }
+  if (profile.consumerPolicyVersion !== CONSUMER_POLICY_VERSION || !profile.consumerPolicyAcceptedAt) {
+    return errorResponse(403, "consumer-policy-acceptance-required", "review and accept the current consumer and refund policy before transacting");
+  }
+  return null;
+}
+
+/** Gate new Runner work without changing existing Run authorization or assignment. */
+export async function requireRunnerEligibility(
+  c: Context<{ Bindings: Env }>,
+  marketId: string,
+  transportMode?: TransportMode,
+): Promise<Response | null> {
+  const denied = await requireTransactionRole(c, "runner");
+  if (denied) return denied;
+  const who = c.get("participant");
+  if (who.source !== "session") return null;
+  const registry = coreRegistry(c.env);
+  const profile = await registry.participant(who.id);
+  if (!profile) return errorResponse(403, "forbidden", "the session does not match the durable participant profile");
+  const capability = profile.capabilities?.find((entry) => entry.capability === "runner");
+  const legacyInternal = profile.capabilities === undefined && await registry.isInternalRunner(marketId, who.id);
+  const runnerKind = capability?.runnerKind ?? (legacyInternal ? "internal" : "gig");
+  if (runnerKind === "internal" && !(await approvedInternalRunnerPool(registry, who.id, marketId))) {
+    return errorResponse(403, "internal-runner-admission-required", "approved application, contracted Rider Association, and active approved Internal Runner Pool membership are required");
+  }
+  const mobility = await registry.mobilityVerification(who.id);
+  if (!mobility || (transportMode !== undefined && mobility.transportMode !== transportMode)) {
+    return errorResponse(403, "mobility-verification-required", "select a transport mode and complete any required Mobility Verification");
+  }
+  const policy = (await registry.transportVerificationPolicies(marketId))
+    .find((entry) => entry.transportMode === mobility.transportMode);
+  if (!policy?.requiresMobilityVerification) return null;
+  if (mobility.status === "approved" && mobility.revalidationDueAt != null && mobility.revalidationDueAt > Date.now()) return null;
+  return errorResponse(
+    403,
+    mobility.status === "expired" || (mobility.status === "approved" && mobility.revalidationDueAt != null)
+      ? "mobility-revalidation-required"
+      : "mobility-verification-required",
+    "current Mobility Verification is required before accepting new Runner work",
+  );
 }
 
 /** @deprecated Legacy development guard; deployed ops uses Better Auth. */

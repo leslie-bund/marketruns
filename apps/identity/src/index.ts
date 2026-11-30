@@ -28,6 +28,10 @@ function resolveRequestId(header: string | null): string {
   return header !== null && RequestIdSchema.safeParse(header).success ? header : crypto.randomUUID();
 }
 
+function requestLogPath(path: string): string {
+  return /^\/auth\/face\/job\/.+/.test(path) ? "/auth/face/job/[redacted]" : path;
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const started = Date.now();
@@ -66,7 +70,7 @@ export default {
         JSON.stringify({
           requestId,
           method: request.method,
-          path: new URL(request.url).pathname,
+          path: requestLogPath(new URL(request.url).pathname),
           status,
           ms: Date.now() - started,
         }),

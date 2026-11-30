@@ -1,5 +1,6 @@
 import { Stack } from "expo-router";
 import { StatusBar } from "expo-status-bar";
+import "../src/features/runner/presence";
 import { colors } from "../src/ui";
 
 export default function RootLayout() {

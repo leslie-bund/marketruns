@@ -1,9 +1,19 @@
 import { readFile } from "node:fs/promises";
+import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resolveIntegrationDatabase } from "@market-runs/test-db";
-import { paymentDispatches, paymentHolds, paymentRefunds, runsArchive, settlementRecords } from "../../../infra/drizzle/schema.js";
+import {
+  paymentDispatches,
+  paymentHolds,
+  paymentRefunds,
+  platformDeliveryPayableResolutions,
+  platformDeliveryPayables,
+  runsArchive,
+  settlementRecords,
+  type SettlementOutcomeSnapshot,
+} from "../../../infra/drizzle/schema.js";
 import worker from "../src/index.js";
 import { FakeMessage, sampleDispatchRequest, sampleRefundRequest, sampleSettlementAuthorization } from "./helpers.js";
 import type { Env } from "../src/env.js";
@@ -182,6 +192,140 @@ describe("payments consumer against real Postgres", () => {
     } finally {
       delete env.PAYMENT_QUEUE;
     }
+  });
+
+  it("resolves a durable manual payable once with admin evidence and no provider Dispatch", async () => {
+    const runId = "itest-manual-payable-run";
+    const settlementRecordId = `${runId}:settlement`;
+    const recipient = {
+      kind: "pool",
+      runnerKind: "internal",
+      runnerId: "itest-manual-runner",
+      poolId: "itest-manual-pool",
+      poolSettlementAccount: {
+        id: "itest-manual-pool-account",
+        poolId: "itest-manual-pool",
+        bankCode: "058",
+        accountNumber: "0123456789",
+        accountName: "Pool One",
+        resolvedAt: Date.now(),
+        createdBy: "ops-1",
+        createdAt: Date.now(),
+      },
+    } as const;
+    await db.insert(runsArchive).values({
+      id: runId,
+      cartId: "itest-manual-cart",
+      marketId: "Balogun",
+      buyerId: "itest-manual-buyer",
+      runnerId: "itest-manual-runner",
+      runKind: "muster-point",
+      runnerKind: "internal",
+      runnerPoolId: "itest-manual-pool",
+      recipientSnapshot: recipient,
+      status: "closed",
+      delivery: { kind: "muster-point", name: "Test point" },
+      floorRateKobo: 2_000,
+      closedAt: new Date(),
+    });
+    await db.insert(settlementRecords).values({
+      id: settlementRecordId,
+      runId,
+      mode: "completed",
+      goodsTotalKobo: 0,
+      runnerKobo: 1_700,
+      platformKobo: 0,
+      buyerRefundKobo: 0,
+      platformLossKobo: 0,
+      inputs: {
+        mode: "completed",
+        sellers: [],
+        runnerDeliveryBasisKobo: 2_000,
+        buyerDeliveryChargeKobo: 0,
+        platformDeliveryFundingKobo: 2_000,
+        deliveryMarginKobo: 300,
+        goodsCommissionBps: 0,
+      },
+      outcome: {
+        sellers: [],
+        runnerKobo: 1_700,
+        platformKobo: 0,
+        buyerRefundKobo: 0,
+        platformLossKobo: 0,
+        platformDeliveryPayableKobo: 1_700,
+        platformDeliveryRetainedKobo: 0,
+      } as SettlementOutcomeSnapshot,
+      releasedAt: new Date(),
+    });
+    await db.insert(platformDeliveryPayables).values({
+      id: "itest-manual-payable",
+      settlementRecordId,
+      runId,
+      runnerId: "itest-manual-runner",
+      runnerKind: "internal",
+      poolId: "itest-manual-pool",
+      recipientSnapshot: recipient,
+      amountKobo: 1_700,
+      status: "unpaid",
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    const redrive = await worker.fetch(new Request(`http://payments/settlements/${settlementRecordId}/redrive`, {
+      method: "POST",
+      headers: { "x-payments-internal": "integration-internal-token" },
+    }), env);
+    expect(redrive.status).toBe(200);
+    expect(await redrive.json()).toMatchObject({ status: "noop", dispatchLegs: 0, enqueuedCount: 0 });
+
+    const request = () => new Request("http://payments/payments/platform-delivery-payables/itest-manual-payable/resolution", {
+      method: "POST",
+      headers: {
+        "x-payments-internal": "integration-internal-token",
+        "x-ops-role": "admin",
+        "x-ops-operator-id": "ops-admin-integration",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        externalReference: "itest-external-manual-payment-1",
+        evidenceRef: "r2://archive/evidence/manual/itest-manual-payable.pdf",
+        note: "Reviewed external pool transfer",
+      }),
+    });
+    const responses = await Promise.all([worker.fetch(request(), env), worker.fetch(request(), env)]);
+    expect(responses.map((response) => response.status)).toEqual([200, 200]);
+    const bodies = await Promise.all(responses.map((response) => response.json() as Promise<{ outcome: string; payable: { status: string } }>));
+    expect(bodies.map((body) => body.outcome).sort()).toEqual(["applied", "replayed"]);
+    expect(bodies.every((body) => body.payable.status === "resolved")).toBe(true);
+
+    const conflict = await worker.fetch(new Request("http://payments/payments/platform-delivery-payables/itest-manual-payable/resolution", {
+      method: "POST",
+      headers: {
+        "x-payments-internal": "integration-internal-token",
+        "x-ops-role": "admin",
+        "x-ops-operator-id": "ops-admin-integration",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        externalReference: "itest-external-manual-payment-1",
+        evidenceRef: "r2://archive/evidence/manual/different.pdf",
+        note: "Conflicting review",
+      }),
+    }), env);
+    expect(conflict.status).toBe(409);
+    const resolutions = await db.select().from(platformDeliveryPayableResolutions).where(eq(platformDeliveryPayableResolutions.payableId, "itest-manual-payable"));
+    expect(resolutions).toHaveLength(1);
+    expect(resolutions[0]?.evidenceRef).toBe("r2://archive/evidence/manual/itest-manual-payable.pdf");
+    expect(await db.select().from(paymentDispatches).where(eq(paymentDispatches.runId, runId))).toEqual([]);
+
+    const listed = await worker.fetch(new Request("http://payments/payments/platform-delivery-payables?status=resolved&runnerId=itest-manual-runner", {
+      headers: { "x-payments-internal": "integration-internal-token" },
+    }), env);
+    expect(listed.status).toBe(200);
+    expect(await listed.json()).toMatchObject({
+      total: 1,
+      items: [{ id: "itest-manual-payable", recipient, resolution: { resolvedBy: "ops-admin-integration" } }],
+    });
   });
 
   it("migration 0017 backfills only partial ambiguous refunds to refund-review", async () => {

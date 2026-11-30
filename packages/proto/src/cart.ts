@@ -2,6 +2,8 @@ import { z } from "zod";
 import { DeliverySchema, KoboSchema, TimestampSchema } from "./primitives.js";
 import { ProductSchema } from "./negotiation.js";
 import { DeliveryReceiverSchema } from "./run.js";
+import { RunDeliveryPricingSchema } from "./delivery-payable.js";
+import { MusterPointSnapshotSchema } from "./muster.js";
 
 /**
  * The Cart's single shared lap-timer deadline (ADR-0003): 30 min from the
@@ -52,6 +54,8 @@ export const CartQuoteSchema = z.object({
   goodsKobo: KoboSchema,
   deliveryKobo: KoboSchema,
   totalKobo: KoboSchema,
+  deliveryPricing: RunDeliveryPricingSchema.optional(),
+  musterPoint: MusterPointSnapshotSchema.optional(),
   expiresAt: TimestampSchema,
 });
 export type CartQuote = z.infer<typeof CartQuoteSchema>;
@@ -82,6 +86,8 @@ export const CheckoutRequestedSchema = z.object({
   paymentRef: z.string().min(1).optional(),
   /** Additional held collections (for example an exact shortfall top-up); summed with paymentRef. */
   paymentRefs: z.array(z.string().min(1)).max(20).optional(),
+  /** Buyer-judged buyer-location auction's initial proposed delivery price. */
+  proposedDeliveryPriceKobo: KoboSchema.optional(),
   receiver: DeliveryReceiverSchema.default({ kind: "buyer" }),
 });
 export type CheckoutRequested = z.infer<typeof CheckoutRequestedSchema>;
@@ -92,6 +98,9 @@ export const CheckoutAcceptedSchema = z.object({
   cartId: z.string().min(1),
   runId: z.string().min(1),
   floorRateKobo: KoboSchema,
+  proposedDeliveryPriceKobo: KoboSchema.optional(),
+  deliveryPricing: RunDeliveryPricingSchema.optional(),
+  musterPoint: MusterPointSnapshotSchema.optional(),
   delivery: DeliverySchema,
   receiver: DeliveryReceiverSchema.optional(),
   deliveryCode: z.string().regex(/^\d{6}$/).optional(),

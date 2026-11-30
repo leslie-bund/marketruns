@@ -5,6 +5,8 @@ identity anchoring to a founder decision; ADR-0015 keeps auth behind one
 middleware seam. This ADR records the dev-stage landing of all three so the
 app exercises the real flows before vendors and sessions ship.
 
+> **Amended by ADR-0033.** The role-first onboarding flow below is the historical dev-stage flow, not the current production capability model. One person has one Participant identity; Buyer is default after verification, direct Seller activation remains open, and Seller ↔ Runner switching is restricted to active Internal Runner Pool members with independent capability histories and suspensions. A pending Participant may also receive a narrow initial-enrollment proof for signed hybrid document/face verification, but production transactions still require `verified`. ADR-0033 records the current decisions, which are implemented in the current code; deployment and live staging verification are not implied.
+
 ## Decisions
 
 - **Onboarding flow**: role → profile (display name + market) → document KYC

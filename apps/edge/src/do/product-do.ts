@@ -37,6 +37,7 @@ import { fetchInternal, internalPost } from "./transport.js";
 import { cartIdForBuyer } from "../config/ids.js";
 import { headerAuthAllowed } from "../registry/index.js";
 import { validateCaptureMedia } from "../media.js";
+import { checkProductStoreEligibility } from "../app/routes/store-governance.js";
 
 interface PriceMove {
   by: "buyer" | "seller";
@@ -108,6 +109,9 @@ export class ProductDO extends DurableObject<Env> {
       // (ADR-0015), exactly like x-market-id on config writes.
       return internalErrorGuard(() => this.accept(command, request.headers.get("x-participant-id") ?? undefined));
     }
+    if (request.method === "POST" && path === "/retire-unaccepted") {
+      return internalErrorGuard(() => this.retireUnaccepted(request.headers.get("x-request-id") ?? undefined));
+    }
     if (request.method === "POST" && path === "/retire") {
       const parsed = await parseInternal(request, RetireProductRequestSchema);
       if (!parsed.ok) return parsed.response;
@@ -160,20 +164,31 @@ export class ProductDO extends DurableObject<Env> {
       return notFound(`intent ${data.intentId} is not open in market ${data.market}`);
     }
 
+    const eligibility = await checkProductStoreEligibility(this.env, {
+      market: data.market,
+      shopItem: lookup.intent.shopItem,
+      storeId: data.storeId,
+      sellerParticipantId: data.sellerParticipantId,
+    }, now);
+    if (eligibility instanceof Response) return eligibility;
+    const offerData = eligibility
+      ? { ...data, sellerName: eligibility.store.name, exchangePoint: eligibility.store.exchangePoint }
+      : data;
+
     const intentExpiresAt = lookup.expiresAt;
     const createdAt = now;
     const expiresAt = productTtl(createdAt, intentExpiresAt);
     const product: Product = {
-      id: data.productId,
-      intentId: data.intentId,
-      shopItem: data.shopItem,
-      quantity: data.quantity,
-      unit: data.unit,
-      priceKobo: data.priceKobo,
-      sellerName: data.sellerName,
-      ...(data.storeId !== undefined ? { storeId: data.storeId } : {}),
-      ...(data.sellerParticipantId !== undefined ? { sellerParticipantId: data.sellerParticipantId } : {}),
-      exchangePoint: data.exchangePoint,
+      id: offerData.productId,
+      intentId: offerData.intentId,
+      shopItem: lookup.intent.shopItem,
+      quantity: offerData.quantity,
+      unit: offerData.unit,
+      priceKobo: offerData.priceKobo,
+      sellerName: offerData.sellerName,
+      ...(offerData.storeId !== undefined ? { storeId: offerData.storeId } : {}),
+      ...(offerData.sellerParticipantId !== undefined ? { sellerParticipantId: offerData.sellerParticipantId } : {}),
+      exchangePoint: offerData.exchangePoint,
       expiresAt,
       status: "available",
       ...(data.photoCaptureRef !== undefined ? { photoCaptureRef: data.photoCaptureRef } : {}),
@@ -298,6 +313,13 @@ export class ProductDO extends DurableObject<Env> {
     }
     // The cart's cart.updated is the acceptance result for the buyer.
     return jsonResponse(await append.json());
+  }
+
+  private async retireUnaccepted(requestId?: string): Promise<Response> {
+    if (this.state.product?.status === "accepted") {
+      return conflict("accepted Products and their in-flight obligations are preserved during Seller suspension");
+    }
+    return this.retire({ reason: "withdrawn" }, this.now(), requestId);
   }
 
   /** Retirement snapshots media references for finite archive retention, notifies sockets, then deletes DO storage. */

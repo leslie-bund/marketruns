@@ -1,0 +1,2 @@
+ALTER TABLE "settlement_records" DROP CONSTRAINT "settlement_records_mode_valid";--> statement-breakpoint
+ALTER TABLE "settlement_records" ADD CONSTRAINT "settlement_records_mode_valid" CHECK ("settlement_records"."mode" IN ('completed', 'aborted', 'disputed', 'expired'));

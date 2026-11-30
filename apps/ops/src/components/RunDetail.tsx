@@ -1,11 +1,16 @@
-import { Camera, CheckCircle2, Clock3, MapPin, PackageCheck, Route } from "lucide-react";
-import { dateTime, distance, duration, money, relativeTime } from "../lib/format";
+import { AlertTriangle, BatteryWarning, Camera, CheckCircle2, Clock3, MapPin, PackageCheck, RadioTower, Route } from "lucide-react";
+import { dateTime, distance, duration, money, relativeTime, titleCase } from "../lib/format";
+import MusterCustody from "./MusterCustody";
+import RecipientSnapshot from "./RecipientSnapshot";
+import TripAuctionPanel from "./TripAuctionPanel";
 import type { OpsRunDetail } from "../lib/types";
 import { CopyValue, DetailGrid, DetailRow, EmptyState, EvidenceList, StatusBadge } from "./ops";
 
-export default function RunDetail({ detail, archivedMessage }: { detail: OpsRunDetail | null; archivedMessage?: string }) {
+export default function RunDetail({ detail, archivedMessage, canManage = false, isAdmin = false, onChanged = () => {} }: { detail: OpsRunDetail | null; archivedMessage?: string; canManage?: boolean; isAdmin?: boolean; onChanged?: () => void }) {
   if (!detail?.run) {
-    return <EmptyState title="Live run detail unavailable" description={archivedMessage ?? "The run may have retired. Its durable record remains available in Archive and Settlements."} icon={<Route size={24} />} />;
+    return archivedMessage
+      ? <div className="failure-box run-detail-warning" role="alert"><AlertTriangle size={18} /><div><strong>Live run detail unavailable</strong><p>{archivedMessage}</p></div></div>
+      : <EmptyState title="Live run detail unavailable" icon={<Route size={24} />} />;
   }
   const { run, dispute } = detail;
   return (
@@ -16,11 +21,22 @@ export default function RunDetail({ detail, archivedMessage }: { detail: OpsRunD
         <DetailRow label="Floor rate">{money(run.floorRateKobo)}</DetailRow>
         <DetailRow label="Buyer">{run.buyerId ? <CopyValue value={run.buyerId} /> : "—"}</DetailRow>
         <DetailRow label="Runner">{run.runnerId ? <CopyValue value={run.runnerId} /> : "Unassigned"}</DetailRow>
+        <DetailRow label="Run kind">{titleCase(run.kind ?? "buyer-location")}</DetailRow>
+        <DetailRow label="Runner kind">{titleCase(run.runnerKind)}</DetailRow>
+        <DetailRow label="Runner pool">{run.runnerPoolId ? <CopyValue value={run.runnerPoolId} /> : "—"}</DetailRow>
         <DetailRow label="Delivery">{run.delivery.kind === "plus-code" ? run.delivery.plusCode : run.delivery.name}</DetailRow>
         <DetailRow label="Final delivery">{run.finalDeliveryAt ? <span title={dateTime(run.finalDeliveryAt)}>{relativeTime(run.finalDeliveryAt)}</span> : "—"}</DetailRow>
       </DetailGrid>
 
-      {run.route && <div className="route-summary"><Route size={18} /><div><strong>{distance(run.route.distanceMeters)} · {duration(run.route.durationSeconds * 1000)}</strong><span>Cached checkout route across {run.stops.length} collection stops</span></div></div>}
+      {run.route && <div className="route-summary"><Route size={18} /><strong>{distance(run.route.distanceMeters)} · {duration(run.route.durationSeconds * 1000)}</strong></div>}
+
+      {run.kind !== "muster-point" && <TripAuctionPanel run={run} />}
+
+      {run.deliveryPricing && <section className="detail-section"><h3>Delivery pricing</h3><div className="money-breakdown"><div><span>Runner basis</span><strong>{money(run.deliveryPricing.runnerDeliveryBasisKobo)}</strong></div><div><span>Buyer delivery</span><strong>{money(run.deliveryPricing.buyerDeliveryChargeKobo)}</strong></div><div><span>Platform funding</span><strong>{money(run.deliveryPricing.platformDeliveryFundingKobo)}</strong></div><div><span>Delivery margin</span><strong>{money(run.deliveryPricing.deliveryMarginKobo)}</strong></div><div><span>Net Runner payable</span><strong>{money(run.deliveryPricing.netRunnerPayableKobo)}</strong></div></div></section>}
+
+      {(detail.riskAlerts?.length ?? 0) > 0 && <section className="detail-section risk-alerts"><div className="detail-section-heading"><h3>Runner risk</h3><StatusBadge status="attention" label={`${detail.riskAlerts!.length} alerts`} /></div>{detail.riskAlerts!.map((alert) => <div className="failure-box" role="alert" key={alert.id}>{alert.kind === "battery-below-50" ? <BatteryWarning size={17} /> : <RadioTower size={17} />}<div><strong>{titleCase(alert.kind)}</strong><p>{alert.runnerId} · {dateTime(alert.observedAt)} · Run assignment unchanged.</p></div></div>)}</section>}
+
+      {detail.recipient && <section className="detail-section"><h3>Settlement recipient</h3><RecipientSnapshot recipient={detail.recipient} /></section>}
 
       <section className="detail-section">
         <div className="detail-section-heading"><h3>Collection route</h3><span>{run.stops.filter((stop) => stop.status === "completed").length}/{run.stops.length} complete</span></div>
@@ -39,6 +55,8 @@ export default function RunDetail({ detail, archivedMessage }: { detail: OpsRunD
           {handoff.photoCaptureRef ? <EvidenceList refs={[handoff.photoCaptureRef]} /> : <p className="evidence-warning"><Camera size={14} />No photo evidence attached. This handoff cannot auto-confirm.</p>}
         </article>)}</div>
       </section>
+
+      {run.kind === "muster-point" && <MusterCustody detail={detail} canManage={canManage} isAdmin={isAdmin} onChanged={onChanged} />}
 
       {dispute && <section className="detail-section dispute-evidence"><div className="detail-section-heading"><h3>Live dispute</h3><StatusBadge status="disputed" /></div><p className="dispute-reason">{dispute.reason}</p><DetailGrid><DetailRow label="Raised by">{dispute.raisedByParticipantId ?? "Anonymous"}</DetailRow><DetailRow label="Evidence items">{dispute.evidenceRefs.length}</DetailRow></DetailGrid><EvidenceList refs={dispute.evidenceRefs} /></section>}
     </div>

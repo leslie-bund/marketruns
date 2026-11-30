@@ -1,7 +1,7 @@
 # Market Runs Nigeria Privacy Notice
 
-- **Effective date:** 16 November 2026
-- **Notice version:** `privacy-notice-v3`
+- **Effective date:** 26 November 2026
+- **Notice version:** `privacy-notice-v4`
 - **Controller:** Allegados Limited
 - **Privacy, security, and rights contact:** [info@updates.marketruns.org](mailto:info@updates.marketruns.org)
 - **Published at:** [https://www.marketruns.org/privacy](https://www.marketruns.org/privacy)
@@ -31,19 +31,19 @@ The data we handle depends on your role and actions.
 
 | Category | Examples | Main purposes |
 | --- | --- | --- |
-| Account and role data | Participant identifier, role, display name, account status, joined markets, device credentials, sessions, and login records | Create and secure accounts, provide role-specific features, prevent abuse, and maintain audit records |
+| Account and role data | Participant identifier, display name, Buyer/Seller/Runner capabilities, admission and suspension history, Internal/Gig Runner kind, association and pool membership, joined markets, device credentials, sessions, and login records | Create and secure accounts, admit and govern role-specific features, prevent abuse, and maintain audit records |
 | Policy acknowledgement | Consumer, returns and refund policy version, participant identifier, and server-recorded acceptance timestamp | Present the current policy, record affirmative acknowledgement, enforce current-version access, and maintain contractual and legal audit history |
 | Verified identity data | Verified legal name, verification status, BVN/NIN-derived keyed hash, provider references, and verification outcomes | Verify identity, meet applicable requirements, prevent duplicate or fraudulent accounts, and support recovery |
-| Contact data | Email address and support correspondence | Send early-access, service, and security messages; respond to enquiries; and resolve disputes |
-| Marketplace data | Intents, offers, negotiations, carts, shop items, stores, market activity, reputation signals, and seller presence | Match buyers and sellers, operate markets, coordinate checkout, and maintain marketplace integrity |
+| Contact data | Email address, support correspondence, and authorized operational contact details | Send early-access, service, security, and risk-alert messages; respond to enquiries; coordinate human Run review; and resolve disputes |
+| Marketplace and governance data | Intents, private offers, negotiations, carts, Shop Items, Store revisions, Reserved Goods mappings and clearances, Mobility Verification, reputation signals, and presence | Match buyers and sellers, control eligibility, coordinate checkout and Runner selection, review governance evidence, and maintain marketplace integrity |
 | Product and intent media | Fresh camera photos and videos of up to 15 seconds, capture references, retention deadlines, and hold/deletion records | Show what the buyer needs or seller offers, support accurate-description and non-delivery review, and investigate incidents |
-| Payment and payout data | Charge and transaction references, amounts, currency, payment-method details returned by the provider, hold/refund/payout status, seller payout-account details, and settlement records | Confirm holds, calculate settlement, execute or record refunds and payouts, reconcile accounts, and investigate fraud or disputes |
-| Location and run data | Plus Codes, muster points, pickup and drop-off coordinates, route or floor-rate estimates, runner location, timestamps, and run status | Coordinate collection and delivery, show run progress, estimate delivery charges, protect participants, and investigate incidents |
-| Handoff and dispute evidence | One-time QR challenge/scan records, handoff photographs, capture references, scan/confirmation timestamps, dispute reasons, and supporting records | Confirm exchanges, establish chain of custody, resolve disputes, and protect against fraudulent claims |
+| Payment and payout data | Goods and actual delivery charges, platform delivery funding, transaction references, provider-returned payment-method details, holds/refunds, seller or Gig Runner Payout Accounts, Ops-only Pool Settlement Accounts, Settlements, and unpaid/resolved Platform Delivery Payables with external payment evidence | Confirm exact holds and top-ups, calculate canonical Settlement, execute or manually record obligations, preserve per-Runner Contribution attribution, reconcile accounts, and investigate fraud or disputes |
+| Location, telemetry, and Run data | Plus Codes, Muster Points, pickup/drop-off coordinates, Market geofence, foreground and consented optional background GPS, heartbeat and battery readings/timestamps, current Run, route or Floor Rate estimates, and Presence/battery risk alerts | Determine new-work eligibility, coordinate collection and delivery, show Run progress, support human review of mid-Run risk, estimate charges, protect participants, and investigate incidents |
+| Custody, measurement, and dispute evidence | One-time challenge/scan records, pickup/delivery photographs, Muster Point Receipt and Buyer Collection challenges/photos, actual package and total weights, calibrated scale and operator identities, scale-display images, timestamps, dispute reasons, and supporting records | Confirm distinct custody events, establish chain of custody, record non-repricing measurements, resolve disputes, and protect against fraudulent claims |
 | Biometric data | Fresh face-capture frames, one current approved enrollment selfie and private object reference/content hash, liveness results, one encrypted ArcFace embedding, consent/model metadata, comparison outcomes, and provider job references | Bind a verified identity to an account, authenticate a participant, support face-based recovery, and detect spoofing or impersonation |
-| Device, technical, and operations data | IP address, device/app and session information, logs, security events, notification records, operational actions, and service telemetry | Deliver the website, app, and notifications; diagnose faults; secure the service; and audit operations activity |
+| Device, technical, and operations data | IP address, device/app and session information, logs, security events, notification records, operational actions, and bounded service telemetry | Deliver the website, app, and notifications; diagnose faults; secure the service; and audit operations without exposing raw biometrics, secrets, or unbounded live state |
 
-We use personal data to provide and perform the participant or early-access relationship, comply with applicable law, protect the service and participants, and pursue legitimate interests such as fraud prevention and service security, balanced against individual rights. Where consent is required—particularly for biometric processing and optional email communications—we request it separately and prominently.
+We use personal data to provide and perform the participant or early-access relationship, comply with applicable law, protect the service and participants, and pursue legitimate interests such as fraud prevention and service security, balanced against individual rights. Where consent is required—particularly for biometric processing, Runner telemetry, and optional email or background-location choices—we request it separately and prominently.
 
 ### BVN and NIN
 
@@ -56,6 +56,14 @@ Your **display name** is used for marketplace interactions. Your **verified lega
 ### Email is not account recovery
 
 Email is used for early-access, service, security, and support communications. **Email alone, including a reset link, cannot recover a marketplace account or reset face/device credentials.** Current account recovery requires the participant identifier and a successful fresh face check, followed by the applicable security controls. Do not send BVN, NIN, identity documents, or selfie images by ordinary email.
+
+### Muster delivery charges and Ops-only money handling
+
+An audited Market default, optionally overridden for a Muster Point, selects whether the **buyer or platform pays the delivery charge**. The quote and receipt itemize goods, the actual buyer delivery charge, and total. With platform funding, the buyer delivery charge is explicitly **₦0** and the buyer hold covers goods only. Platform funding is never buyer money or a source of buyer refund; unused platform funding stays with the platform. A canonical expired, unassigned no-work Run instead refunds the entire actual buyer hold with zero Seller, Runner, and platform proceeds. That is separate from abort outcomes and does not limit statutory consumer rights.
+
+Internal Runner proceeds use the Run's snapshotted **Ops-only Pool Settlement Account**; Gig Runner proceeds use the Runner's personal Payout Account. Pool bank details are restricted to authorized operations workflows and are not exposed in participant offers, profiles, or notifications. Per-Runner Contribution attribution remains read-only even when the pool receives settlement proceeds.
+
+A platform-funded net Runner or pool amount becomes an explicitly **unpaid Platform Delivery Payable**, not an automatic provider Dispatch or Flutterwave debit. Only authorized operations personnel can review it, and only an admin can record manual resolution with write-once external payment reference, evidence, and note. Resolution does not edit the Settlement amount or recipient.
 
 ## 4. Face capture, liveness, and identity verification
 
@@ -78,11 +86,19 @@ We process buyer delivery locations, seller pickup locations, muster points, and
 
 The mobile app uses **Apple Maps on iOS** and **Google Maps on Android** to render run maps. These providers may process the coordinates and technical data needed to provide map content under their own notices.
 
-Runner GPS sharing is **foreground-only**. The app requests foreground location permission and streams a throttled location while a runner is claiming or completing a run; background location is disabled. Throttling and connectivity failures can make a displayed position incomplete or delayed. It is not an emergency-tracking service or a guarantee of a precise real-time position.
+**Runner Presence requires affirmative telemetry consent.** With consent, the app collects precise foreground GPS, heartbeat timestamps, and battery level to establish availability and support active-Run safety. A Runner may separately choose **optional background telemetry**, which also requires background operating-system permission and a native development or production build. Denial leaves foreground Presence available while the app is open; Expo Go and web do not establish that background tasks work. Stopping Presence stops its background tasks and clears the stored task consent configuration, but new work then remains unavailable.
+
+New Trip Auction offers and Muster Run acceptance require fresh in-Market GPS, fresh heartbeat evidence, and a fresh battery reading of **at least 50%, inclusive**. Missing, stale, out-of-geofence, or below-50% evidence blocks new work; it does not remove durable Market, Store, association, or pool membership and does not remove an existing assignment. We collect only the signals needed for these controls and restrict operational access.
+
+If battery crosses below 50% or Presence is lost during an assigned Run, deduplicated risk alerts support the Runner and Ops human review, including authorized Runner contact details. They do **not** automatically reassign the Run or change Settlement. Background geofence callbacks are only hints: fresh GPS and server-side expiry decide Presence. Collection and geofence delivery are **best-effort**; throttling, denied permissions, killed apps, and connectivity can make signals or displayed positions incomplete, stale, or delayed. This is not an emergency-tracking service and never guarantees device or Runner reachability, precise real-time location, alert delivery, or Run completion.
 
 ## 6. Handoff photographs, QR records, and evidence
 
 At exchange points, the runner scans a one-time QR challenge and attaches a handoff photograph. The scan records the attempted handoff; the photograph is required to confirm it. These records may incidentally include people, premises, parcels, documents, backgrounds, or other personal data. Frame photographs narrowly and avoid capturing identity documents, payment cards, bystanders, or unrelated private information.
+
+**Muster Point Receipt and Buyer Collection are separate custody events.** Authorized point-scoped operations staff confirm Receipt with a fresh per-transfer challenge and fresh photo; this completes the Run and starts its dispute/Settlement clock. Later Buyer Collection uses another fresh challenge and photo for the buyer or designated receiver. Neither event auto-confirms, and Collection does not rewrite the completed Run. Only global administrators can record audited custody exceptions.
+
+Muster measurement records actual per-package and total weights, optional dimensions and notes, the calibrated scale, operator, time, and **fresh scale-display images**. Missing measurements remain pending rather than becoming zero or estimates. Declared and measured values retain their sources; measurement informs future pricing only and never reprices the current Cart or changes its Settlement.
 
 Evidence is available only through **authorized evidence-access workflows** to participants and operations personnel with a legitimate need for the relevant run or dispute. It is used for handoff confirmation, support, safety, fraud prevention, and dispute resolution—not advertising or general biometric identification. Access to enrollment selfies is more restricted: the current enrollment selfie has no participant, profile, public, or operations-view read path.
 
@@ -90,13 +106,13 @@ Evidence is available only through **authorized evidence-access workflows** to p
 
 We maintain durable in-app notification records and deliver real-time updates over an authenticated WebSocket connection when the app is connected. We use **Resend** for transactional and early-access email, including registration confirmation and launch/onboarding messages, and for the website’s inbound support workflow.
 
-WebSocket delivery is not guaranteed when a device is offline or disconnected; the in-app record is the durable service view. We do not currently send mobile push notifications through Expo Push or another push provider.
+Service records include auction and payment events, mid-Run Presence/battery risks, Muster Receipt and measurement, and collection follow-up. Receipt triggers a collection-ready notice, followed by a 24-hour reminder and 72-hour Ops escalation while Collection remains unconfirmed; time alone never confirms, returns, resells, or discards goods. WebSocket delivery is not guaranteed when a device is offline or disconnected; the in-app record is the durable service view. We do not currently send mobile push notifications through Expo Push or another push provider.
 
 ## 8. Who receives personal data
 
 We do not sell personal data. We disclose only what is reasonably needed to relevant recipients:
 
-- **Other participants:** display name and the run, offer, coordination, location, and handoff information necessary for their transaction. Verified legal names are not shared with other participants by default.
+- **Other participants:** display name and the Run, private offer, coordination, location, measurement, and custody information necessary for their transaction. Auction comparison shares bounded Runner Operational Status, not precise location, private contacts, or bank details; precise Runner location and private contact details require assignment or another explicit operational authorization. Verified legal names are not shared with other participants by default; Pool Settlement Accounts are Ops-only and never shared with other participants.
 - **Cloudflare:** application and edge hosting, compute, queues, private object storage, security, and related infrastructure.
 - **Neon:** hosted Postgres database services for site, account, marketplace, settlement, and encrypted biometric records, as applicable.
 - **Smile ID:** enrollment Biometric KYC, enrollment liveness and identity binding, BVN/NIN submission where enabled, and provider references. Ordinary login and current recovery captures are not sent to Smile ID.
@@ -116,7 +132,8 @@ We keep different records only for as long as reasonably needed for the purposes
 - The current ArcFace embedding and one current approved enrollment selfie are kept for ongoing face authentication and replaced through successful re-enrollment, subject to an approved deletion/de-identification request and applicable exceptions.
 - Login and recovery captures are transit-only. Pending enrollment captures are deleted promptly on failure, rejection, expiry, abandonment, or another terminal failure.
 - Product and intent media remain private. Expired intents and unaccepted products are deleted after seven days. Sold-product media is deleted 90 days after run close, with a 97-day backstop if the close event has not arrived. A documented incident/legal hold can pause deletion of a specific item; releasing it restores the existing deadline. Scheduled cleanup performs deletion, and media metadata remains after byte deletion.
-- Run, payment, settlement, refund, payout, and dispute records may need to remain after an account request for lawful financial, fraud-prevention, dispute, or legal purposes.
+- Muster Point Receipt, Buyer Collection, and scale-display images are private evidence scheduled for deletion **90 days after Muster Point Receipt**. Later Collection or scale images inherit the same receipt-anchored deadline rather than starting a new period. A documented incident/legal hold records its reason, operator, and time and pauses deletion of the specific item; release restores the existing deadline. Scheduled cleanup retries failed deletion and retains evidence metadata after deleting private bytes. A hold never rewrites custody, measurement, Run, or Settlement history.
+- Run, payment, settlement, refund, payout, Platform Delivery Payable, and dispute records may need to remain after an account request for lawful financial, fraud-prevention, dispute, or legal purposes. Retention does not reduce statutory consumer rights.
 - Consumer-policy acceptance history is retained while the participant relationship and applicable contractual, dispute, or legal record-retention needs continue. Each new policy version has its own acknowledgement; earlier acceptance timestamps are not rewritten.
 - Operational logs, temporary files, and cached copies are removed under schedules appropriate to their purpose and sensitivity.
 

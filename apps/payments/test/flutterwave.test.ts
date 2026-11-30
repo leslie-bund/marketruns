@@ -134,6 +134,69 @@ describe("FlutterwaveDispatcher request mapping", () => {
   });
 });
 
+describe("Run-scoped Runner recipient snapshots", () => {
+  it.each([
+    {
+      snapshot: {
+        kind: "pool" as const,
+        runnerKind: "internal" as const,
+        runnerId: "runner:internal",
+        poolId: "pool-1",
+        poolSettlementAccount: {
+          id: "pool-account-1", poolId: "pool-1", bankCode: "058", accountNumber: "0123456789", accountName: "Pool One",
+          resolvedAt: 1, createdBy: "ops-1", createdAt: 1,
+        },
+      },
+      bank: "058",
+      account: "0123456789",
+      name: "Pool One",
+    },
+    {
+      snapshot: {
+        kind: "participant" as const,
+        runnerKind: "gig" as const,
+        runnerId: "runner:gig",
+        payoutAccount: { bankCode: "057", accountNumber: "0987654321", accountName: "Gig Runner", verifiedAt: 1 },
+      },
+      bank: "057",
+      account: "0987654321",
+      name: "Gig Runner",
+    },
+  ])("uses the immutable $snapshot.kind destination without consulting current participant accounts", async ({ snapshot, bank, account, name }) => {
+    const { calls, fetchImpl } = fetchQueue([
+      () => ({ body: { status: "success", data: transferData("NEW") } }),
+    ]);
+    const dispatcher = new FlutterwaveDispatcher(config, {
+      async resolve(): Promise<never> { throw new Error("current recipient resolver must not be consulted"); },
+    }, fetchImpl);
+
+    await dispatcher.dispatchTransfer({
+      ...request,
+      recipient: { partyId: snapshot.runnerId, account: "runner" },
+      recipientSnapshot: snapshot,
+    });
+
+    const body = JSON.parse(String(calls[0]?.init?.body)) as Record<string, unknown>;
+    expect(body).toMatchObject({ account_bank: bank, account_number: account, beneficiary_name: name });
+  });
+
+  it("fails closed when the snapshot belongs to another Runner", async () => {
+    const { calls, fetchImpl } = fetchQueue([]);
+    const dispatcher = new FlutterwaveDispatcher(config, new DevRecipientResolver(), fetchImpl);
+    await expect(dispatcher.dispatchTransfer({
+      ...request,
+      recipient: { partyId: "runner:other", account: "runner" },
+      recipientSnapshot: {
+        kind: "participant",
+        runnerKind: "gig",
+        runnerId: "runner:gig",
+        payoutAccount: { bankCode: "057", accountNumber: "0987654321", accountName: "Gig Runner", verifiedAt: 1 },
+      },
+    })).rejects.toThrow(/does not match/);
+    expect(calls).toEqual([]);
+  });
+});
+
 describe("FlutterwaveDispatcher status mapping", () => {
   it.each([
     ["NEW", "queued"],

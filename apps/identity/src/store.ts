@@ -1,5 +1,6 @@
 import { and, asc, eq, gt, isNull, lt, sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
+import type { KycVerificationStatus } from "@market-runs/proto";
 import {
   authSessions, biometricConsentReceipts, deviceCredentials, deviceResetRequests, faceAuthAttempts,
   faceAuthJobs, faceEnrollments, identityAccessProofs, identityParticipants,
@@ -7,7 +8,7 @@ import {
 import type * as schema from "../../../infra/drizzle/schema.js";
 
 export interface IdentityParticipantRow {
-  participantId: string; role: string; kycStatus: "preverified" | "verified";
+  participantId: string; role: string; kycStatus: KycVerificationStatus;
   displayName: string; verifiedLegalName: string | null; createdAt: Date; updatedAt: Date;
 }
 export interface IdentityAccessProofRow {

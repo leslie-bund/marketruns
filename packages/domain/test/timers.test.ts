@@ -5,6 +5,10 @@ import {
   INTENT_TTL_MS,
   marketCloseGateOk,
   productTtl,
+  RUNNER_OFFER_TTL_MS,
+  runnerOfferDeadline,
+  TRIP_AUCTION_EXPIRY_MS,
+  tripAuctionDeadline,
 } from "../src/index.js";
 
 describe("timer rules", () => {
@@ -23,5 +27,18 @@ describe("timer rules", () => {
   it("requires strictly more than estimated trip duration plus buffer before Market close", () => {
     expect(marketCloseGateOk(0, 31, 20, 10)).toBe(true);
     expect(marketCloseGateOk(0, 30, 20, 10)).toBe(false);
+  });
+
+  it("expires a Trip Auction at ten minutes or the Market-close cutoff, whichever is earlier", () => {
+    const checkedOutAt = 100_000;
+    expect(TRIP_AUCTION_EXPIRY_MS).toBe(10 * 60_000);
+    expect(tripAuctionDeadline(checkedOutAt, checkedOutAt + 11 * 60_000)).toBe(checkedOutAt + TRIP_AUCTION_EXPIRY_MS);
+    expect(tripAuctionDeadline(checkedOutAt, checkedOutAt + 5 * 60_000)).toBe(checkedOutAt + 5 * 60_000);
+    expect(tripAuctionDeadline(checkedOutAt, checkedOutAt + TRIP_AUCTION_EXPIRY_MS)).toBe(checkedOutAt + TRIP_AUCTION_EXPIRY_MS);
+  });
+
+  it("keeps each Runner offer binding for exactly two minutes", () => {
+    expect(RUNNER_OFFER_TTL_MS).toBe(2 * 60_000);
+    expect(runnerOfferDeadline(123_456)).toBe(123_456 + RUNNER_OFFER_TTL_MS);
   });
 });

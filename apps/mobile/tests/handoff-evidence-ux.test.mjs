@@ -18,8 +18,8 @@ test("failed or wrong pickup scans expose a real retry and receiver copy names t
   assert.match(runner, /setScanProblem\("This is not the server-issued QR/);
   assert.match(runner, /title="Retry scan" onPress={retryScan}/);
   assert.match(runner, /onBarcodeScanned={onScan}/);
-  assert.match(buyerRun, /Give this code to the runner only when they deliver your items/);
-  assert.match(buyerRun, /your designated receiver/);
+  assert.match(buyerRun, /Show the code to the runner when you receive the items/);
+  assert.match(buyerRun, /when \$\{current\.receiver\.name\} receives the items/);
 });
 
 test("delivery codes expose loading, error, expiry, retry, and authenticated rotation", () => {
@@ -54,6 +54,6 @@ test("notification centre distinguishes first load, pages results, and reports r
 });
 
 test("accepted products navigate and seller badges clear after a scan", () => {
-  assert.match(negotiations, /title="View trip" secondary onPress/);
-  assert.match(badges, /handoff.status === "pending" && handoff.scannedAt == null/);
+  assert.match(negotiations, /title="View Run" secondary onPress/);
+  assert.match(badges, /handoff\.status === "pending"\s*&&\s*handoff\.scannedAt == null/);
 });

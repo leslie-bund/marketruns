@@ -2,5 +2,5 @@
 export { colors, money } from "./theme";
 export { s } from "./styles";
 export { Page, Card, Section } from "./layout";
-export { Label, Field, Button, Pill } from "./controls";
+export { Label, Field, Button, Pill, KeyValue, OptionGroup, ComboBox } from "./controls";
 export { timeAgo } from "./format";

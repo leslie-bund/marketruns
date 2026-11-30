@@ -1,5 +1,6 @@
 import { ServerEventSchema, type NotificationCategory, type ServerEvent } from "@market-runs/proto";
 import type { NotificationDraft } from "./drafts.js";
+import { mapOperationalEvent } from "./operational.js";
 
 function unique(values: Array<string | null | undefined>): string[] {
   return [...new Set(values.filter((value): value is string => typeof value === "string" && value.length > 0 && value !== "anonymous" && value !== "buyer:anonymous" && value !== "platform"))];
@@ -40,10 +41,10 @@ function draftsFor(
   }));
 }
 
-/** Resolve recipients only from trusted server event attribution. Missing parallel-work contracts skip safely. */
+/** Maps trusted event attribution; the queue consumer may add worker-resolved Ops recipients. Missing parallel-work contracts skip safely. */
 export function mapServerEvent(sourceEventId: string, occurredAt: number, input: unknown): NotificationDraft[] {
   const parsed = ServerEventSchema.safeParse(input);
-  if (!parsed.success) throw new Error(`unsupported notification source event: ${parsed.error.issues[0]?.message ?? "invalid"}`);
+  if (!parsed.success) return mapOperationalEvent(sourceEventId, occurredAt, input);
   const event = parsed.data;
   switch (event.type) {
     case "participant.recorded":
@@ -151,6 +152,13 @@ export function mapServerEvent(sourceEventId: string, occurredAt: number, input:
         email: "receipt",
       }, () => archivedRunLink(event.runId, "closed"));
     }
+    case "run.expired":
+      return draftsFor(sourceEventId, occurredAt, event, [event.buyerId], {
+        title: "Trip Auction expired",
+        body: "The auction expired without automatic Runner selection. No delivery assignment was made.",
+        deepLink: `/buyer/run?runId=${encodeURIComponent(event.runId)}`,
+        data: { runId: event.runId, cartId: event.cartId, reason: event.reason },
+      });
     case "run.retired": {
       const recipients = unique([event.buyerId, event.runnerId, ...event.settlementLegs.map((seller) => seller.sellerId)]);
       return draftsFor(sourceEventId, occurredAt, event, recipients, {

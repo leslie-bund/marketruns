@@ -128,6 +128,12 @@ describe("request log line", () => {
     });
   });
 
+  it("redacts legacy face-job ids from request logs", () => {
+    const line = requestLogLine({ requestId: "rid-job", method: "GET", path: "/auth/face/job/sensitive-job-id", status: 404, ms: 0 });
+    expect(line).toContain('"path":"/auth/face/job/[redacted]"');
+    expect(line).not.toContain("sensitive-job-id");
+  });
+
   it("omits participantId when the caller is unresolved", () => {
     const parsed = JSON.parse(
       requestLogLine({ requestId: "rid-2", method: "GET", path: "/healthz", status: 200, ms: 0 }),

@@ -26,6 +26,18 @@ describe("identity x-request-id", () => {
     }
   });
 
+  it("redacts legacy face-job ids even when the removed route fails closed", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      await expect(worker.fetch(new Request("http://identity/auth/face/job/sensitive-job-id"), {} as Env)).rejects.toThrow();
+      const parsed = JSON.parse(log.mock.calls[0]?.[0] as string) as Record<string, unknown>;
+      expect(parsed.path).toBe("/auth/face/job/[redacted]");
+      expect(log.mock.calls[0]?.[0]).not.toContain("sensitive-job-id");
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   it("generates an id when absent and when malformed", async () => {
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
     try {

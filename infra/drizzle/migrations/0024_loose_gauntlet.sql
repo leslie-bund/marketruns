@@ -1,0 +1,4 @@
+ALTER TABLE "identity_participants" DROP CONSTRAINT "identity_participants_kyc_status_valid";--> statement-breakpoint
+ALTER TABLE "participant_profiles" DROP CONSTRAINT "participant_profiles_kyc_valid";--> statement-breakpoint
+ALTER TABLE "identity_participants" ADD CONSTRAINT "identity_participants_kyc_status_valid" CHECK ("identity_participants"."kyc_status" IN ('pending', 'preverified', 'verified', 'failed', 'rejected', 'expired'));--> statement-breakpoint
+ALTER TABLE "participant_profiles" ADD CONSTRAINT "participant_profiles_kyc_valid" CHECK ("participant_profiles"."kyc_status" IN ('pending', 'preverified', 'verified', 'failed', 'rejected', 'expired'));

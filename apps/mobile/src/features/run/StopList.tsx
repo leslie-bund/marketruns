@@ -15,7 +15,7 @@ export function StopList({ stops }: { stops: RunStop[] }) {
               <Text style={s.muted}>
                 {stop.exchangePoint}
                 {stop.legDurationSeconds !== undefined
-                  ? ` · leg ~${formatDuration(stop.legDurationSeconds)} (${formatDistance(stop.legDistanceMeters ?? 0)})`
+                  ? ` · ~${formatDuration(stop.legDurationSeconds)} · ${formatDistance(stop.legDistanceMeters ?? 0)}`
                   : ""}
               </Text>
               <Text style={s.muted}>{stop.shopItems.join(", ")}</Text>

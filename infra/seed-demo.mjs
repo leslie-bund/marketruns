@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * seed-demo.mjs — seed demo stores over the PUBLIC client wire.
+ * seed-demo.mjs — seed demo stores and the legacy demo Runner's pool over existing client/ops wires.
  *
  * Every call is the exact `store.registered` command the seller app sends
  * (POST /command, packages/proto/src/store.ts), with a seller participant
@@ -103,6 +103,54 @@ async function registerStore(store) {
   return body.store;
 }
 
+async function api(method, path, body) {
+  const res = await fetch(`${edge}${path}`, {
+    method,
+    headers: {
+      ...(body === undefined ? {} : { "content-type": "application/json" }),
+      ...(process.env.OPS_TOKEN ? { "x-ops-token": process.env.OPS_TOKEN } : {}),
+    },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  const payload = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(`${method} ${path} → HTTP ${res.status}: ${payload.message ?? res.statusText}`);
+  return payload;
+}
+
+async function provisionDemoRunner() {
+  const associationId = "rider-association:demo-internal";
+  await api("POST", "/ops/api/rider-associations", {
+    id: associationId,
+    legalName: "Market Runs Demo Riders",
+    contractRef: "contract:demo-internal",
+    contactName: "Demo Coordinator",
+    contactPhone: "+2348000000000",
+    status: "contracted",
+  });
+  const poolName = "Balogun Demo Internal Runners";
+  const pools = await api("GET", "/ops/api/runner-pools?market=Balogun");
+  let pool = (pools.items ?? []).find((entry) => entry.name === poolName && entry.marketId === "Balogun");
+  if (!pool) {
+    pool = (await api("POST", "/ops/api/runner-pools", {
+      marketId: "Balogun",
+      riderAssociationId: associationId,
+      name: poolName,
+      active: true,
+      approvalEvidenceRef: "evidence:demo-internal-pool-approval",
+      approvalNote: "Approved demo supply for the explicit local header-auth rehearsal",
+    })).pool;
+  }
+  if (!pool.active || !pool.approvedBy || !pool.approvedAt || pool.riderAssociationId !== associationId) {
+    throw new Error(`demo Runner pool ${pool.id} is not active, approved, and attached to ${associationId}`);
+  }
+  await api("PUT", `/ops/api/runner-pools/${encodeURIComponent(pool.id)}/members/runner%3Ainternal`, {});
+  await api("PUT", `/ops/api/runner-pools/${encodeURIComponent(pool.id)}/settlement-account`, {
+    bankCode: "044",
+    accountNumber: "0690000033",
+  });
+  console.log(`✓ legacy demo Runner pool ready (${pool.id}); no Participant or capability was fabricated`);
+}
+
 async function main() {
   await waitForEdge();
 
@@ -130,6 +178,7 @@ async function main() {
     created += 1;
   }
 
+  await provisionDemoRunner();
   console.log(`\nseed complete: ${created} created, ${skipped} already present (idempotent).`);
 }
 

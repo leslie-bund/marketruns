@@ -34,6 +34,12 @@ async function postCommand(body: unknown): Promise<Response> {
   }));
 }
 
+function getProfile(participantId: string): Promise<Response> {
+  return SELF.fetch(new Request(`${BASE}/participants/${encodeURIComponent(participantId)}`, {
+    headers: { "x-participant-id": participantId, "x-participant-role": "buyer" },
+  }));
+}
+
 describe("participant onboarding and market membership", () => {
   it("verifies a well-formed onboarding, records the member, and indexes the market", async () => {
     const response = await postCommand({
@@ -77,7 +83,7 @@ describe("participant onboarding and market membership", () => {
       market: "Balogun",
     });
     expect(response.status).toBe(400);
-    const profile = await SELF.fetch(new Request(`${BASE}/participants/participant-bad`));
+    const profile = await getProfile("participant-bad");
     expect(profile.status).toBe(404);
 
     const members = await marketStub("Balogun").fetch(new Request("http://do/members"));
@@ -95,7 +101,7 @@ describe("participant onboarding and market membership", () => {
     const memberList = (await readJson(members)).members as Array<{ participantId: string }>;
     expect(memberList.filter((member) => member.participantId === "participant-amina").length).toBe(1);
 
-    const profile = await SELF.fetch(new Request(`${BASE}/participants/participant-amina`));
+    const profile = await getProfile("participant-amina");
     const participant = (await readJson(profile)).participant as { markets: string[] };
     expect(participant.markets).toContain("Computer Village");
 
@@ -132,7 +138,7 @@ describe("per-participant keying", () => {
   it("reads back the caller's own participant after onboarding", async () => {
     expect((await onboard("participant-pk-self", "PK Self")).status).toBe(200);
 
-    const profile = await SELF.fetch(new Request(`${BASE}/participants/participant-pk-self`));
+    const profile = await getProfile("participant-pk-self");
     expect(profile.status).toBe(200);
     const participant = (await readJson(profile)).participant as { id: string; kycStatus: string; markets: string[] };
     expect(participant.id).toBe("participant-pk-self");
@@ -152,12 +158,12 @@ describe("per-participant keying", () => {
     });
     expect(join.status).toBe(200);
 
-    const alpha = (await readJson(await SELF.fetch(new Request(`${BASE}/participants/participant-pk-alpha`))))
+    const alpha = (await readJson(await getProfile("participant-pk-alpha")))
       .participant as { markets: string[] };
     expect(alpha.markets).toEqual(["PK Alpha", "PK Beta"]);
 
     // Beta's own record is untouched by alpha's join.
-    const beta = (await readJson(await SELF.fetch(new Request(`${BASE}/participants/participant-pk-beta`))))
+    const beta = (await readJson(await getProfile("participant-pk-beta")))
       .participant as { markets: string[] };
     expect(beta.markets).toEqual(["PK Beta"]);
 
@@ -175,15 +181,16 @@ describe("per-participant keying", () => {
       participantId: "participant-pk-ghost",
       role: "buyer",
     });
-    // The market side accepts the member; the participant side 404s silently.
-    expect(join.status).toBe(200);
-    const ghost = await SELF.fetch(new Request(`${BASE}/participants/participant-pk-ghost`));
+    expect(join.status).toBe(404);
+    const ghost = await getProfile("participant-pk-ghost");
     expect(ghost.status).toBe(404);
+    const members = await marketStub("PK Ghost").fetch(new Request("http://do/members"));
+    expect((await readJson(members)).members).toEqual([]);
   });
 
   it("rejects malformed KYC input without creating a participant record", async () => {
     expect((await onboard("participant-pk-failed", "PK Failed", "12345")).status).toBe(400);
-    const profile = await SELF.fetch(new Request(`${BASE}/participants/participant-pk-failed`));
+    const profile = await getProfile("participant-pk-failed");
     expect(profile.status).toBe(404);
   });
 
@@ -210,7 +217,7 @@ describe("per-participant keying", () => {
 
     // Miss on the per-participant object, hit on the legacy read fallback.
     expect((await participantStub("participant-pk-legacy").fetch(new Request("http://do/participant/participant-pk-legacy"))).status).toBe(404);
-    const profile = await SELF.fetch(new Request(`${BASE}/participants/participant-pk-legacy`));
+    const profile = await getProfile("participant-pk-legacy");
     expect(profile.status).toBe(200);
     const participant = (await readJson(profile)).participant as { id: string; displayName: string };
     expect(participant.id).toBe("participant-pk-legacy");

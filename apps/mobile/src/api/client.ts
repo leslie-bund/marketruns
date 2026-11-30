@@ -1,4 +1,5 @@
-import type { ActiveRunsResponse, Cart, CartDeliveryOptions, CartQuote, CheckoutAccepted, ConsumerPolicyAcceptance, Delivery, DiscoveryResponse, Intent, IntentDiscoveryEntry, LocationFix, MarketRegistryEntry, Participant, ParticipantHistory, ParticipantRecorded, PriceMove, Product, Run, Store } from "@market-runs/proto";
+import { ParticipantSelfSchema } from "@market-runs/proto";
+import type { ActiveRunsResponse, Cart, CartDeliveryOptions, CartQuote, CheckoutAccepted, ConsumerPolicyAcceptance, Delivery, DiscoveryResponse, Intent, IntentDiscoveryEntry, LocationFix, MarketRegistryEntry, ParticipantHistory, ParticipantRecorded, ParticipantSelf, PriceMove, Product, Run, Store } from "@market-runs/proto";
 import { EDGE_URL, newId } from "./config";
 import { getActiveMarket } from "./active-market";
 import { getActiveParticipant, participantHeaders, setActiveParticipant } from "./participant";
@@ -104,10 +105,12 @@ export async function listMarkets(): Promise<MarketRegistryEntry[]> {
   return body.markets;
 }
 
-export async function getParticipant(participantId: string): Promise<Participant | null> {
+export async function getParticipant(participantId: string): Promise<ParticipantSelf | null> {
   try {
-    const body = await request<{ participant: Participant }>(`/participants/${encodeURIComponent(participantId)}`);
-    return body.participant;
+    const body = await request<{ participant: unknown }>(`/participants/${encodeURIComponent(participantId)}`);
+    const parsed = ParticipantSelfSchema.safeParse(body.participant);
+    if (!parsed.success) throw new ApiError(502, "bad-participant-response", "The participant self-profile was invalid.");
+    return parsed.data;
   } catch {
     return null;
   }
@@ -115,7 +118,7 @@ export async function getParticipant(participantId: string): Promise<Participant
 
 export async function acceptConsumerPolicy(participantId: string, policyVersion: string): Promise<{
   acceptance: ConsumerPolicyAcceptance;
-  participant: Participant;
+  participant: ParticipantSelf;
 }> {
   return request(`/participants/${encodeURIComponent(participantId)}/consumer-policy-acceptance`, {
     method: "POST",
@@ -279,7 +282,7 @@ export async function checkout(
   delivery: Delivery,
   paymentRef?: string,
   receiver: { kind: "buyer" } | { kind: "designated"; name: string } = { kind: "buyer" },
-  options: { quoteId?: string; paymentRefs?: string[] } = {},
+  options: { quoteId?: string; paymentRefs?: string[]; proposedDeliveryPriceKobo?: number } = {},
 ): Promise<CheckoutAccepted> {
   const market = getActiveMarket();
   const cartId = getStoredCartId(market);
@@ -295,6 +298,7 @@ export async function checkout(
     ...(paymentRef ? { paymentRef } : {}),
     ...(options.paymentRefs && options.paymentRefs.length > 0 ? { paymentRefs: options.paymentRefs } : {}),
     ...(options.quoteId ? { quoteId: options.quoteId } : {}),
+    ...(delivery.kind === "plus-code" && options.proposedDeliveryPriceKobo !== undefined ? { proposedDeliveryPriceKobo: options.proposedDeliveryPriceKobo } : {}),
   });
   // checkout.accepted echoes the run id; the cart retires at checkout.
   void recordRunId(market, accepted.runId);
@@ -425,7 +429,7 @@ export function buyerIdForRun(run: Run): string | null {
   return run.id.startsWith(prefix) ? run.id.slice(prefix.length) : null;
 }
 
-export async function initiateHandoff(runId: string, input: { handoffId: string; handoffType: "pickup" | "delivery"; exchangePointId: string; counterparty: string }): Promise<void> {
+export async function initiateHandoff(runId: string, input: { handoffId: string; handoffType: "pickup" | "delivery"; exchangePointId: string; storeId?: string | undefined; counterparty: string }): Promise<void> {
   await request(`/runs/${encodeURIComponent(runId)}/handoffs`, { method: "POST", body: JSON.stringify(input) });
 }
 

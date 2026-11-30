@@ -40,6 +40,12 @@ Market onboarding is available to operators and administrators in that dedicated
 
 The dedicated app now exposes the complete operator workflow rather than only the market catalogue: overview and expansion health, live runs and handoff evidence, disputes and admin settlement decisions, settlement and ledger records, dispatches, holds, refunds and grouped recovery, markets and vocabulary, stores and catalogs, runner pools, participant involvement and reputation, archive history, audit events, explicit object telemetry with bounded event observation, and final device-reset decisions each have a dedicated surface. These pages compose the existing authenticated reads and writes; they introduce no new money path, no Durable Object enumeration, and no client-supplied settlement legs.
 
+## Amended for Muster Point oversight (ADR-0036)
+
+ADR-0036 adds Muster Point configuration and custody to the oversight design. Audited Ops CRUD must cover the point's name, GPS coordinates, partner identity and contact details, instructions, and active state, with map validation that the point lies inside its Market geofence. Every internally assigned Muster Point Run must be visible with its point/coordinate/policy snapshot, collection state, and 72-hour uncollected escalation.
+
+Ops retains visibility of measurement-pending receipts, scale calibration revalidation and alerts, and declared-versus-measured discrepancies for human review. Receipt confirmation belongs to authorized point-scoped Ops staff; only global administrators may make audited custody exceptions. The current code implements the records, routes, and oversight surfaces; this ADR does not claim deployment or live staging verification. The existing minimal UI exposes measurement and admin exception controls, while the authenticated point-scoped routes remain the normal Receipt and Buyer Collection command seam.
+
 ## Consequences
 
 - The ADR-0013 expansion gate is now measurable from the durable record alone; the interpretation choices above are the definition until ADR-0013 is amended.

@@ -1,6 +1,9 @@
 import { z } from "zod";
 import { TimestampSchema } from "./primitives.js";
 import { ParticipantRecordedSchema, ParticipantRoleSchema, type ParticipantRecorded } from "./participant.js";
+import { KycVerificationStatusSchema } from "./payments.js";
+
+export const CAPTURE_BODY_LIMIT_BYTES = 16 * 1024 * 1024;
 
 /** Identity wire contracts. Captures use base64 JPEG; only approved enrollment selfies are retained. */
 const ImagePayloadSchema = z.string().min(1).max(12_000_000);
@@ -27,18 +30,18 @@ export const FaceUserDetailsSchema = z.object({
 });
 export type FaceUserDetails = z.infer<typeof FaceUserDetailsSchema>;
 
-/** Edge-only proof issuance. Staging may issue preverified; production requires verified. */
+/** Edge-only initial-enrollment proof issuance. Production permits pending or verified, never preverified. */
 export const EnrollmentProofRequestSchema = z.object({
   participantId: ParticipantIdSchema,
   role: ParticipantRoleSchema,
   displayName: z.string().trim().min(1).max(120),
-  kycStatus: z.enum(["preverified", "verified"]),
+  kycStatus: z.enum(["pending", "preverified", "verified"]),
 });
 export type EnrollmentProofRequest = z.infer<typeof EnrollmentProofRequestSchema>;
 export const EnrollmentProofResponseSchema = z.object({
   participantId: ParticipantIdSchema,
   enrollmentProof: ProofSchema,
-  kycStatus: z.enum(["preverified", "verified"]),
+  kycStatus: z.enum(["pending", "preverified", "verified"]),
   displayName: z.string(),
   verifiedLegalName: z.string().nullable(),
   expiresAt: TimestampSchema,
@@ -53,6 +56,15 @@ export const IdentityKycRequestSchema = z.object({
 export type IdentityKycRequest = z.infer<typeof IdentityKycRequestSchema>;
 export const IdentityKycResponseSchema = ParticipantRecordedSchema;
 export type IdentityKycResponse = ParticipantRecorded;
+
+/** Identity worker → edge: an authenticated display-name edit, without a KYC transition. */
+export const IdentityProfileRequestSchema = z.object({
+  participantId: ParticipantIdSchema,
+  displayName: z.string().trim().min(1).max(120),
+}).strict();
+export type IdentityProfileRequest = z.infer<typeof IdentityProfileRequestSchema>;
+export const IdentityProfileResponseSchema = ParticipantRecordedSchema;
+export type IdentityProfileResponse = ParticipantRecorded;
 
 export const IdentityDocumentSchema = z.object({
   country: z.string().length(2),
@@ -109,6 +121,12 @@ export const FaceJobSubmittedResponseSchema = z.object({
   expiresAt: TimestampSchema,
 });
 export type FaceJobSubmittedResponse = z.infer<typeof FaceJobSubmittedResponseSchema>;
+export const FaceJobPollRequestSchema = z.object({
+  jobId: z.string().min(1).max(128),
+  participantId: ParticipantIdSchema,
+  enrollmentProof: ProofSchema.optional(),
+}).strict();
+export type FaceJobPollRequest = z.infer<typeof FaceJobPollRequestSchema>;
 export const FaceJobStatusResponseSchema = z.object({
   jobId: z.string(),
   participantId: ParticipantIdSchema,
@@ -181,7 +199,7 @@ export const ParticipantIdentityResponseSchema = z.object({
   participantId: ParticipantIdSchema,
   displayName: z.string(),
   verifiedLegalName: z.string().nullable(),
-  kycStatus: z.enum(["preverified", "verified"]),
+  kycStatus: KycVerificationStatusSchema,
 });
 export type ParticipantIdentityResponse = z.infer<typeof ParticipantIdentityResponseSchema>;
 
@@ -208,7 +226,7 @@ export const AuthErrorCodeSchema = z.enum([
   "face-not-enrolled", "face-mismatch", "liveness-failed", "too-many-attempts", "no-credential",
   "credential-revoked", "credential-exists", "fido-not-implemented", "session-invalid", "session-expired",
   "reset-not-found", "reset-already-resolved", "identity-unavailable", "bad-identity-response", "job-not-found",
-  "job-expired", "callback-invalid", "enrollment-provider-mismatch", "kyc-required", "consent-required",
+  "job-expired", "callback-invalid", "enrollment-provider-mismatch", "kyc-required", "consent-required", "capture-too-large",
 ]);
 export type AuthErrorCode = z.infer<typeof AuthErrorCodeSchema>;
 export const AuthErrorSchema = z.object({

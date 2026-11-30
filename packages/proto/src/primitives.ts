@@ -39,7 +39,12 @@ export type PriceBand = z.infer<typeof PriceBandSchema>;
 /** Where the Run ends: the buyer's own plus-code, or a partner-operated Muster Point. */
 export const DeliverySchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("plus-code"), plusCode: z.string().min(1) }),
-  z.object({ kind: z.literal("muster-point"), name: z.string().min(1) }),
+  z.object({
+    kind: z.literal("muster-point"),
+    name: z.string().min(1),
+    /** Canonical point identity; name-only deliveries remain valid legacy input. */
+    musterPointId: z.string().min(1).optional(),
+  }),
 ]);
 export type Delivery = z.infer<typeof DeliverySchema>;
 

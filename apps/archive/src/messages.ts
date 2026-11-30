@@ -1,19 +1,33 @@
 import {
   CartRetiredSchema,
   IntentExpiredSchema,
+  KoboSchema,
+  PlatformDeliveryPayableRecordedSchema,
+  PlatformDeliveryPayableSchema,
   ProductRetiredSchema,
+  RunExpiredSchema,
   RunRetiredSchema,
   RunStartedSchema,
   SettlementReleasedSchema,
 } from "@market-runs/proto";
 import { z } from "zod";
 
+const SettlementReleasedArchiveSchema = SettlementReleasedSchema.extend({
+  excessHoldRefundKobo: KoboSchema.optional(),
+  platformDeliveryPayableKobo: KoboSchema.optional(),
+  platformDeliveryRetainedKobo: KoboSchema.optional(),
+  platformDeliveryPayable: PlatformDeliveryPayableSchema.optional(),
+  inputs: SettlementReleasedSchema.shape.inputs.and(z.object({ buyerHoldKobo: KoboSchema.optional() })),
+});
+
 const ArchiveMessageSchema = ProductRetiredSchema
   .or(IntentExpiredSchema)
   .or(CartRetiredSchema)
   .or(RunStartedSchema)
   .or(RunRetiredSchema)
-  .or(SettlementReleasedSchema);
+  .or(RunExpiredSchema)
+  .or(SettlementReleasedArchiveSchema)
+  .or(PlatformDeliveryPayableRecordedSchema);
 
 export type ArchiveMessage = z.infer<typeof ArchiveMessageSchema>;
 

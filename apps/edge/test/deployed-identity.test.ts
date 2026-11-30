@@ -113,6 +113,8 @@ beforeEach(() => {
     }
     return { participantId, policyVersion, acceptedAt };
   });
+  vi.spyOn(PostgresCoreRegistry.prototype, "participantCapabilityHistory").mockResolvedValue([]);
+  vi.spyOn(PostgresCoreRegistry.prototype, "appendParticipantCapabilityHistory").mockResolvedValue();
 });
 afterEach(() => vi.restoreAllMocks());
 
@@ -173,6 +175,39 @@ describe("deployed staging preverified transactions", () => {
     expect(canTransact("preverified", preverifiedTransactionsAllowed(env))).toBe(false);
     expect(canTransact("verified", preverifiedTransactionsAllowed(env))).toBe(true);
   });
+
+  it("issues a pending production participant an enrollment proof without membership or transaction access", async () => {
+    const participantId = "participant-production-pending";
+    await runInDurableObject(participantStub(participantId), async (instance) => {
+      (instance as unknown as { env: Env }).env = deployedEnv({ EDGE_ENV: "production", DATABASE_URL: "" });
+    });
+    let requestedStatus: unknown;
+    fetchMock.get("https://identity-staging.example.com").intercept({
+      path: "/auth/enrollment-proof", method: "POST",
+    }).reply(200, (opts) => {
+      const input = JSON.parse(String(opts.body)) as Record<string, unknown>;
+      requestedStatus = input.kycStatus;
+      return {
+        participantId, enrollmentProof: "p".repeat(64), kycStatus: "pending",
+        displayName: "Deployed Buyer", verifiedLegalName: null, expiresAt: Date.now() + 60_000,
+      };
+    });
+    const response = await postJson("/command", onboardingCommand(participantId), deployedEnv({ EDGE_ENV: "production" }));
+    expect(response.status, JSON.stringify(await readJson(response.clone()))).toBe(200);
+    const body = await readJson(response);
+    expect(body.enrollmentProof).toBe("p".repeat(64));
+    expect(requestedStatus).toBe("pending");
+    expect((body.participant as Participant).kycStatus).toBe("pending");
+    const members = await readJson(await marketStub("Balogun").fetch(new Request("http://do/members")));
+    expect((members.members as Array<{ participantId: string }>).some((member) => member.participantId === participantId)).toBe(false);
+
+    const intent = await postJson("/command", {
+      type: "intent.posted", intentId: "intent-production-pending", market: "Balogun", shopItem: "Tomatoes",
+      quantity: 1, unit: "kg", priceBand: { minKobo: 100_000, maxKobo: 150_000 },
+    }, deployedEnv({ EDGE_ENV: "production" }), { authorization: `Bearer ${await bearer(participantId)}` });
+    expect(intent.status).toBe(403);
+    expect((await readJson(intent)).error).toBe("kyc-required");
+  });
 });
 
 describe("internal identity KYC reconciliation", () => {
@@ -226,8 +261,15 @@ describe("internal identity KYC reconciliation", () => {
     const first = await request("Amina Legal Yusuf");
     expect(first.status).toBe(200);
     const recorded = (await readJson(first)).participant as Participant;
-    expect(recorded).toEqual({ ...pending, kycStatus: "verified", verifiedLegalName: "Amina Legal Yusuf" });
+    const { capabilities, ...recordedProfile } = recorded;
+    expect(recordedProfile).toEqual({ ...pending, kycStatus: "verified", verifiedLegalName: "Amina Legal Yusuf" });
+    expect(capabilities).toEqual(expect.arrayContaining([
+      expect.objectContaining({ capability: "buyer", admission: "admitted" }),
+      expect.objectContaining({ capability: "seller", admission: "admitted" }),
+    ]));
     expect(savedParticipants.at(-1)).toEqual(recorded);
+    const members = await readJson(await marketStub("Balogun").fetch(new Request("http://do/members")));
+    expect((members.members as Array<{ participantId: string }>).some((member) => member.participantId === participantId)).toBe(true);
 
     const retry = await request("Amina Legal Yusuf");
     expect(retry.status).toBe(200);

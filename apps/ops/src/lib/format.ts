@@ -53,6 +53,12 @@ export function titleCase(value: string | null | undefined): string {
   return value.replaceAll("_", " ").replaceAll("-", " ").replace(/\b\w/g, (letter) => letter.toUpperCase());
 }
 
+export function maskAccountNumber(value: string): string {
+  if (!value) return "—";
+  if (value.length <= 4) return "*".repeat(value.length);
+  return `${"*".repeat(value.length - 4)}${value.slice(-4)}`;
+}
+
 export function captureUrl(ref: string): string | null {
   const prefix = "r2://archive/";
   return ref.startsWith(prefix) ? `/ops/api/captures/${encodeURIComponent(ref.slice(prefix.length))}` : null;

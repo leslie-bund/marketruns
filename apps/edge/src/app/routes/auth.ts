@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import type { Context } from "hono";
+import { CAPTURE_BODY_LIMIT_BYTES } from "@market-runs/proto";
 import type { Env } from "../../config/env.js";
 import { errorResponse } from "../../do/runtime/index.js";
 import { correlationHeaders } from "../middleware/request-id.js";
@@ -65,9 +66,9 @@ function forwardableHeaders(inbound: Headers): Headers {
 
 /**
  * The identity worker's requireInternal routes (ADR-0022). /auth/* is proxied
- * path-verbatim, so the edge path IS the upstream path. The bare
- * /auth/device-reset REQUEST route is public (POST) — only its queue read
- * (GET) and decision sub-route are internal.
+ * path-verbatim, so the edge path IS the upstream path. Public device-reset
+ * creation is blocked below; only the internal queue read and decisions receive
+ * the shared credential.
  */
 function isInternalRoute(pathname: string, method: string): boolean {
   return (
@@ -75,6 +76,10 @@ function isInternalRoute(pathname: string, method: string): boolean {
     (pathname === "/auth/device-reset" && method === "GET") ||
     (pathname.startsWith("/auth/device-reset/") && pathname.endsWith("/decision"))
   );
+}
+
+function isCaptureRoute(pathname: string): boolean {
+  return pathname === "/auth/face/enroll" || pathname === "/auth/face/verify" || pathname === "/auth/recovery";
 }
 
 async function proxyIdentity(
@@ -85,7 +90,17 @@ async function proxyIdentity(
   const url = new URL(c.req.url);
   const target = new URL(url.pathname + url.search, base);
   let upstream: Response;
+  if (url.pathname === "/auth/device-reset" && c.req.method === "POST") {
+    return errorResponse(404, "not-found", "public device-reset creation is unavailable");
+  }
   const hasBody = c.req.method !== "GET" && c.req.method !== "HEAD";
+  const capture = isCaptureRoute(url.pathname);
+  if (capture) {
+    const declared = Number(c.req.header("content-length"));
+    if (Number.isFinite(declared) && declared > CAPTURE_BODY_LIMIT_BYTES) {
+      return errorResponse(413, "capture-too-large", "capture request body exceeds the size limit");
+    }
+  }
   const authorization = c.req.header("authorization");
   const headers = options?.forwardInboundHeaders
     ? correlationHeaders(c, forwardableHeaders(c.req.raw.headers))
@@ -97,10 +112,14 @@ async function proxyIdentity(
   if (internalToken && isInternalRoute(url.pathname, c.req.method)) {
     headers.set("x-identity-internal", internalToken);
   }
+  const body = hasBody ? await c.req.raw.clone().arrayBuffer() : null;
+  if (capture && body && body.byteLength > CAPTURE_BODY_LIMIT_BYTES) {
+    return errorResponse(413, "capture-too-large", "capture request body exceeds the size limit");
+  }
   const init = {
     method: c.req.method,
     headers,
-    body: hasBody ? await c.req.raw.clone().arrayBuffer() : null,
+    body,
   };
   try {
     upstream = c.env.IDENTITY_SERVICE ? await c.env.IDENTITY_SERVICE.fetch(target, init) : await fetch(target, init);

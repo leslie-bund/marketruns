@@ -13,20 +13,23 @@
       [
         "expo-camera",
         {
-          "cameraPermission": "Market Runs uses the camera to scan Handoff QR challenges and capture evidence.",
+          "cameraPermission": "Market Runs uses the camera for identity verification, Handoff QR challenges, and required photo evidence.",
           "microphonePermission": false
         }
       ],
       [
         "expo-location",
         {
-          "locationWhenInUseUsageDescription": "Market Runs uses your precise foreground location to verify runner presence, claims, pickups, and deliveries.",
-          "isIosBackgroundLocationEnabled": false,
-          "isAndroidBackgroundLocationEnabled": false
+          "locationWhenInUseUsageDescription": "Market Runs uses your precise foreground location for Runner Presence, pickups, and deliveries.",
+          "locationAlwaysAndWhenInUseUsageDescription": "With your consent, Market Runs uses background GPS, heartbeat, and battery telemetry for Runner availability and active-Run safety. Telemetry is best-effort.",
+          "locationAlwaysUsageDescription": "With your consent, Market Runs uses background GPS, heartbeat, and battery telemetry for Runner availability and active-Run safety. Telemetry is best-effort.",
+          "isIosBackgroundLocationEnabled": true,
+          "isAndroidBackgroundLocationEnabled": true
         }
       ],
       "expo-secure-store",
-      "expo-status-bar"
+      "expo-status-bar",
+      "expo-task-manager"
     ],
     "experiments": {
       "typedRoutes": true
@@ -35,7 +38,8 @@
       "supportsTablet": true,
       "bundleIdentifier": "ng.marketruns.app",
       "infoPlist": {
-        "ITSAppUsesNonExemptEncryption": false
+        "ITSAppUsesNonExemptEncryption": false,
+        "UIBackgroundModes": ["location"]
       }
     },
     "android": {
@@ -46,7 +50,13 @@
         "backgroundColor": "#111713"
       },
       "permissions": [
-        "CAMERA"
+        "CAMERA",
+        "ACCESS_COARSE_LOCATION",
+        "ACCESS_FINE_LOCATION",
+        "ACCESS_BACKGROUND_LOCATION",
+        "FOREGROUND_SERVICE",
+        "FOREGROUND_SERVICE_LOCATION",
+        "POST_NOTIFICATIONS"
       ]
     },
     "extra": {

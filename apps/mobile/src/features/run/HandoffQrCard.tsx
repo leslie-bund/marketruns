@@ -22,7 +22,7 @@ export function HandoffPhoto({ handoff, size = 96 }: { handoff: RunHandoff; size
         style={{ width: size, height: size, borderRadius: 14, backgroundColor: "#E5EBE3" }}
       />
       <Text style={s.muted}>
-        Runner's photo · {handoff.exchangePoint}
+        Photo evidence · {handoff.exchangePoint}
         {handoff.photoCapturedAt != null ? ` · ${new Date(handoff.photoCapturedAt).toLocaleTimeString()}` : ""}
       </Text>
     </View>
@@ -42,7 +42,7 @@ export function HandoffQrCard({ handoff, runId, challenge, now, prompt }: { hand
     return (
       <Card>
         <View style={s.row}>
-          <Text style={{ color: colors.ink, fontWeight: "800" }}>{prompt}</Text>
+          <Text style={{ color: colors.ink, fontWeight: "800", flex: 1 }}>{handoff.type === "delivery" ? "Delivery Handoff" : "Pickup Handoff"}</Text>
           <Pill active>{handoff.autoConfirmed ? "AUTO-CONFIRMED" : `CONFIRMED · ${handoff.confirmedBy ?? "RECEIVER"}`}</Pill>
         </View>
         <HandoffPhoto handoff={handoff} />
@@ -53,9 +53,9 @@ export function HandoffQrCard({ handoff, runId, challenge, now, prompt }: { hand
     <Card style={{ alignItems: "center", gap: 12 }}>
       <Pill active>
         {handoff.awaitingPhoto
-          ? "WAITING FOR RUNNER PHOTO EVIDENCE"
+          ? "RUNNER PHOTO REQUIRED"
           : handoff.scannedAt != null
-            ? "CODE VERIFIED · FRESH PHOTO + CONFIRM REQUIRED"
+            ? "CODE VERIFIED · PHOTO + CONFIRM REQUIRED"
             : handoff.type === "delivery" ? "DELIVERY CODE REQUIRED" : `WAITING · AUTO-CONFIRM IN ${countdownClock(handoff.requestedAt + HANDOFF_AUTO_CONFIRM_MS, now)}`}
       </Pill>
       <Text style={{ color: colors.ink, fontWeight: "800", fontSize: 17, textAlign: "center" }}>{prompt}</Text>
@@ -64,7 +64,7 @@ export function HandoffQrCard({ handoff, runId, challenge, now, prompt }: { hand
           <QRCode value={createHandoffPayload({ runId, handoffId: handoff.id, challenge })} size={200} />
         </View>
       ) : handoff.scannedAt == null ? <Text style={s.muted}>Loading secure QR…</Text> : (
-        <Text style={s.muted}>Code verified. The runner must take a new photo and explicitly confirm receipt.</Text>
+        <Text style={s.muted}>Code verified. A new photo and confirmation are required.</Text>
       )}
       <HandoffPhoto handoff={handoff} />
     </Card>

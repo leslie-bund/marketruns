@@ -26,7 +26,7 @@ export function eventTopics(event: ServerEvent): string[] {
     case "run.updated": return [`run:${event.run.id}`];
     case "run.started": case "handoff.initiated": case "handoff.confirmed": case "settlement.released":
       return [`run:${event.runId}`];
-    case "run.retired": return [`run:${event.runId}`, `cart:${event.cartId}`];
+    case "run.retired": case "run.expired": return [`run:${event.runId}`, `cart:${event.cartId}`];
     case "store.recorded": case "market.member-recorded": return ["market"];
     default: return [];
   }

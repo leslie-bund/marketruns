@@ -21,6 +21,14 @@ import { loadParticipantHistory, parseParticipantHistoryQuery } from "./history.
 import { listArchiveQueue, recordArchiveQueueReceipt } from "./queue-receipts.js";
 import { loadReputation, parseReputationQuery } from "./reputation.js";
 import { cleanupExpiredRetainedMedia, listRetainedMedia, parseRetainedMediaStatus, setRetainedMediaHold } from "./media-retention.js";
+import { listPlatformDeliveryPayables, parsePlatformDeliveryPayableStatus } from "./delivery-payables.js";
+import {
+  cleanupExpiredMusterEvidence,
+  listMusterEvidence,
+  parseMusterEvidenceKind,
+  parseMusterEvidenceStatus,
+  setMusterEvidenceHold,
+} from "./muster-retention.js";
 
 /**
  * Request correlation (x-request-id): honor a well-formed inbound id, else
@@ -91,9 +99,10 @@ export default {
       const ordered = [...parsed].sort((a, b) => rank(a.value.type) - rank(b.value.type));
       try {
         await db.transaction(async (tx) => {
+          const persistence = { platformDeliveryPayables: new Map() };
           for (const { message, value } of ordered) {
             try {
-              await persistMessage(tx, value, env.ARCHIVE_BUCKET);
+              await persistMessage(tx, value, env.ARCHIVE_BUCKET, persistence);
             } catch (error) {
               console.error(
                 JSON.stringify({
@@ -173,7 +182,9 @@ export default {
     const { db, client } = createDatabase(env);
     try {
       const result = await cleanupExpiredRetainedMedia(db, env.ARCHIVE_BUCKET);
+      const muster = await cleanupExpiredMusterEvidence(db, env.ARCHIVE_BUCKET);
       console.log(JSON.stringify({ event: "archive.retained_media_cleanup", ...result }));
+      console.log(JSON.stringify({ event: "archive.muster_evidence_cleanup", ...muster }));
     } finally {
       await client.end();
     }
@@ -360,6 +371,62 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
       await client.end();
     }
   }
+  if (request.method === "GET" && url.pathname === "/admin/platform-delivery-payables") {
+    const params = parseListParams(url);
+    if (params instanceof Response) return params;
+    const status = parsePlatformDeliveryPayableStatus(optionalFilter(url, "status"));
+    if (status instanceof Response) return status;
+    const { db, client } = createDatabase(env);
+    try {
+      const list = await db.transaction(async (tx) => listPlatformDeliveryPayables(tx, {
+        status,
+        runId: optionalFilter(url, "runId"),
+        runnerId: optionalFilter(url, "runnerId"),
+        poolId: optionalFilter(url, "poolId"),
+        settlementRecordId: optionalFilter(url, "settlementRecordId"),
+      }, params));
+      return Response.json(list);
+    } finally {
+      await client.end();
+    }
+  }
+  if (request.method === "GET" && url.pathname === "/admin/muster-evidence") {
+    const params = parseListParams(url);
+    if (params instanceof Response) return params;
+    const status = parseMusterEvidenceStatus(optionalFilter(url, "status"));
+    if (status instanceof Response) return status;
+    const kind = parseMusterEvidenceKind(optionalFilter(url, "kind"));
+    if (kind instanceof Response) return kind;
+    const { db, client } = createDatabase(env);
+    try {
+      const list = await db.transaction(async (tx) => listMusterEvidence(tx, {
+        status,
+        kind,
+        runId: optionalFilter(url, "runId"),
+      }, params));
+      return Response.json(list);
+    } finally {
+      await client.end();
+    }
+  }
+  const musterHoldMatch = url.pathname.match(/^\/admin\/muster-evidence\/([^/]+)\/(hold|release)$/);
+  if (request.method === "POST" && musterHoldMatch) {
+    const id = decodeURIComponent(musterHoldMatch[1] ?? "");
+    const action = musterHoldMatch[2] as "hold" | "release";
+    const input = action === "hold" ? RetainedMediaHoldRequestSchema.safeParse(await request.json().catch(() => null)) : null;
+    if (input && !input.success) return Response.json({ error: "invalid-body", message: "hold reason and actor are required" }, { status: 400 });
+    const { db, client } = createDatabase(env);
+    try {
+      const result = await db.transaction(async (tx) => setMusterEvidenceHold(tx, id, action, input?.data));
+      if (result === "not-found") return Response.json({ error: "unknown-muster-evidence" }, { status: 404 });
+      if (result === "deleted") return Response.json({ error: "muster-evidence-deleted" }, { status: 409 });
+      if (result === "cleanup-in-progress") return Response.json({ error: "muster-evidence-cleanup-in-progress" }, { status: 409 });
+      if (result === "not-held") return Response.json({ error: "muster-evidence-not-held" }, { status: 409 });
+      return Response.json({ evidence: result });
+    } finally {
+      await client.end();
+    }
+  }
   if (request.method === "GET" && url.pathname === "/admin/retained-media") {
     const params = parseListParams(url);
     if (params instanceof Response) return params;
@@ -406,5 +473,5 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
 function rank(type: string): number {
   // run.started first so a same-batch run.retired always finds its live_runs
   // row; run.retired precedes settlement.released for the FK.
-  return type === "run.started" ? 0 : type === "run.retired" ? 1 : type === "settlement.released" ? 2 : 3;
+  return type === "run.started" ? 0 : type === "run.retired" || type === "run.expired" ? 1 : type === "settlement.released" ? 2 : 3;
 }

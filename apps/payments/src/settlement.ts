@@ -9,6 +9,7 @@ import {
   settlementRecords,
   type SettlementOutcomeSnapshot,
 } from "../../../infra/drizzle/schema.js";
+import { RunRecipientSnapshotSchema, type RunRecipientSnapshot } from "@market-runs/proto";
 import type { createDatabase } from "./db.js";
 import type { PaymentDispatchRequested, PaymentQueueMessage, PaymentRefundRequested } from "./messages.js";
 
@@ -19,6 +20,8 @@ export type SettlementAuthorization = {
   market: string;
   buyerId: string;
   runnerId: string;
+  /** Immutable assignment-time destination; absent only for legacy archived Runs. */
+  recipient?: RunRecipientSnapshot | undefined;
   outcome: SettlementOutcome;
 };
 
@@ -40,11 +43,27 @@ function requireKobo(value: number, label: string): number {
   return value;
 }
 
+function optionalKobo(value: unknown, label: string): number | undefined {
+  return value === undefined ? undefined : requireKobo(value as number, label);
+}
+
+function normalizeRecipient(snapshot: unknown): RunRecipientSnapshot | undefined {
+  return snapshot === null || snapshot === undefined ? undefined : RunRecipientSnapshotSchema.parse(snapshot);
+}
+
 /** Copy the schema's JSON snapshot into the domain shape without trusting malformed JSON. */
 function normalizeOutcome(snapshot: SettlementOutcomeSnapshot): SettlementOutcome {
   if (typeof snapshot !== "object" || snapshot === null || !Array.isArray(snapshot.sellers)) {
     throw new Error("Invalid durable settlement outcome: sellers must be an array");
   }
+  const additive = snapshot as SettlementOutcomeSnapshot & {
+    excessHoldRefundKobo?: unknown;
+    platformDeliveryPayableKobo?: unknown;
+    platformDeliveryRetainedKobo?: unknown;
+  };
+  const excessHoldRefundKobo = optionalKobo(additive.excessHoldRefundKobo, "excessHoldRefundKobo");
+  const platformDeliveryPayableKobo = optionalKobo(additive.platformDeliveryPayableKobo, "platformDeliveryPayableKobo");
+  const platformDeliveryRetainedKobo = optionalKobo(additive.platformDeliveryRetainedKobo, "platformDeliveryRetainedKobo");
   return {
     sellers: snapshot.sellers.map((seller) => {
       if (typeof seller !== "object" || seller === null || typeof seller.sellerId !== "string" || seller.sellerId.length === 0) {
@@ -56,6 +75,9 @@ function normalizeOutcome(snapshot: SettlementOutcomeSnapshot): SettlementOutcom
     platformKobo: requireKobo(snapshot.platformKobo, "platformKobo"),
     buyerRefundKobo: requireKobo(snapshot.buyerRefundKobo, "buyerRefundKobo"),
     platformLossKobo: requireKobo(snapshot.platformLossKobo, "platformLossKobo"),
+    ...(excessHoldRefundKobo !== undefined ? { excessHoldRefundKobo } : {}),
+    ...(platformDeliveryPayableKobo !== undefined ? { platformDeliveryPayableKobo } : {}),
+    ...(platformDeliveryRetainedKobo !== undefined ? { platformDeliveryRetainedKobo } : {}),
   };
 }
 
@@ -71,6 +93,7 @@ export class DrizzleSettlementStore implements SettlementStore {
         market: runsArchive.marketId,
         buyerId: runsArchive.buyerId,
         runnerId: runsArchive.runnerId,
+        recipientSnapshot: runsArchive.recipientSnapshot,
         outcome: settlementRecords.outcome,
       })
       .from(settlementRecords)
@@ -79,7 +102,9 @@ export class DrizzleSettlementStore implements SettlementStore {
       .limit(1);
     const row = rows[0];
     if (!row) return null;
-    return { ...row, outcome: normalizeOutcome(row.outcome) };
+    const { recipientSnapshot, ...authorization } = row;
+    const recipient = normalizeRecipient(recipientSnapshot);
+    return { ...authorization, ...(recipient ? { recipient } : {}), outcome: normalizeOutcome(row.outcome) };
   }
 
   async list(filter: { market?: string | null }): Promise<SettlementAuthorization[]> {
@@ -90,13 +115,18 @@ export class DrizzleSettlementStore implements SettlementStore {
         market: runsArchive.marketId,
         buyerId: runsArchive.buyerId,
         runnerId: runsArchive.runnerId,
+        recipientSnapshot: runsArchive.recipientSnapshot,
         outcome: settlementRecords.outcome,
       })
       .from(settlementRecords)
       .innerJoin(runsArchive, eq(settlementRecords.runId, runsArchive.id))
       .where(filter.market ? eq(runsArchive.marketId, filter.market) : undefined)
       .orderBy(settlementRecords.id);
-    return rows.map((row) => ({ ...row, outcome: normalizeOutcome(row.outcome) }));
+    return rows.map((row) => {
+      const { recipientSnapshot, ...authorization } = row;
+      const recipient = normalizeRecipient(recipientSnapshot);
+      return { ...authorization, ...(recipient ? { recipient } : {}), outcome: normalizeOutcome(row.outcome) };
+    });
   }
 }
 

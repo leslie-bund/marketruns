@@ -29,6 +29,10 @@ export function resolveRequestId(header: string | undefined): string {
   return header !== undefined && RequestIdSchema.safeParse(header).success ? header : crypto.randomUUID();
 }
 
+export function redactRequestPath(path: string): string {
+  return /^\/auth\/face\/job\/.+/.test(path) ? "/auth/face/job/[redacted]" : path;
+}
+
 /** The one structured log line per request (pure, so tests can pin its shape). */
 export function requestLogLine(record: {
   requestId: string;
@@ -38,7 +42,7 @@ export function requestLogLine(record: {
   ms: number;
   participantId?: string;
 }): string {
-  return JSON.stringify(record);
+  return JSON.stringify({ ...record, path: redactRequestPath(record.path) });
 }
 
 export function requestId(): MiddlewareHandler<{ Bindings: Env }> {

@@ -4,7 +4,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 
 interface ConfirmDialogProps {
   title: string;
-  description: string;
+  description?: string;
   confirmLabel: string;
   destructive?: boolean;
   children?: ReactNode;
@@ -30,11 +30,11 @@ export default function ConfirmDialog({ title, description, confirmLabel, destru
 
   return (
     <Dialog open onOpenChange={(open) => { if (!open && !busy) onClose(); }}>
-      <DialogContent className="action-dialog">
+      <DialogContent className="action-dialog" aria-describedby={description ? "confirm-dialog-description" : undefined}>
         <DialogHeader>
           <div className={`dialog-symbol${destructive ? " danger" : ""}`}><AlertTriangle size={20} /></div>
           <DialogTitle>{title}</DialogTitle>
-          <DialogDescription>{description}</DialogDescription>
+          {description && <DialogDescription id="confirm-dialog-description">{description}</DialogDescription>}
         </DialogHeader>
         <form onSubmit={(event) => void submit(event)}>
           {children}

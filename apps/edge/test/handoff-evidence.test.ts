@@ -369,6 +369,10 @@ describe("verified code plus fresh-photo receiver flow", () => {
     expect((await scan(runId, "rotation-delivery", code)).status).toBe(409);
     expect((await scan(runId, "rotation-delivery", next.code)).status).toBe(200);
     expect((await postJson(`/runs/${runId}/delivery-code/rotate`, {}, identity(buyerId, "buyer"))).status).toBe(409);
+    await photo(runId, "rotation-delivery");
+    expect((await confirm(runId, "rotation-delivery")).status).toBe(200);
+    expect((await postJson(`/runs/${runId}/delivery/final`, {}, identity(RUNNER, "runner"))).status).toBe(200);
+    expect((await runView(runId, buyerId)).status).toBe("delivered");
   });
 
   it("never silently auto-confirms delivery even with code and photo", async () => {

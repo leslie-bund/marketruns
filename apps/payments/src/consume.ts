@@ -1,8 +1,10 @@
 import type { PaymentDispatcher } from "./dispatcher.js";
 import type { PaymentDispatchRequested } from "./messages.js";
+
 import type { HoldStore } from "./holds.js";
-import { dispatchRowWithReference, type DispatchRow, type DispatchStore } from "./store.js";
+import { dispatchRowId, dispatchRowWithReference, type DispatchRow, type DispatchStore } from "./store.js";
 import { paymentNotification, type PaymentNotificationSink } from "./notifications.js";
+import { expectedPaymentRequests, type SettlementAuthorization } from "./settlement.js";
 
 /**
  * The payment-dispatch consumer core. Execution only (ADR-0007/0008): the
@@ -60,6 +62,7 @@ export async function handleDispatchRequested(
   value: PaymentDispatchRequested,
   holds?: HoldStore,
   notify?: PaymentNotificationSink,
+  authorization?: SettlementAuthorization,
 ): Promise<void> {
   let deepestAttempts = 0;
   let retryableFailure = false;
@@ -101,6 +104,9 @@ export async function handleDispatchRequested(
       idempotencyKey: row.idempotencyKey,
       ...(row.providerReference !== null ? { providerReference: row.providerReference } : {}),
       recipient: { partyId: row.partyId, account: row.account },
+      ...(row.account === "runner" && authorization?.recipient
+        ? { recipientSnapshot: authorization.recipient }
+        : {}),
       amountKobo: row.amountKobo,
       memo: row.memo,
     });
@@ -148,27 +154,40 @@ export async function handleDispatchRequested(
     return;
   }
 
-  await releaseHoldsWhenRunDispatched(store, value.runId, holds, notify);
+  await releaseHoldsWhenRunDispatched(
+    store,
+    value.runId,
+    holds,
+    notify,
+    authorization ? expectedPaymentRequests(authorization).dispatch : undefined,
+  );
   message.ack();
 }
 
 /**
- * Release a run's collected holds only after every durable dispatch row is
- * executed or in-flight. Zero rows, pending rows, and failed rows all block.
- * A partially-refunded/refunded hold keeps its refund state — release() never
- * overwrites it. Queue consumption and successful ops replay share this guard.
+ * With committed Settlement context, exactly the canonical provider legs guard
+ * release. Zero-leg Settlements reconcile honestly; manual payables and legacy
+ * unrelated rows neither satisfy nor block that guard. Without context the
+ * legacy all-durable-rows behavior is retained for direct integrations.
  */
 export async function releaseHoldsWhenRunDispatched(
   store: DispatchStore,
   runId: string,
   holds?: HoldStore,
   notify?: PaymentNotificationSink,
+  expectedDispatch?: PaymentDispatchRequested,
 ): Promise<boolean> {
   if (!holds) return false;
+  if (expectedDispatch && expectedDispatch.runId !== runId) throw new Error("canonical dispatch Run does not match its holds");
   const rows = await store.byRun(runId);
-  const allDispatched = rows.length > 0 && rows.every(
-    (row) => row.status === "sent" || row.status === "queued" || row.status === "completed",
-  );
+  const allDispatched = expectedDispatch
+    ? expectedDispatch.legs.every((_, index) => {
+        const row = rows.find((candidate) => candidate.id === dispatchRowId(expectedDispatch, index));
+        return row?.status === "sent" || row?.status === "queued" || row?.status === "completed";
+      })
+    : rows.length > 0 && rows.every(
+        (row) => row.status === "sent" || row.status === "queued" || row.status === "completed",
+      );
   if (!allDispatched) return false;
 
   for (const hold of await holds.byRun(runId)) {

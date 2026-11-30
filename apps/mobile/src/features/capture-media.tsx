@@ -3,7 +3,7 @@ import { Alert, Image, Pressable, Text, View } from "react-native";
 import { CameraView, useCameraPermissions, useMicrophonePermissions } from "expo-camera";
 import { captureUrl, participantHeaders, sessionHeaders, uploadCapture } from "../api";
 import { ProductVideo } from "./product-video";
-import { Button, Pill, Section, colors } from "../ui";
+import { Button, Pill, Section, s } from "../ui";
 
 export interface UploadedMedia { ref: string; url: string }
 export interface CaptureMediaValue { photo: UploadedMedia | null; video: UploadedMedia | null }
@@ -66,17 +66,15 @@ export function CaptureMediaInput({ purpose, value, onChange, onBusyChange }: {
     }
   };
 
-  return <Section title={`${purpose === "intent" ? "Intent" : "Product"} media (optional)`}>
-    <Text style={{ color: colors.muted, fontSize: 13 }}>
-      Capture a photo, a video of up to 15 seconds, or both. The app never opens your media library.
-    </Text>
+  return <Section title="Photo or video (optional)">
+    <Text style={s.muted}>Camera only · video up to 15 seconds</Text>
     {value.photo ? <View style={{ height: 200, overflow: "hidden", borderRadius: 18 }}><Image source={{ uri: captureUrl(value.photo.ref), headers: { ...sessionHeaders(), ...participantHeaders() } }} style={{ flex: 1 }} resizeMode="cover" /></View> : null}
     {value.video ? <ProductVideo uri={value.video.url} /> : null}
     {value.photo ? <Button title="Remove photo" secondary onPress={() => onChange({ ...value, photo: null })} /> : null}
     {value.video ? <Button title="Remove video" secondary onPress={() => onChange({ ...value, video: null })} /> : null}
     {!permission?.granted ? (
       <>
-        <Text style={{ color: colors.muted, fontSize: 13 }}>Camera access is used only for fresh {purpose} capture.</Text>
+        <Text style={s.muted}>Camera use is limited to fresh {purpose} capture.</Text>
         <Button title="Allow camera" onPress={requestPermission} />
       </>
     ) : (

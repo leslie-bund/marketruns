@@ -11,8 +11,8 @@
  *   node infra/staging-paid-rehearsal.mjs --phase=settle
  *
  * Secrets and Bearer tokens live only in the ignored, mode-0600 state file.
- * The evidence file contains ids/statuses, never sessions, proofs, card data,
- * provider credentials, delivery codes, database URLs, or operator cookies.
+ * The evidence file contains non-credential ids/statuses, never sessions, proofs,
+ * job handles, card data, provider credentials, delivery codes, database URLs, or operator cookies.
  */
 
 import fs from "node:fs";
@@ -109,7 +109,7 @@ function redactText(value) {
     .replace(/postgres(?:ql)?:\/\/\S+/gi, "[redacted-database-url]");
 }
 
-const SENSITIVE_KEY = /^(?:session|token|authorization|cookie|password|secret|enrollmentproof|image|livenessimages|card|card_number|cvv|pin|otp|client|code|deliverycode|flwref|flw_ref)$/i;
+const SENSITIVE_KEY = /^(?:session|token|authorization|cookie|password|secret|enrollmentproof|jobid|image|livenessimages|card|card_number|cvv|pin|otp|client|code|deliverycode|flwref|flw_ref)$/i;
 function safe(value, depth = 0) {
   if (depth > 8) return "[truncated]";
   if (Array.isArray(value)) return value.map((entry) => safe(entry, depth + 1));
@@ -125,7 +125,6 @@ function writeEvidence(failure) {
   const roles = Object.fromEntries(Object.entries(state.roles).map(([name, role]) => [name, {
     participantId: role.participantId,
     email: role.email,
-    jobId: role.jobId ?? null,
     enrolled: role.enrolled === true,
     kycStatus: role.kycStatus ?? null,
     bearerSessionObtained: typeof role.session?.token === "string",
@@ -292,20 +291,22 @@ async function enrollRole(roleName) {
       (json) => typeof json?.jobId === "string");
     role.jobId = body.jobId;
     saveState();
-    log(`${roleName} Smile ID jobId=${role.jobId}`);
+    log(`${roleName} hybrid enrollment pending`);
   }
   if (!role.enrolled) {
     const deadline = Date.now() + 10 * 60_000;
     for (;;) {
-      const response = await request("GET", `${edge}/auth/face/job/${encodeURIComponent(role.jobId)}`);
+      const response = await request("POST", `${edge}/auth/face/job`, {
+        body: { jobId: role.jobId, participantId: role.participantId, enrollmentProof: role.enrollmentProof },
+      });
       if (response.status === 200 && response.json?.status === "complete") {
         role.enrolled = true;
         saveState();
-        log(`${roleName} hybrid job complete jobId=${role.jobId}`);
+        log(`${roleName} hybrid job complete`);
         break;
       }
-      if (response.status !== 200 || response.json?.status !== "pending") fail(`${roleName} hybrid job ${role.jobId}`, response);
-      if (Date.now() >= deadline) throw new Error(`${roleName} hybrid job ${role.jobId} did not complete within 10 minutes`);
+      if (response.status !== 200 || response.json?.status !== "pending") fail(`${roleName} hybrid job poll`, response);
+      if (Date.now() >= deadline) throw new Error(`${roleName} hybrid job did not complete within 10 minutes`);
       await sleep(4_000);
     }
   }
@@ -652,6 +653,7 @@ async function handoffs() {
         handoffId: state.run.pickup.handoffId,
         handoffType: "pickup",
         exchangePointId: stop.exchangePoint,
+        storeId: stop.storeId,
         counterparty: stop.sellerName,
       },
     });
@@ -899,7 +901,6 @@ try {
   saveState();
   console.error(`REHEARSAL_PHASE_FAIL=${phase} tag=${state.tag}: ${state.failure}`);
   console.error(`participantIds=${Object.values(state.roles).map((role) => role.participantId).join(",")}`);
-  console.error(`jobIds=${Object.values(state.roles).map((role) => role.jobId).filter(Boolean).join(",") || "none"}`);
   console.error(`txRef=${state.trade.txRef ?? "none"} holdId=${state.trade.hold?.holdId ?? "none"} cartId=${state.trade.cartId ?? "none"} runId=${state.trade.checkout?.runId ?? "none"}`);
   console.error(`evidence=${EVIDENCE_PATH}`);
   process.exitCode = 1;

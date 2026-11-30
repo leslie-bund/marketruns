@@ -1,4 +1,4 @@
-export type SettlementMode = "completed" | "aborted" | "disputed";
+export type SettlementMode = "completed" | "aborted" | "disputed" | "expired";
 
 export interface SellerAmount {
   sellerId: string;
@@ -21,15 +21,15 @@ export const MVP_ABORT_SPLIT: AbortSplit = {
   ambiguousLossCapKobo: 5_000,
 };
 
-export interface SettlementInput {
+interface SettlementInputBase {
   mode: SettlementMode;
   sellers: SellerAmount[];
-  /** Gross delivery proceeds captured from the buyer, before the runner deduction. */
-  deliveryPriceKobo: number;
-  /** Maximum platform deduction from the runner's gross delivery payout. */
+  /** Maximum platform deduction from the runner's earned gross delivery payout. */
   deliveryMarginKobo: number;
   /** Commission deducted independently from each completed seller's goods proceeds. */
   goodsCommissionBps: number;
+  /** Actual buyer hold. A shortfall requires a top-up before Settlement; excess is refunded explicitly. */
+  buyerHoldKobo?: number;
   abortSplit?: AbortSplit;
   /** In disputed mode, evidence resolves to these adjustments within this function. */
   dispute?: {
@@ -39,12 +39,37 @@ export interface SettlementInput {
   };
 }
 
+export type SettlementInput = SettlementInputBase & (
+  | {
+    /** Legacy buyer-funded gross delivery proceeds, before the runner deduction. */
+    deliveryPriceKobo: number;
+    runnerDeliveryBasisKobo?: never;
+    buyerDeliveryChargeKobo?: never;
+    platformDeliveryFundingKobo?: never;
+  }
+  | {
+    deliveryPriceKobo?: never;
+    /** Gross Runner delivery basis; normal margin applies to the earned portion. */
+    runnerDeliveryBasisKobo: number;
+    /** Actual buyer-paid delivery component of the hold. */
+    buyerDeliveryChargeKobo: number;
+    /** Platform-only gross delivery funding; never buyer capture or a buyer refund source. */
+    platformDeliveryFundingKobo: number;
+  }
+);
+
 export interface SettlementOutcome {
   sellers: Array<{ sellerId: string; amountKobo: number }>;
   runnerKobo: number;
   platformKobo: number;
   buyerRefundKobo: number;
   platformLossKobo: number;
+  /** Included in buyerRefundKobo; disclosed separately for the original-hold overage. */
+  excessHoldRefundKobo?: number;
+  /** Net Runner/pool manual payable, equal to runnerKobo whenever platform funding is present. */
+  platformDeliveryPayableKobo?: number;
+  /** Unused or unearned platform funding retained by the platform, never paid to the buyer. */
+  platformDeliveryRetainedKobo?: number;
 }
 
 const bps = 10_000;
@@ -101,7 +126,45 @@ function outputSellers(sellers: Array<{ sellerId: string; amountKobo: bigint }>)
 }
 
 export function settle(input: SettlementInput): SettlementOutcome {
-  requireKobo(input.deliveryPriceKobo, "deliveryPriceKobo");
+  if (!["completed", "aborted", "disputed", "expired"].includes(input.mode)) {
+    throw new RangeError("mode must be completed, aborted, disputed, or expired");
+  }
+  const splitValues = [
+    input.runnerDeliveryBasisKobo,
+    input.buyerDeliveryChargeKobo,
+    input.platformDeliveryFundingKobo,
+  ];
+  const splitValueCount = splitValues.filter((value) => value !== undefined).length;
+  if (input.deliveryPriceKobo !== undefined && splitValueCount > 0) {
+    throw new Error("deliveryPriceKobo must not combine with split delivery inputs");
+  }
+  if (input.deliveryPriceKobo === undefined && splitValueCount !== 3) {
+    throw new Error("split delivery input requires exactly three delivery fields");
+  }
+
+  let deliveryBasis: bigint;
+  let buyerDeliveryCharge: bigint;
+  let platformDeliveryFunding: bigint;
+  if (input.deliveryPriceKobo !== undefined) {
+    requireKobo(input.deliveryPriceKobo, "deliveryPriceKobo");
+    deliveryBasis = BigInt(input.deliveryPriceKobo);
+    buyerDeliveryCharge = deliveryBasis;
+    platformDeliveryFunding = 0n;
+  } else {
+    requireKobo(input.runnerDeliveryBasisKobo!, "runnerDeliveryBasisKobo");
+    requireKobo(input.buyerDeliveryChargeKobo!, "buyerDeliveryChargeKobo");
+    requireKobo(input.platformDeliveryFundingKobo!, "platformDeliveryFundingKobo");
+    deliveryBasis = BigInt(input.runnerDeliveryBasisKobo!);
+    buyerDeliveryCharge = BigInt(input.buyerDeliveryChargeKobo!);
+    platformDeliveryFunding = BigInt(input.platformDeliveryFundingKobo!);
+    if (deliveryBasis !== buyerDeliveryCharge + platformDeliveryFunding) {
+      throw new Error("runner delivery basis must equal buyer charge plus platform funding");
+    }
+    if (buyerDeliveryCharge > 0n && platformDeliveryFunding > 0n) {
+      throw new Error("Settlement accepts only one delivery funding source");
+    }
+  }
+
   requireKobo(input.deliveryMarginKobo, "deliveryMarginKobo");
   const policy = input.abortSplit ?? MVP_ABORT_SPLIT;
   validateAbortSplit(policy);
@@ -113,20 +176,44 @@ export function settle(input: SettlementInput): SettlementOutcome {
     return { ...seller, amountKobo: BigInt(seller.amountKobo) };
   });
   const goodsTotal = sellers.reduce((sum, seller) => sum + seller.amountKobo, 0n);
-  const deliveryPrice = BigInt(input.deliveryPriceKobo);
+  const requiredBuyerHold = goodsTotal + buyerDeliveryCharge;
+  if (input.buyerHoldKobo !== undefined) requireKobo(input.buyerHoldKobo, "buyerHoldKobo");
+  const actualBuyerHold = input.buyerHoldKobo === undefined ? requiredBuyerHold : BigInt(input.buyerHoldKobo);
+  if (actualBuyerHold < requiredBuyerHold) {
+    throw new Error("buyerHoldKobo is below goods plus buyer delivery charge; buyer top-up required before Settlement");
+  }
+  const excessHold = actualBuyerHold - requiredBuyerHold;
   const deliveryMargin = BigInt(input.deliveryMarginKobo);
   const commissionBps = BigInt(input.goodsCommissionBps);
-  const capturedTotal = goodsTotal + deliveryPrice;
+  const disclosures = (runnerNet: bigint, retainedFunding: bigint) => ({
+    ...(excessHold > 0n ? { excessHoldRefundKobo: toKobo(excessHold, "excessHoldRefundKobo") } : {}),
+    ...(platformDeliveryFunding > 0n ? {
+      platformDeliveryPayableKobo: toKobo(runnerNet, "platformDeliveryPayableKobo"),
+      platformDeliveryRetainedKobo: toKobo(retainedFunding, "platformDeliveryRetainedKobo"),
+    } : {}),
+  });
+
+  if (input.mode === "expired") {
+    return {
+      sellers: outputSellers(sellers.map(({ sellerId }) => ({ sellerId, amountKobo: 0n }))),
+      runnerKobo: 0,
+      platformKobo: 0,
+      buyerRefundKobo: toKobo(actualBuyerHold, "buyerRefundKobo"),
+      platformLossKobo: 0,
+      ...disclosures(0n, platformDeliveryFunding),
+    };
+  }
 
   if (input.mode === "completed") {
     const sellerSettlement = paySellers(sellers, commissionBps);
-    const runner = runnerPayout(deliveryPrice, deliveryMargin);
+    const runner = runnerPayout(deliveryBasis, deliveryMargin);
     return {
       sellers: outputSellers(sellerSettlement.payouts),
       runnerKobo: toKobo(runner.netKobo, "runnerKobo"),
       platformKobo: toKobo(sellerSettlement.commissionKobo + runner.marginKobo, "platformKobo"),
-      buyerRefundKobo: 0,
+      buyerRefundKobo: toKobo(excessHold, "buyerRefundKobo"),
       platformLossKobo: 0,
+      ...disclosures(runner.netKobo, 0n),
     };
   }
 
@@ -134,15 +221,16 @@ export function settle(input: SettlementInput): SettlementOutcome {
     const completedGoods = sellers.filter((seller) => seller.stopCompleted);
     const failedGoods = sellers.filter((seller) => !seller.stopCompleted);
     const completedTotal = completedGoods.reduce((sum, seller) => sum + seller.amountKobo, 0n);
-    const disruption = (deliveryPrice * BigInt(policy.disruptionCompensationBps)) / bpsBigInt;
-    const platformFee = (deliveryPrice * BigInt(policy.platformFeeBps)) / bpsBigInt;
+    const disruption = (deliveryBasis * BigInt(policy.disruptionCompensationBps)) / bpsBigInt;
+    const platformFee = (deliveryBasis * BigInt(policy.platformFeeBps)) / bpsBigInt;
     const sellerSettlement = paySellers(completedGoods, commissionBps);
     sellerSettlement.payouts.push(...failedGoods.map(({ sellerId }) => ({ sellerId, amountKobo: 0n })));
     const runner = runnerPayout(disruption, deliveryMargin);
-    // The buyer receives the residual capture. Participant deductions fund
-    // platform revenue; they are not additional components of the buyer bill.
-    const buyerRefund = goodsTotal - completedTotal + deliveryPrice - disruption - platformFee;
-    if (buyerRefund >= capturedTotal) {
+    const buyerDeliveryResidual = platformDeliveryFunding > 0n
+      ? buyerDeliveryCharge
+      : buyerDeliveryCharge - disruption - platformFee;
+    const buyerRefund = goodsTotal - completedTotal + buyerDeliveryResidual + excessHold;
+    if (platformDeliveryFunding === 0n && buyerRefund >= actualBuyerHold) {
       throw new Error("aborted settlement must retain friction — a full-capture refund violates ADR-0008");
     }
     return {
@@ -151,21 +239,22 @@ export function settle(input: SettlementInput): SettlementOutcome {
       platformKobo: toKobo(sellerSettlement.commissionKobo + platformFee + runner.marginKobo, "platformKobo"),
       buyerRefundKobo: toKobo(buyerRefund, "buyerRefundKobo"),
       platformLossKobo: 0,
+      ...disclosures(runner.netKobo, platformDeliveryFunding - disruption - platformFee),
     };
   }
 
-  // Disputed mode: confirmed stops settle less commission and the Buyer gets
-  // the residual. Ambiguous loss moves available platform revenue to the Buyer;
-  // it never creates an outflow beyond capture (ADR-0007).
   const disputed = input.dispute ?? { ambiguous: true };
   const completedGoods = sellers.filter((seller) => seller.stopCompleted);
   const completedTotal = completedGoods.reduce((sum, seller) => sum + seller.amountKobo, 0n);
   const grossRunnerPayout = sellers.length === 0
     ? 0n
-    : (deliveryPrice * BigInt(completedGoods.length)) / BigInt(sellers.length);
+    : (deliveryBasis * BigInt(completedGoods.length)) / BigInt(sellers.length);
   const sellerSettlement = paySellers(sellers, commissionBps, true);
   const runner = runnerPayout(grossRunnerPayout, deliveryMargin);
-  const buyersPool = goodsTotal - completedTotal + deliveryPrice - grossRunnerPayout;
+  const buyerDeliveryResidual = platformDeliveryFunding > 0n
+    ? buyerDeliveryCharge
+    : buyerDeliveryCharge - grossRunnerPayout;
+  const buyersPool = goodsTotal - completedTotal + buyerDeliveryResidual;
   const platformRevenue = sellerSettlement.commissionKobo + runner.marginKobo;
   let platformLoss = 0n;
   if (disputed.ambiguous) {
@@ -179,7 +268,8 @@ export function settle(input: SettlementInput): SettlementOutcome {
     sellers: outputSellers(sellerSettlement.payouts),
     runnerKobo: toKobo(runner.netKobo, "runnerKobo"),
     platformKobo: toKobo(platformRevenue - platformLoss, "platformKobo"),
-    buyerRefundKobo: toKobo(buyersPool + platformLoss, "buyerRefundKobo"),
+    buyerRefundKobo: toKobo(buyersPool + platformLoss + excessHold, "buyerRefundKobo"),
     platformLossKobo: toKobo(platformLoss, "platformLossKobo"),
+    ...disclosures(runner.netKobo, platformDeliveryFunding - grossRunnerPayout),
   };
 }

@@ -10,6 +10,9 @@ max_batch_timeout = 5
 max_retries = 5
 dead_letter_queue = "notification-events-dlq"
 
+[triggers]
+crons = ["*/5 * * * *"]
+
 [vars]
 EDGE_URL = "http://localhost:8787"
 
@@ -28,6 +31,9 @@ name = "market-runs-notifications-staging"
 RESEND_FROM_EMAIL = "Market Runs <hello@updates.marketruns.org>"
 NOTIFICATIONS_ENV = "staging"
 EDGE_URL = "https://market-runs-edge-staging.leslie-bund.workers.dev"
+
+[env.staging.triggers]
+crons = ["*/5 * * * *"]
 
 [[env.staging.queues.consumers]]
 queue = "notification-events-staging"

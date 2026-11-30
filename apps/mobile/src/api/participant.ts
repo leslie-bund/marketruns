@@ -1,23 +1,22 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useEffect, useState } from "react";
-import type { Participant } from "@market-runs/proto";
+import { ParticipantSelfSchema, type ParticipantSelf } from "@market-runs/proto";
 import { clearSession } from "./auth";
 
 /**
- * The device's onboarded participant (ADR-0004/0015). Onboarding lands a KYC
- * verification through the vendor-neutral seam; afterwards every request
- * carries the participant's identity headers, which the edge's single auth
- * seam resolves (resolveParticipant). Replaced by real sessions when the
- * identity layer ships — the seam does not move.
+ * The device's minimized self-profile (ADR-0004/0015). The edge's single auth
+ * seam (resolveParticipant) prefers the live session; matching identity headers
+ * remain only for the explicit header-auth development posture. Document hashes,
+ * capture references, and consent receipts are never cached here.
  */
 
 const STORAGE_KEY = "market-runs:active-participant";
 
-let cache: Participant | null = null;
+let cache: ParticipantSelf | null = null;
 let loaded = false;
-const listeners = new Set<(participant: Participant | null) => void>();
+const listeners = new Set<(participant: ParticipantSelf | null) => void>();
 
-export function getActiveParticipant(): Participant | null {
+export function getActiveParticipant(): ParticipantSelf | null {
   return cache;
 }
 
@@ -28,24 +27,30 @@ export function participantHeaders(): Record<string, string> {
   return { "x-participant-id": participant.id, "x-participant-role": participant.role };
 }
 
-export async function loadActiveParticipant(): Promise<Participant | null> {
+export async function loadActiveParticipant(): Promise<ParticipantSelf | null> {
   const raw = await AsyncStorage.getItem(STORAGE_KEY).catch(() => null);
-  cache = raw ? (JSON.parse(raw) as Participant) : null;
+  let stored: unknown = null;
+  try { stored = raw ? JSON.parse(raw) : null; } catch { stored = null; }
+  const parsed = ParticipantSelfSchema.safeParse(stored);
+  cache = parsed.success ? parsed.data : null;
   loaded = true;
+  if (cache) await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(cache)).catch(() => undefined);
+  else if (raw) await AsyncStorage.removeItem(STORAGE_KEY).catch(() => undefined);
   return cache;
 }
 
-export async function setActiveParticipant(participant: Participant | null): Promise<void> {
-  if (cache?.id !== participant?.id) await clearSession();
-  cache = participant;
+export async function setActiveParticipant(participant: ParticipantSelf | null): Promise<void> {
+  const minimized = participant ? ParticipantSelfSchema.parse(participant) : null;
+  if (cache?.id !== minimized?.id) await clearSession();
+  cache = minimized;
   loaded = true;
-  if (participant) await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(participant)).catch(() => undefined);
+  if (minimized) await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(minimized)).catch(() => undefined);
   else await AsyncStorage.removeItem(STORAGE_KEY).catch(() => undefined);
-  for (const listener of listeners) listener(participant);
+  for (const listener of listeners) listener(minimized);
 }
 
-export function useActiveParticipant(): { participant: Participant | null; loading: boolean } {
-  const [participant, setParticipant] = useState<Participant | null>(cache);
+export function useActiveParticipant(): { participant: ParticipantSelf | null; loading: boolean } {
+  const [participant, setParticipant] = useState<ParticipantSelf | null>(cache);
   const [loading, setLoading] = useState(!loaded);
 
   useEffect(() => {
@@ -53,7 +58,7 @@ export function useActiveParticipant(): { participant: Participant | null; loadi
       setParticipant(next);
       setLoading(false);
     });
-    const listener = (next: Participant | null) => setParticipant(next);
+    const listener = (next: ParticipantSelf | null) => setParticipant(next);
     listeners.add(listener);
     return () => {
       listeners.delete(listener);

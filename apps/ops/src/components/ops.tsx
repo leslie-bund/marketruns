@@ -3,14 +3,10 @@ import { AlertCircle, Check, ChevronLeft, ChevronRight, Copy, ExternalLink, File
 import { captureUrl, shortId, titleCase } from "../lib/format";
 import type { ListEnvelope } from "../lib/types";
 
-export function PageHeader({ eyebrow, title, description, actions }: { eyebrow: string; title: string; description: string; actions?: ReactNode }) {
+export function PageHeader({ title, actions }: { title: string; actions?: ReactNode }) {
   return (
     <header className="page-header">
-      <div>
-        <p className="overline">{eyebrow}</p>
-        <h1>{title}</h1>
-        <p>{description}</p>
-      </div>
+      <h1>{title}</h1>
       {actions && <div className="page-actions">{actions}</div>}
     </header>
   );
@@ -40,8 +36,8 @@ export function ErrorState({ title = "Could not load records", error, onRetry }:
   return <div className="error-state" role="alert"><AlertCircle size={21} /><div><strong>{title}</strong><p>{error}</p></div>{onRetry && <button className="secondary-button compact-button" type="button" onClick={onRetry}>Try again</button>}</div>;
 }
 
-export function EmptyState({ title, description, icon }: { title: string; description: string; icon?: ReactNode }) {
-  return <div className="empty-state"><div className="empty-icon">{icon ?? <Inbox size={24} />}</div><strong>{title}</strong><p>{description}</p></div>;
+export function EmptyState({ title, icon }: { title: string; icon?: ReactNode }) {
+  return <div className="empty-state"><div className="empty-icon">{icon ?? <Inbox size={24} />}</div><strong>{title}</strong></div>;
 }
 
 export function SearchField({ value, onChange, placeholder = "Filter records", label = "Filter records" }: { value: string; onChange: (value: string) => void; placeholder?: string; label?: string }) {

@@ -19,7 +19,8 @@ test("runner setup reuses verify-then-save and session-scoped participant APIs",
     assert.match(payoutCard, new RegExp(`\\b${api}\\b`));
   }
   assert.match(payoutCard, /receive \{recipientRole\} payouts/);
-  assert.match(payoutCard, /Used for \{recipientRole\} payouts/);
+  assert.match(payoutCard, /PAYOUT ACCOUNT SAVED/);
+  assert.match(payoutCard, /maskAccountNumber\(account\.accountNumber\)/);
   assert.match(payments, /headers: \{ "content-type": "application\/json", \.\.\.authorization, \.\.\.participantHeaders\(\)/);
   assert.match(payments, /const authorization = sessionHeaders\(\)/);
 });

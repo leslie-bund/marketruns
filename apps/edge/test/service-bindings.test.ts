@@ -136,4 +136,30 @@ describe("deployed Worker service bindings", () => {
     expect(seenUrl).toBe(`${env.IDENTITY_URL}/auth/device-reset?status=pending`);
     expect(seenToken).toBe("test-identity-token");
   });
+
+  it("uses the archive binding for participant active-run discovery", async () => {
+    let seenUrl = "";
+    let seenToken: string | null = null;
+    const service = {
+      fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+        seenUrl = String(input);
+        seenToken = new Headers(init?.headers).get("x-archive-internal");
+        return Response.json({
+          items: [{
+            kind: "live", runId: "run:cart:binding:buyer:1", market: "binding", status: "assigned",
+            runnerId: "runner:binding", buyerId: "buyer:1", startedAt: Date.now(), retiredAt: null, stopCount: 1, storeIds: [],
+          }],
+          total: 1, limit: 200, offset: 0,
+        });
+      },
+    } as Fetcher;
+    const env = withEnv({ ARCHIVE_SERVICE: service, ARCHIVE_INTERNAL_TOKEN: "test-archive-token" });
+    const response = await createApp().fetch(new Request("http://edge/markets/binding/runs/active", {
+      headers: { "x-participant-id": "runner:binding", "x-participant-role": "runner" },
+    }), env);
+    expect(response.status).toBe(200);
+    expect((await response.json() as { runs: unknown[] }).runs).toHaveLength(1);
+    expect(seenUrl).toBe(`${env.OPS_ARCHIVE_URL}/admin/runs?market=binding&runnerId=runner%3Abinding&kind=live&limit=200`);
+    expect(seenToken).toBe("test-archive-token");
+  });
 });

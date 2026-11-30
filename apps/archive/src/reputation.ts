@@ -67,16 +67,20 @@ function modeOf(row: RunFactRow): ReputationFact["mode"] {
 }
 
 export function factsFromRunRows(rows: RunFactRow[], role: Extract<ReputationRole, "buyer" | "runner">): ReputationFact[] {
-  return rows.map((row) => ({ runId: row.runId, mode: modeOf(row), role }));
+  return rows
+    .filter((row) => row.mode !== "expired" && row.status !== "expired")
+    .map((row) => ({ runId: row.runId, mode: modeOf(row), role }));
 }
 
 export function factsFromSellerRows(rows: SellerFactRow[]): ReputationFact[] {
-  return rows.map((row) => ({
-    runId: row.runId,
-    mode: row.mode as ReputationFact["mode"],
-    role: "seller",
-    stopCompleted: row.stopCompleted,
-  }));
+  return rows
+    .filter((row) => row.mode !== "expired")
+    .map((row) => ({
+      runId: row.runId,
+      mode: row.mode as ReputationFact["mode"],
+      role: "seller",
+      stopCompleted: row.stopCompleted,
+    }));
 }
 
 /** Compute a participant's standing from the durable record. */

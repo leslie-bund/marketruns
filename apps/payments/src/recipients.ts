@@ -1,18 +1,14 @@
-import type { DispatchAccount } from "@market-runs/proto";
+import { RunRecipientSnapshotSchema, type DispatchAccount, type RunRecipientSnapshot } from "@market-runs/proto";
 
 /**
  * Recipient resolution seam: dispatch legs carry a `partyId` (participant id),
- * never bank details — nothing in the system collects payout accounts yet.
- * A RecipientResolver turns a party into provider-ready account coordinates
- * at the vendor boundary, keeping payout-account collection out of the
- * settlement path.
+ * never bank details. A RecipientResolver turns a party into provider-ready
+ * account coordinates at the vendor boundary; an immutable Run recipient
+ * snapshot takes precedence for Runner legs.
  *
  * Unresolved recipients are honest failures: the dispatcher returns
  * `failed` with failureReason RECIPIENT_UNRESOLVED, visible in ops and
  * replayable once the party's payout account is registered.
- *
- * Follow-up (not built): real payout-details collection during onboarding
- * (ParticipantDO), persisted per participant, resolved here from Postgres.
  */
 
 /** Provider-ready payout account coordinates for one party. */
@@ -26,6 +22,21 @@ export interface ResolvedPayoutAccount {
 export interface RecipientResolver {
   /** Resolve a dispatch leg's party to payout coordinates; null when unknown. */
   resolve(partyId: string, account: DispatchAccount): Promise<ResolvedPayoutAccount | null>;
+}
+
+/** Resolve only the immutable Run snapshot; Internal Runners never fall through to a personal account. */
+export function resolveRunRecipientSnapshot(
+  snapshot: RunRecipientSnapshot,
+  partyId: string,
+): ResolvedPayoutAccount {
+  const value = RunRecipientSnapshotSchema.parse(snapshot);
+  if (value.runnerId !== partyId) throw new Error("Run recipient snapshot does not match the Runner settlement leg");
+  const account = value.kind === "pool" ? value.poolSettlementAccount : value.payoutAccount;
+  return {
+    accountBank: account.bankCode,
+    accountNumber: account.accountNumber,
+    accountName: account.accountName,
+  };
 }
 
 /** failureReason recorded when no payout account exists for a leg's party. */

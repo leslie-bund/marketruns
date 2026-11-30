@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Modal, Pressable, ScrollView, Text, View } from "react-native";
+import { Text } from "react-native";
 import type { PaymentBankView, PayoutAccountView } from "@market-runs/proto";
 import {
   ApiError,
@@ -10,7 +10,7 @@ import {
   revokePayoutAccount,
   savePayoutAccount,
 } from "../../api";
-import { Button, Card, Field, Label, Pill, colors, s } from "../../ui";
+import { Button, Card, ComboBox, Field, KeyValue, Label, Pill, colors, s } from "../../ui";
 
 /**
  * The participant's payout account (GLOSSARY: settlement pays sellers and
@@ -75,11 +75,10 @@ export function PayoutAccountCard({
   if (account && !editing) {
     return (
       <Card>
-        <Pill active>PAYOUTS READY</Pill>
-        <Text style={{ color: colors.ink, fontWeight: "800", fontSize: 16 }}>
-          {account.accountName} — <BankName code={account.bankCode} /> {maskAccountNumber(account.accountNumber)}
-        </Text>
-        <Text style={s.muted}>Used for {recipientRole} payouts.</Text>
+        <Pill active>PAYOUT ACCOUNT SAVED</Pill>
+        <Text style={{ color: colors.ink, fontWeight: "800", fontSize: 16 }}>{account.accountName}</Text>
+        <KeyValue label="Bank" value={<BankName code={account.bankCode} />} />
+        <KeyValue label="Account" value={maskAccountNumber(account.accountNumber)} />
         <Button
           title="Change payout account"
           secondary
@@ -98,7 +97,7 @@ export function PayoutAccountCard({
     return (
       <Card>
         <Text style={{ color: colors.ink, fontWeight: "800", fontSize: 16 }}>Add a payout account</Text>
-        <Text style={s.body}>A verified bank account is required to receive {recipientRole} payouts.</Text>
+        <Text style={s.body}>Required to receive {recipientRole} payouts.</Text>
         <Button title="Add payout account" secondary onPress={() => setEditing(true)} />
       </Card>
     );
@@ -147,7 +146,6 @@ function PayoutAccountForm({
 }) {
   const [banks, setBanks] = useState<PaymentBankView[] | null>(null);
   const [banksError, setBanksError] = useState<string | null>(null);
-  const [pickerOpen, setPickerOpen] = useState(false);
   const [bank, setBank] = useState<PaymentBankView | null>(null);
   const [accountNumber, setAccountNumber] = useState("");
   const [resolvedName, setResolvedName] = useState<string | null>(null);
@@ -206,7 +204,15 @@ function PayoutAccountForm({
       <Label>Bank</Label>
       {banks === null && !banksError ? <Text style={s.muted}>Loading banks…</Text> : null}
       {banksError ? <Text style={{ color: colors.orange, fontSize: 12 }}>Bank list: {banksError}</Text> : null}
-      {banks ? <Button title={bank ? bank.name : "Choose your bank"} secondary onPress={() => setPickerOpen(true)} /> : null}
+      {banks ? <ComboBox
+        value={bank?.code ?? ""}
+        options={banks.map((item) => ({ value: item.code, label: item.name }))}
+        placeholder="Choose a bank"
+        onChange={(code) => {
+          setBank(banks.find((item) => item.code === code) ?? null);
+          setResolvedName(null);
+        }}
+      /> : null}
 
       <Label>Account number · 10 digits</Label>
       <Field
@@ -224,37 +230,16 @@ function PayoutAccountForm({
 
       {resolvedName && bank ? (
         <Card style={{ backgroundColor: "#EAF1E7" }}>
-          <Pill active>VERIFIED</Pill>
-          <Text style={{ color: colors.ink, fontWeight: "800", fontSize: 16 }}>
-            Payouts go to {resolvedName} — {bank.name} {maskAccountNumber(accountNumber)}
-          </Text>
+          <Pill active>ACCOUNT VERIFIED</Pill>
+          <KeyValue label="Name" value={resolvedName} />
+          <KeyValue label="Bank" value={bank.name} />
+          <KeyValue label="Account" value={maskAccountNumber(accountNumber)} />
           <Button title={busy ? "Saving…" : "Save payout account"} onPress={save} />
         </Card>
       ) : (
         <Button title={busy ? "Verifying…" : "Verify account"} onPress={verify} />
       )}
-      {onCancel ? <Button title="Not now" secondary onPress={onCancel} /> : null}
-
-      {/* The ui barrel has no picker — a modal list of Buttons (per doctrine). */}
-      <Modal visible={pickerOpen} animationType="slide" transparent onRequestClose={() => setPickerOpen(false)}>
-        <Pressable style={{ flex: 1, backgroundColor: "rgba(27,48,40,0.45)" }} onPress={() => setPickerOpen(false)} />
-        <View style={{ backgroundColor: colors.paper, borderTopLeftRadius: 22, borderTopRightRadius: 22, maxHeight: "70%", padding: 18 }}>
-          <ScrollView contentContainerStyle={{ gap: 8, paddingBottom: 30 }}>
-            {(banks ?? []).map((item) => (
-              <Button
-                key={item.code}
-                title={item.name}
-                secondary={bank?.code !== item.code}
-                onPress={() => {
-                  setBank(item);
-                  setResolvedName(null);
-                  setPickerOpen(false);
-                }}
-              />
-            ))}
-          </ScrollView>
-        </View>
-      </Modal>
+      {onCancel ? <Button title="Cancel" secondary onPress={onCancel} /> : null}
     </Card>
   );
 }

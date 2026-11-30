@@ -1,11 +1,12 @@
 import { Hono } from "hono";
 import type { Context, MiddlewareHandler } from "hono";
+import { z } from "zod";
 import {
-  AuthenticateDeviceKeyRequestSchema, BIOMETRIC_CONSENT_VERSION, DeviceResetDecisionRequestSchema,
+  AuthenticateDeviceKeyRequestSchema, BIOMETRIC_CONSENT_VERSION, CAPTURE_BODY_LIMIT_BYTES, DeviceResetDecisionRequestSchema,
   DeviceResetRequestSchema, DeviceResetStatusSchema, DisplayNameRequestSchema, EnrollFaceRequestSchema,
-  EnrollmentProofRequestSchema, IdentityKycResponseSchema, RecoverDeviceRequestSchema, RegisterDeviceKeyRequestSchema,
-  ValidateSessionRequestSchema, VerifyFaceRequestSchema, type AuthErrorCode, type BiometricConsent,
-  type IdentityKycRequest, type Session,
+  EnrollmentProofRequestSchema, FaceJobPollRequestSchema, IdentityKycResponseSchema, IdentityProfileResponseSchema,
+  ParticipantRoleSchema, RecoverDeviceRequestSchema, RegisterDeviceKeyRequestSchema, ValidateSessionRequestSchema, VerifyFaceRequestSchema,
+  type AuthErrorCode, type BiometricConsent, type IdentityKycRequest, type IdentityProfileRequest, type Session,
 } from "@market-runs/proto";
 import {
   DEFAULT_FACE_MATCH_THRESHOLD, SESSION_TOKEN_TTL_MS, cosineSimilarity, faceMatchPasses,
@@ -25,7 +26,12 @@ const PROOF_TTL_MS = 15 * 60_000;
 const JOB_TTL_MS = 10 * 60_000;
 const ATTEMPT_WINDOW_MS = 15 * 60_000;
 const MAX_FAILED_ATTEMPTS = 5;
+const CapabilitySessionRequestSchema = z.object({
+  participantId: z.string().min(1).max(128),
+  role: ParticipantRoleSchema,
+}).strict();
 export type CoreKycReconciler = (env: Env, input: IdentityKycRequest) => Promise<void>;
+export type CoreProfileReconciler = (env: Env, input: IdentityProfileRequest) => Promise<void>;
 export interface IdentityDeps {
   store: IdentityStore;
   faceVerifier: FaceVerifier | AsyncFaceVerifier;
@@ -33,10 +39,23 @@ export interface IdentityDeps {
   captureStore?: IdentityCaptureStore;
   passkeyVerifier: PasskeyVerifier | null;
   reconcileCoreKyc?: CoreKycReconciler;
+  reconcileCoreProfile?: CoreProfileReconciler;
   now?: () => Date;
 }
 function error(c: Context, status: number, code: AuthErrorCode, message: string, extra: Record<string, unknown> = {}) {
   return c.json({ error: code, message, ...extra }, status as never);
+}
+async function captureBody(c: Context<{ Bindings: Env }>): Promise<unknown | Response> {
+  const declared = Number(c.req.header("content-length"));
+  if (Number.isFinite(declared) && declared > CAPTURE_BODY_LIMIT_BYTES) {
+    return error(c, 413, "capture-too-large", "capture request body exceeds the size limit");
+  }
+  const bytes = await c.req.raw.arrayBuffer();
+  if (bytes.byteLength > CAPTURE_BODY_LIMIT_BYTES) {
+    return error(c, 413, "capture-too-large", "capture request body exceeds the size limit");
+  }
+  try { return JSON.parse(new TextDecoder().decode(bytes)) as unknown; }
+  catch { return null; }
 }
 function requireInternal(): MiddlewareHandler<{ Bindings: Env }> {
   return async (c, next) => {
@@ -47,17 +66,16 @@ function requireInternal(): MiddlewareHandler<{ Bindings: Env }> {
   };
 }
 
-/** Reconcile the core profile before completing the job; callback/poll retries remain idempotent. */
-export async function reconcileCoreKyc(env: Env, input: IdentityKycRequest): Promise<void> {
+async function postCoreIdentity(env: Env, path: "/internal/identity/kyc" | "/internal/identity/profile", input: IdentityKycRequest | IdentityProfileRequest): Promise<unknown> {
   if (!env.EDGE_URL) {
-    if (isDeployed(env)) throw new Error("EDGE_URL is required for core KYC reconciliation");
-    return; // Local vendor tests may run without the edge; deployed staging never can.
+    if (isDeployed(env)) throw new Error("EDGE_URL is required for core identity reconciliation");
+    return null;
   }
   if (!env.IDENTITY_INTERNAL_TOKEN) {
-    if (isDeployed(env)) throw new Error("IDENTITY_INTERNAL_TOKEN is required for core KYC reconciliation");
-    return;
+    if (isDeployed(env)) throw new Error("IDENTITY_INTERNAL_TOKEN is required for core identity reconciliation");
+    return null;
   }
-  const target = new URL("/internal/identity/kyc", env.EDGE_URL);
+  const target = new URL(path, env.EDGE_URL);
   const init = {
     method: "POST",
     headers: { "content-type": "application/json", "x-identity-internal": env.IDENTITY_INTERNAL_TOKEN },
@@ -65,10 +83,26 @@ export async function reconcileCoreKyc(env: Env, input: IdentityKycRequest): Pro
     redirect: "manual" as const,
   };
   const response = env.EDGE_SERVICE ? await env.EDGE_SERVICE.fetch(target, init) : await fetch(target, init);
-  if (!response.ok) throw new Error(`core KYC reconciliation failed with status ${response.status}`);
-  const recorded = IdentityKycResponseSchema.safeParse(await response.json().catch(() => null));
+  if (!response.ok) throw new Error(`core identity reconciliation failed with status ${response.status}`);
+  return response.json().catch(() => null);
+}
+
+/** Reconcile the core profile before completing the job; callback/poll retries remain idempotent. */
+export async function reconcileCoreKyc(env: Env, input: IdentityKycRequest): Promise<void> {
+  if (!env.EDGE_URL && !isDeployed(env)) return;
+  if (!env.IDENTITY_INTERNAL_TOKEN && !isDeployed(env)) return;
+  const recorded = IdentityKycResponseSchema.safeParse(await postCoreIdentity(env, "/internal/identity/kyc", input));
   if (!recorded.success || recorded.data.participant.id !== input.participantId || recorded.data.participant.kycStatus !== "verified") {
     throw new Error("core KYC reconciliation returned an invalid participant record");
+  }
+}
+
+export async function reconcileCoreProfile(env: Env, input: IdentityProfileRequest): Promise<void> {
+  if (!env.EDGE_URL && !isDeployed(env)) return;
+  if (!env.IDENTITY_INTERNAL_TOKEN && !isDeployed(env)) return;
+  const recorded = IdentityProfileResponseSchema.safeParse(await postCoreIdentity(env, "/internal/identity/profile", input));
+  if (!recorded.success || recorded.data.participant.id !== input.participantId || recorded.data.participant.displayName !== input.displayName) {
+    throw new Error("core profile reconciliation returned an invalid participant record");
   }
 }
 async function issueSession(store: IdentityStore, env: Env, participantId: string, role: string, now: Date): Promise<Session> {
@@ -78,10 +112,11 @@ async function issueSession(store: IdentityStore, env: Env, participantId: strin
   return { token, tokenId, expiresAt };
 }
 async function sessionForJob(store: IdentityStore, env: Env, job: FaceAuthJobRow, now: Date): Promise<Session | null> {
+  const activeRole = (await store.getIdentityParticipant(job.participantId))?.role ?? job.role;
   if (job.sessionTokenId) {
     const row = await store.getAuthSession(job.sessionTokenId);
     if (!row || row.revokedAt) return null;
-    const token = await signSessionToken({ tokenId: row.tokenId, participantId: row.participantId, role: job.role,
+    const token = await signSessionToken({ tokenId: row.tokenId, participantId: row.participantId, role: activeRole,
       iat: row.issuedAt.getTime(), exp: row.expiresAt.getTime() }, sessionSecret(env));
     return { token, tokenId: row.tokenId, expiresAt: row.expiresAt.getTime() };
   }
@@ -205,6 +240,7 @@ export function createIdentityApp(deps: IdentityDeps): Hono<{ Bindings: Env }> {
   const { store, faceVerifier, passkeyVerifier } = deps;
   const local = deps.localFaceVerifier ?? (isAsyncFaceVerifier(faceVerifier) ? null : faceVerifier);
   const reconcile = deps.reconcileCoreKyc ?? reconcileCoreKyc;
+  const reconcileProfile = deps.reconcileCoreProfile ?? reconcileCoreProfile;
   const now = () => deps.now?.() ?? new Date();
   const app = new Hono<{ Bindings: Env }>();
   app.get("/healthz", (c) => c.json({ ok: true, service: "market-runs-identity" }));
@@ -212,10 +248,15 @@ export function createIdentityApp(deps: IdentityDeps): Hono<{ Bindings: Env }> {
   app.post("/auth/enrollment-proof", requireInternal(), async (c) => {
     const parsed = EnrollmentProofRequestSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return error(c, 400, "invalid-request", "invalid proof request");
-    if (isProduction(c.env) && parsed.data.kycStatus !== "verified") return error(c, 403, "kyc-required", "production enrollment requires verified KYC");
     const at = now(); const existing = await store.getIdentityParticipant(parsed.data.participantId);
     if (existing && existing.role !== parsed.data.role) return error(c, 409, "invalid-request", "participant role is already registered");
+    if (existing && ["failed", "rejected", "expired"].includes(existing.kycStatus)) {
+      return error(c, 403, "kyc-required", "participant is not eligible for initial enrollment");
+    }
     const kycStatus = existing?.kycStatus === "verified" ? "verified" : parsed.data.kycStatus;
+    if (isProduction(c.env) && kycStatus !== "verified" && kycStatus !== "pending") {
+      return error(c, 403, "kyc-required", "production enrollment requires pending or verified KYC");
+    }
     await store.putIdentityParticipant({ participantId: parsed.data.participantId, role: parsed.data.role,
       displayName: parsed.data.displayName, verifiedLegalName: existing?.verifiedLegalName ?? null,
       kycStatus, createdAt: existing?.createdAt ?? at, updatedAt: at });
@@ -227,13 +268,22 @@ export function createIdentityApp(deps: IdentityDeps): Hono<{ Bindings: Env }> {
   });
 
   app.post("/auth/face/enroll", requireInternal(), async (c) => {
-    const parsed = EnrollFaceRequestSchema.safeParse(await c.req.json().catch(() => null));
+    const body = await captureBody(c); if (body instanceof Response) return body;
+    const parsed = EnrollFaceRequestSchema.safeParse(body);
     if (!parsed.success || !local) return error(c, 400, "invalid-request", "invalid enrollment request");
     const { participantId, image, enrollmentProof, consent } = parsed.data;
     try {
       await validProof(store, enrollmentProof, participantId, "enrollment", now());
       const profile = await store.getIdentityParticipant(participantId);
-      if (!profile || (isProduction(c.env) && profile.kycStatus !== "verified")) return error(c, 403, "kyc-required", "verified participant proof required");
+      const eligible = profile && (profile.kycStatus === "verified" || profile.kycStatus === "pending" ||
+        (!isProduction(c.env) && profile.kycStatus === "preverified"));
+      if (!profile || !eligible) return error(c, 403, "kyc-required", "pending or verified participant proof required");
+      if (isProduction(c.env) && !isAsyncFaceVerifier(faceVerifier)) {
+        return error(c, 503, "identity-unavailable", "production enrollment requires signed hybrid verification");
+      }
+      if (profile.kycStatus === "pending" && !isAsyncFaceVerifier(faceVerifier)) {
+        return error(c, 403, "kyc-required", "pending enrollment requires signed hybrid verification");
+      }
       await recordConsent(store, participantId, "enrollment", consent, now());
       const imageBytes = base64ToBytes(image); if (!imageBytes?.length) return error(c, 400, "invalid-request", "invalid image");
       if (isAsyncFaceVerifier(faceVerifier)) {
@@ -277,13 +327,17 @@ export function createIdentityApp(deps: IdentityDeps): Hono<{ Bindings: Env }> {
   });
 
   app.post("/auth/face/verify", async (c) => {
-    const parsed = VerifyFaceRequestSchema.safeParse(await c.req.json().catch(() => null));
+    const body = await captureBody(c); if (body instanceof Response) return body;
+    const parsed = VerifyFaceRequestSchema.safeParse(body);
     if (!parsed.success || !local) return error(c, 400, "invalid-request", "invalid verification request");
     const { participantId, image, consent } = parsed.data; const at = now();
     try {
       await checkAttempts(store, participantId, at); await recordConsent(store, participantId, "authentication", consent, at);
-      const enrollment = await store.getFaceEnrollment(participantId);
+      const [enrollment, profile] = await Promise.all([
+        store.getFaceEnrollment(participantId), store.getIdentityParticipant(participantId),
+      ]);
       if (!enrollment) return error(c, 404, "face-not-enrolled", "no face enrollment");
+      if (!profile) return error(c, 401, "no-credential", "participant identity is unavailable");
       if (!enrollment.embeddingEncrypted || !enrollment.iv || !enrollment.authTag) return error(c, 409, "enrollment-provider-mismatch", "local embedding required");
       const imageBytes = base64ToBytes(image); if (!imageBytes?.length) return error(c, 400, "invalid-request", "invalid image");
       const analysis = await analyze(local, imageBytes, decodeFrames(parsed.data.livenessImages));
@@ -292,7 +346,7 @@ export function createIdentityApp(deps: IdentityDeps): Hono<{ Bindings: Env }> {
       const bucket = similarityBucket(similarity, threshold); const passed = faceMatchPasses(similarity, threshold);
       await audit(store, participantId, passed, bucket, at);
       if (!passed) return error(c, 401, "face-mismatch", "face verification failed", { similarityBucket: bucket });
-      const session = await issueSession(store, c.env, participantId, enrollment.role, at); await store.markFaceVerified(participantId, at);
+      const session = await issueSession(store, c.env, participantId, profile.role, at); await store.markFaceVerified(participantId, at);
       return c.json({ participantId, verified: true, session });
     } catch (cause) {
       if (cause instanceof ProofFailure) return error(c, cause.status, cause.code, cause.message);
@@ -300,35 +354,49 @@ export function createIdentityApp(deps: IdentityDeps): Hono<{ Bindings: Env }> {
     }
   });
 
-  app.get("/auth/face/job/:jobId", async (c) => {
-    let job = await store.getFaceAuthJob(c.req.param("jobId")); if (!job) return error(c, 404, "job-not-found", "unknown job");
-    const captures = deps.captureStore ?? (c.env.IDENTITY_CAPTURES ? createR2CaptureStore(c.env.IDENTITY_CAPTURES) : null);
-    if (job.status === "pending" && now() >= job.expiresAt) {
-      await failEnrollment(store, captures, job, "expired", now());
-      return error(c, 410, "job-expired", "face job expired", { jobId: job.id });
-    }
-    if (job.status === "pending" && isAsyncFaceVerifier(faceVerifier) && local) {
-      try {
-        const verdict = await faceVerifier.pollJob(job.providerJobId);
-        if (verdict.outcome !== "pending") job = await finalizeEnrollment(store, captures, c.env, job, {
-          providerJobId: job.providerJobId, userRef: job.participantId, passed: verdict.outcome === "passed",
-          reason: verdict.outcome === "failed" ? verdict.reason : null,
-          verifiedLegalName: verdict.outcome === "passed" ? verdict.verifiedLegalName ?? null : null,
-        }, now(), reconcile);
-      } catch {
-        // Provider/core outages are retryable; keep the job and capture pending.
+  app.post("/auth/face/job", async (c) => {
+    const parsed = FaceJobPollRequestSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return error(c, 400, "invalid-request", "invalid face job poll");
+    const { jobId, participantId, enrollmentProof } = parsed.data;
+    try {
+      const sessionId = await sessionParticipant(store, c.env, c.req.header("authorization"), now());
+      if (sessionId !== participantId) {
+        if (!enrollmentProof) return error(c, 401, "unauthorized-proof", "same-participant session or enrollment proof required");
+        await validProof(store, enrollmentProof, participantId, "enrollment", now());
       }
+      let job = await store.getFaceAuthJob(jobId);
+      if (!job || job.participantId !== participantId) return error(c, 404, "job-not-found", "unknown job");
+      const captures = deps.captureStore ?? (c.env.IDENTITY_CAPTURES ? createR2CaptureStore(c.env.IDENTITY_CAPTURES) : null);
+      if (job.status === "pending" && now() >= job.expiresAt) {
+        await failEnrollment(store, captures, job, "expired", now());
+        return error(c, 410, "job-expired", "face job expired");
+      }
+      if (job.status === "pending" && isAsyncFaceVerifier(faceVerifier) && local) {
+        try {
+          const verdict = await faceVerifier.pollJob(job.providerJobId);
+          if (verdict.outcome !== "pending") job = await finalizeEnrollment(store, captures, c.env, job, {
+            providerJobId: job.providerJobId, userRef: job.participantId, passed: verdict.outcome === "passed",
+            reason: verdict.outcome === "failed" ? verdict.reason : null,
+            verifiedLegalName: verdict.outcome === "passed" ? verdict.verifiedLegalName ?? null : null,
+          }, now(), reconcile);
+        } catch {
+          // Provider/core outages are retryable; keep the job and capture pending.
+        }
+      }
+      if (job.status === "pending") return c.json({ jobId: job.id, participantId: job.participantId, kind: job.kind,
+        status: "pending", completedAt: null });
+      if (job.status === "failed") return error(c, job.failureReason === "expired" ? 410 : 401,
+        job.failureReason === "expired" ? "job-expired" : "face-mismatch", "face job failed");
+      const profile = await store.getIdentityParticipant(job.participantId);
+      const session = await sessionForJob(store, c.env, job, now());
+      if (!session) return error(c, 401, "session-invalid", "job session was revoked");
+      return c.json({ jobId: job.id, participantId: job.participantId, kind: job.kind, status: "complete",
+        completedAt: job.completedAt?.getTime() ?? now().getTime(), suggestedDisplayName: profile?.verifiedLegalName ?? profile?.displayName,
+        verifiedLegalName: profile?.verifiedLegalName ?? undefined, session });
+    } catch (cause) {
+      if (cause instanceof ProofFailure) return error(c, cause.status, cause.code, cause.message);
+      throw cause;
     }
-    if (job.status === "pending") return c.json({ jobId: job.id, participantId: job.participantId, kind: job.kind,
-      status: "pending", completedAt: null });
-    if (job.status === "failed") return error(c, job.failureReason === "expired" ? 410 : 401,
-      job.failureReason === "expired" ? "job-expired" : "face-mismatch", "face job failed", { jobId: job.id });
-    const profile = await store.getIdentityParticipant(job.participantId);
-    const session = await sessionForJob(store, c.env, job, now());
-    if (!session) return error(c, 401, "session-invalid", "job session was revoked");
-    return c.json({ jobId: job.id, participantId: job.participantId, kind: job.kind, status: "complete",
-      completedAt: job.completedAt?.getTime() ?? now().getTime(), suggestedDisplayName: profile?.verifiedLegalName ?? profile?.displayName,
-      verifiedLegalName: profile?.verifiedLegalName ?? undefined, session });
   });
 
   app.post("/callbacks/:provider", async (c) => {
@@ -380,17 +448,24 @@ export function createIdentityApp(deps: IdentityDeps): Hono<{ Bindings: Env }> {
       if (!passkeyVerifier || !credential.publicKey) return error(c, 501, "fido-not-implemented", "FIDO unavailable");
       if (!await passkeyVerifier.verifyAssertion(credential.publicKey, secret)) return error(c, 401, "no-credential", "assertion rejected");
     } else if (await sha256Hex(secret) !== credential.secretHash) return error(c, 401, "no-credential", "device-key mismatch");
-    const enrollment = await store.getFaceEnrollment(participantId); if (!enrollment) return error(c, 401, "no-credential", "participant not enrolled");
-    return c.json({ participantId, authenticated: true, session: await issueSession(store, c.env, participantId, enrollment.role, now()) });
+    const [enrollment, profile] = await Promise.all([
+      store.getFaceEnrollment(participantId), store.getIdentityParticipant(participantId),
+    ]);
+    if (!enrollment || !profile) return error(c, 401, "no-credential", "participant not enrolled");
+    return c.json({ participantId, authenticated: true, session: await issueSession(store, c.env, participantId, profile.role, now()) });
   });
 
   app.post("/auth/recovery", async (c) => {
-    const parsed = RecoverDeviceRequestSchema.safeParse(await c.req.json().catch(() => null)); if (!parsed.success || !local) return error(c, 400, "invalid-request", "invalid recovery request");
+    const body = await captureBody(c); if (body instanceof Response) return body;
+    const parsed = RecoverDeviceRequestSchema.safeParse(body); if (!parsed.success || !local) return error(c, 400, "invalid-request", "invalid recovery request");
     const { participantId, image, consent, secret, deviceLabel } = parsed.data; const at = now();
     try {
       await checkAttempts(store, participantId, at); await recordConsent(store, participantId, "recovery", consent, at);
-      const enrollment = await store.getFaceEnrollment(participantId);
+      const [enrollment, profile] = await Promise.all([
+        store.getFaceEnrollment(participantId), store.getIdentityParticipant(participantId),
+      ]);
       if (!enrollment?.embeddingEncrypted || !enrollment.iv || !enrollment.authTag) return error(c, 404, "face-not-enrolled", "recoverable enrollment not found");
+      if (!profile) return error(c, 404, "face-not-enrolled", "recoverable participant identity not found");
       const imageBytes = base64ToBytes(image); if (!imageBytes?.length) return error(c, 400, "invalid-request", "invalid image");
       const analysis = await analyze(local, imageBytes, decodeFrames(parsed.data.livenessImages));
       const stored = await decryptEmbedding({ ciphertext: enrollment.embeddingEncrypted, iv: enrollment.iv, authTag: enrollment.authTag }, encryptionKeyBase64(c.env));
@@ -401,7 +476,7 @@ export function createIdentityApp(deps: IdentityDeps): Hono<{ Bindings: Env }> {
       const credential = { id: crypto.randomUUID(), participantId, credentialType: "device-key" as const,
         publicKey: null, secretHash: await sha256Hex(secret), deviceLabel: deviceLabel ?? null, createdAt: at, revokedAt: null };
       await store.putDeviceCredential(credential);
-      return c.json({ participantId, recovered: true, credentialId: credential.id, session: await issueSession(store, c.env, participantId, enrollment.role, at) });
+      return c.json({ participantId, recovered: true, credentialId: credential.id, session: await issueSession(store, c.env, participantId, profile.role, at) });
     } catch (cause) { if (cause instanceof ProofFailure) return error(c, cause.status, cause.code, cause.message); return error(c, 502, "identity-unavailable", "recovery unavailable"); }
   });
 
@@ -415,8 +490,28 @@ export function createIdentityApp(deps: IdentityDeps): Hono<{ Bindings: Env }> {
     const id = await sessionParticipant(store, c.env, c.req.header("authorization"), now());
     if (id !== c.req.param("participantId")) return error(c, 401, "session-invalid", "live session required");
     const parsed = DisplayNameRequestSchema.safeParse(await c.req.json().catch(() => null)); if (!parsed.success) return error(c, 400, "invalid-request", "invalid display name");
-    await store.updateDisplayName(id, parsed.data.displayName, now()); return c.json({ participantId: id, displayName: parsed.data.displayName });
+    await store.updateDisplayName(id, parsed.data.displayName, now());
+    try { await reconcileProfile(c.env, { participantId: id, displayName: parsed.data.displayName }); }
+    catch { return error(c, 502, "identity-unavailable", "core profile reconciliation failed; retry the display-name edit"); }
+    return c.json({ participantId: id, displayName: parsed.data.displayName });
   });
+  app.post("/internal/capability-session", requireInternal(), async (c) => {
+    const parsed = CapabilitySessionRequestSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return error(c, 400, "invalid-request", "invalid capability session request");
+    const { participantId, role } = parsed.data;
+    const [profile, enrollment] = await Promise.all([
+      store.getIdentityParticipant(participantId),
+      store.getFaceEnrollment(participantId),
+    ]);
+    const verified = profile?.kycStatus === "verified" || (!isProduction(c.env) && profile?.kycStatus === "preverified");
+    if (!profile || !enrollment || !verified) {
+      return error(c, 403, "kyc-required", "verified document and face enrollment are required");
+    }
+    const at = now();
+    await store.putIdentityParticipant({ ...profile, role, updatedAt: at });
+    return c.json({ session: await issueSession(store, c.env, participantId, role, at) });
+  });
+
   app.post("/auth/session/validate", async (c) => {
     const parsed = ValidateSessionRequestSchema.safeParse(await c.req.json().catch(() => null)); if (!parsed.success) return error(c, 400, "invalid-request", "invalid request");
     const result = await verifySessionToken(parsed.data.token, sessionSecret(c.env));

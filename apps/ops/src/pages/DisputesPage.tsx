@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { AlertTriangle, ArrowRight, FileCheck2, LockKeyhole, Scale } from "lucide-react";
+import { ArrowRight, FileCheck2, LockKeyhole, Scale } from "lucide-react";
 import SettlementDecisionDialog from "../components/SettlementDecisionDialog";
 import { ActionNotice, CopyValue, DetailGrid, DetailRow, EmptyState, ErrorState, EvidenceList, LoadingState, PageHeader, Pager, RefreshButton, SearchField, SelectField, StatusBadge } from "../components/ops";
 import { addQuery, dateTime, includesQuery, money, relativeTime } from "../lib/format";
@@ -20,19 +20,18 @@ export default function DisputesPage() {
   const selected = items.find((item) => item.id === selectedId) ?? null;
 
   return <div className="page-stack">
-    <PageHeader eyebrow="Intervention management" title="Disputes" description="Review participant claims, merged handoff evidence, ambiguity, absorbed loss, and final settlement resolution in one dedicated workflow." actions={<RefreshButton loading={resource.loading} onClick={resource.refresh} />} />
-    <section className="dispute-principles"><div><FileCheck2 size={18} /><span><strong>Evidence first</strong>Photos and scan timestamps are merged server-side.</span></div><div><AlertTriangle size={18} /><span><strong>Ambiguity is explicit</strong>Platform loss is recorded and capped by settlement policy.</span></div><div><Scale size={18} /><span><strong>One money decision</strong>Resolution releases settlement; it never edits amounts directly.</span></div></section>
+    <PageHeader title="Disputes" actions={<RefreshButton loading={resource.loading} onClick={resource.refresh} />} />
     <section className="filter-bar"><SearchField value={query} onChange={setQuery} placeholder="Dispute, run, raiser, market, or reason" /><SelectField label="Status" value={status} onChange={setStatus}><option value="open">Open</option><option value="under_review">Under review</option><option value="resolved">Resolved</option><option value="">All disputes</option></SelectField></section>
     <ActionNotice message={notice} />
     <div className="master-detail-layout">
       <section className="record-panel master-panel"><div className="panel-heading"><div><h2>{status ? `${status.replace("_", " ")} disputes` : "All disputes"}</h2><span>{resource.data?.total ?? 0} durable records</span></div></div>
         {resource.loading && <LoadingState label="Loading the intervention queue…" />}{resource.error && <ErrorState error={resource.error} onRetry={resource.refresh} />}
-        {!resource.loading && !resource.error && items.length === 0 && <EmptyState title={status === "open" ? "No open disputes" : "No disputes found"} description={query ? "No records on this page match the current filter." : "The intervention queue is clear for this status."} icon={<Scale size={24} />} />}
+        {!resource.loading && !resource.error && items.length === 0 && <EmptyState title={status === "open" ? "No open disputes" : "No disputes found"} icon={<Scale size={24} />} />}
         {items.length > 0 && <div className="dispute-list">{items.map((item) => <button type="button" key={item.id} className={`dispute-row${selectedId === item.id ? " selected" : ""}`} onClick={() => setSelectedId(item.id)}><div className="dispute-row-top"><StatusBadge status={item.status} /><span>{item.market}</span><time title={dateTime(item.createdAt)}>{relativeTime(item.createdAt)}</time><ArrowRight size={15} /></div><strong>{item.runId}</strong><p>{item.reason}</p><footer><span>{item.evidenceRefs.length} evidence items</span>{item.ambiguous && <StatusBadge status="ambiguous" />}<span>{money(item.absorbedLossKobo)} absorbed loss</span></footer></button>)}</div>}
         <Pager data={resource.data} page={resource.page} setPage={resource.setPage} pageSize={resource.pageSize} />
       </section>
-      <aside className="record-panel detail-panel"><div className="panel-heading"><div><p className="overline">Evidence & resolution</p><h2>Dispute inspector</h2></div>{selected && <StatusBadge status={selected.status} />}</div>
-        {!selected && <EmptyState title="Select a dispute" description="Choose a record to review its reason, evidence, and resolution." />}
+      <aside className="record-panel detail-panel"><div className="panel-heading"><div><h2>Dispute inspector</h2></div>{selected && <StatusBadge status={selected.status} />}</div>
+        {!selected && <EmptyState title="Select a dispute" />}
         {selected && <div className="detail-stack"><div className="detail-title-row"><div><span className="subtle-label">Dispute</span><CopyValue value={selected.id} display={selected.id} /></div></div><DetailGrid><DetailRow label="Run"><CopyValue value={selected.runId} display={selected.runId} /></DetailRow><DetailRow label="Market">{selected.market}</DetailRow><DetailRow label="Raised by"><CopyValue value={selected.raisedByParticipantId} /></DetailRow><DetailRow label="Raised">{dateTime(selected.createdAt)}</DetailRow><DetailRow label="Ambiguous evidence">{selected.ambiguous ? <StatusBadge status="ambiguous" label="Ambiguous" /> : "No"}</DetailRow><DetailRow label="Absorbed loss">{money(selected.absorbedLossKobo)}</DetailRow>{selected.settlementRecordId && <DetailRow label="Settlement"><CopyValue value={selected.settlementRecordId} /></DetailRow>}{selected.resolvedAt && <DetailRow label="Resolved">{dateTime(selected.resolvedAt)}</DetailRow>}</DetailGrid>
           <section className="detail-section"><h3>Participant claim</h3><blockquote className="dispute-quote">{selected.reason}</blockquote></section>
           <section className="detail-section"><div className="detail-section-heading"><h3>Evidence bundle</h3><span>{selected.evidenceRefs.length} items</span></div><EvidenceList refs={selected.evidenceRefs} /></section>

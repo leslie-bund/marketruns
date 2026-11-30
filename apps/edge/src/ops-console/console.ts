@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { PaymentRefundResolutionRequestSchema, PaymentRefundResolutionSchema } from "@market-runs/proto";
+import { OpsRunDetailSchema, PaymentRefundResolutionRequestSchema, PaymentRefundResolutionSchema } from "@market-runs/proto";
 import { Hono } from "hono";
 import type { Context, Next } from "hono";
 import type { Env } from "../config/env.js";
@@ -17,6 +17,13 @@ import { telemetryRoutes } from "./telemetry.js";
 import { marketsAdminRoutes } from "./markets-admin.js";
 import { databaseConfigured } from "./db.js";
 import { paymentsAuthConfigured, paymentsServiceHeaders } from "../config/payments-auth.js";
+import { opsMusterEvidenceAllowed } from "../app/routes/captures.js";
+import { storeGovernanceAdminRoutes } from "../app/routes/store-governance-admin.js";
+import { payableProxyRoutes } from "../app/routes/payable-proxy.js";
+import { musterAdminRoutes } from "../app/routes/muster-admin.js";
+import { runnerAdminRoutes } from "./runner-admin.js";
+import { runnerOversightRoutes } from "./runner-oversight.js";
+import { maskRunRecipient } from "../app/recipient-privacy.js";
 
 /**
  * Operator JSON API mounted at /ops. The dedicated apps/ops Worker owns every
@@ -39,6 +46,10 @@ export function opsConsole(): Hono<{ Bindings: Env }> {
     }
     const object = await c.env.ARCHIVE_BUCKET.get(key);
     if (!object) return errorResponse(404, "not-found", "unknown capture");
+    if (object.customMetadata?.musterEvidenceKind) {
+      const denied = await opsMusterEvidenceAllowed(c, key, object);
+      if (denied) return denied;
+    }
     return new Response(object.body, {
       headers: {
         "content-type": object.httpMetadata?.contentType ?? "application/octet-stream",
@@ -65,7 +76,13 @@ export function opsConsole(): Hono<{ Bindings: Env }> {
     // surface for the settle control below.
     const response = await stub.fetch(new Request("http://do/ops", { headers: correlationHeaders(c) }));
     if (response.status === 404) return jsonResponse({ run: null });
-    return new Response(response.body, { status: response.status, headers: { "content-type": "application/json" } });
+    if (!response.ok) return new Response(response.body, { status: response.status, headers: { "content-type": "application/json" } });
+    const detail = OpsRunDetailSchema.safeParse(await response.json().catch(() => null));
+    if (!detail.success) return errorResponse(502, "bad-run-response", "Run detail failed validation");
+    return jsonResponse({
+      ...detail.data,
+      ...(detail.data.recipient ? { recipient: maskRunRecipient(detail.data.recipient) } : {}),
+    });
   });
 
   app.post("/api/runs/:runId/settle", requireOpsRole("admin"), async (c) => {
@@ -211,6 +228,11 @@ export function opsConsole(): Hono<{ Bindings: Env }> {
 
   app.route("/api", archiveAdminRoutes());
   app.route("/api", identityAdminRoutes());
+  app.route("/api", storeGovernanceAdminRoutes());
+  app.route("/api", payableProxyRoutes());
+  app.route("/api", musterAdminRoutes());
+  app.route("/api", runnerAdminRoutes());
+  app.route("/api", runnerOversightRoutes());
 
   // Explicit no-database development keeps the original DO market admin
   // usable. Deployed Better Auth always has Postgres and takes the audited

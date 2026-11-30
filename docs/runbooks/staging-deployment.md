@@ -2,9 +2,11 @@
 
 Verified deployment records: [16 November 2026](2026-11-16-staging-redeployment.md) (media retention and versioned consumer-policy acceptance).
 
-This is the followable-cold procedure for a repeatable **staging** deployment. The default rehearsal posture is real Flutterwave **test-mode** payments plus hybrid identity: Smile ID **sandbox**, an externally deployed private biometrics service, and private identity-capture R2. The wizard applies migrations through `0018_audited_refund_resolutions`, provisions the archive/payment/notification queues and DLQs, archive and identity-capture R2, and one shared Hyperdrive configuration, then deploys in the archive-first order required by ADR-0029.
+This is the followable-cold procedure for a repeatable **staging** deployment. The default rehearsal posture is real Flutterwave **test-mode** payments plus hybrid identity: Smile ID **sandbox**, an externally deployed private biometrics service, and private identity-capture R2. The wizard applies the exact current migration journal through `0030_runner_referral_codes`, including the ADR-0033–0037 foundation, policy-audit, assignment-integrity, canonical expired-Settlement schema, and durable server-issued Runner Referral Codes. It provisions the archive/payment/notification queues and DLQs, archive and identity-capture R2, and one shared Hyperdrive configuration, then deploys in the archive-first order required by ADR-0029.
 
 **OSRM remains out of scope:** staging edge leaves `OSRM_BASE_URL` unset so checkout uses static floor-rate estimates. `stub` payment/identity mode is available only for explicitly infrastructure-only validation. It is not approval for a real paid/hybrid rehearsal.
+
+**ADR-0033–0037 are implemented in the current code, but this runbook does not claim that the aligned build is deployed or live-verified.** Rehearse pending-first enrollment, capability/Runner admission, self-only server-issued Runner Referral Codes and write-once Seller attribution, auctions/top-ups/expiry, telemetry gates and risk alerts, Store revisions/Reserved Goods, Muster custody/measurement, and pool/manual-payable handling through `first-live-test.md` S1 and S7–S10. The legacy four-phase paid harness below does not establish those workflows. The handoff rehearsal uses evidence-gated pickup auto-confirm only; delivery always requires explicit buyer/designated-receiver confirmation, and Muster Receipt/Buyer Collection never auto-confirm.
 
 ## 1. Required human inputs
 
@@ -49,7 +51,7 @@ Do not pipe the wizard's input or run it unattended. Its 15 stages are:
 8. Edge/identity auth secrets, including the three hybrid identity secrets when selected.
 9. Archive/notifications/payments shared service auth.
 10. Flutterwave and Resend secrets.
-11. Migrations through `0018` and launch-market seed.
+11. The exact current migration journal through `0030` and launch-market seed.
 12. One-time first ops admin bootstrap.
 13. Paid mobile/EAS and webhook configuration.
 14. Archive-first Worker deployment; external biometrics must already be running.
@@ -154,7 +156,9 @@ The wizard runs the equivalent of:
 )
 ```
 
-This connects directly to Neon; Hyperdrive is not the migration path. Migration is idempotent. The checker then computes the SHA-256 of `0018_audited_refund_resolutions.sql` and requires the matching `created_at` and hash in `drizzle.__drizzle_migrations`, plus the `payment_refund_resolutions` table. It does not merely count migrations. Hybrid capture retention also depends on the earlier identity migrations in this sequence.
+This connects directly to Neon; Hyperdrive is not the migration path. Migration is idempotent. The checker requires the local journal to run consecutively from `0000` through `0030_runner_referral_codes`, computes every migration file's SHA-256, and requires exactly one matching `created_at` and hash in `drizzle.__drizzle_migrations` for every entry. It also requires the earlier refund/archive/media/policy tables and the ADR foundation tables for capabilities, Rider Associations/applications, pools and Pool Settlement Accounts, Store revisions, Reserved Goods, Trip Auctions, Muster custody/measurement/evidence, calibrated scales, and Platform Delivery Payables. It checks the additive `0027` policy-audit columns, `0028` assignment integrity, and the `0029` Settlement-mode constraint that permits `expired`. For `0030`, it requires `runner_referral_codes`, its `code`/`runner_id`/`issued_at` columns, primary-key and code-format constraints, and unique indexes on both `code` and `runner_id`. A database that stops before the complete current journal, has a different local journal tip, a hash mismatch, or any required schema gap is NO-GO; this is not a migration-count check.
+
+Migration `0030` preserves every existing `seller_referral_attributions` row and does not backfill codes for historical attributions. Do not manufacture codes or rewrite those rows to make a rehearsal pass. New referral attribution must use a code actually issued to the named Runner; historical attribution preservation is not evidence that the new flow works.
 
 Market seed uses the real ops CLI:
 
@@ -169,6 +173,8 @@ npx pnpm@9.15.4 --filter @market-runs/edge ops:seed-markets -- \
 For `Balogun` or `Computer Village`, omit all three geofence flags to use the built-in geography. For any custom market, supply all three. Re-running repairs registry geography without replacing runtime MarketDO configuration.
 
 After the first administrator exists, operators can instead onboard additional markets in the dedicated ops app: choose **Onboard market**, click the map or drag the marker to set the center, and set the radius with the numeric field or slider. Latitude/longitude inputs are the keyboard and tile-outage fallback. This calls the same audited `POST /ops/api/markets` route, applies the 08:00–18:00 registry hours plus existing launch rate/settlement defaults, and starts exchange and muster points empty. The Leaflet map loads public OpenStreetMap tiles and must retain the visible OpenStreetMap attribution; tile access requires external network connectivity. Use a simulated/intercepted response for UI tests so rehearsal testing does not create unintended registry entries.
+
+The market CLI above is launch-market bootstrap only, not Runner-supply seeding. After signing in to the deployed Ops app, use **Runner pools → Rider Associations** to create or edit a contracted association, **Internal Applications** to review a submitted evidence-bearing application, and **Pools** to manage an approved active pool and its members. An admin selects the pool and uses **Pool Settlement Account → Resolve account**, verifies the provider-returned account name, then chooses **Save account**. These controls use the deployed edge's authenticated, audited routes through the same-origin Ops proxy. Association/application/pool writes require an operator or admin; account resolve/save requires admin and a reachable, correctly authenticated payments worker. Do not insert these records directly into Neon. Completing these controls is operational evidence, not a replacement for the staging schema, paid-flow, or end-to-end go/no-go checks below.
 
 ## 7. First ops admin
 
@@ -206,7 +212,7 @@ The operator must also:
    | `EXPO_PUBLIC_FLW_PUBLIC_KEY` | Captured `FLWPUBK_TEST-…` key |
    | `GOOGLE_MAPS_API_KEY` | Captured Android-restricted staging Maps key |
 
-4. Rebuild the staging binary after changing EAS values; existing binaries do not acquire new build-time configuration.
+4. Rebuild the staging binary after changing EAS values; existing binaries do not acquire new build-time configuration. Optional Runner background GPS/geofence, heartbeat, and battery telemetry requires a native development or production build and separately granted background permission; Expo Go/web is not evidence that background tasks work. Denial must leave foreground Presence usable while the app is open. Fresh in-Market GPS, heartbeat, and a battery reading of at least 50% gate new work, while stale/missing signals and mid-Run crossings alert without automatic reassignment or Settlement changes. Telemetry is best-effort, consent-gated, and never a reachability or delivery guarantee.
 5. For internal iOS distribution, connect an Apple Developer team with `cd apps/mobile && npx eas-cli device:create`, register each tester device, then run `npx eas-cli build --profile staging --platform ios`. Only devices in the ad-hoc provisioning profile can install the resulting IPA.
 6. Use only Flutterwave test cards and test bank accounts. Never set `FLUTTERWAVE_TEST_MODE` in staging; that accelerator is local-development-only.
 
@@ -219,7 +225,18 @@ node infra/staging-paid-rehearsal.mjs --phase=handoffs
 node infra/staging-paid-rehearsal.mjs --phase=settle
 ```
 
-A fresh run enrolls buyer, seller, and runner with the official sandbox fixture. Set `STAGING_EXISTING_BUYER` only when deliberately reusing an already enrolled buyer. The harness uses real Bearer sessions and a real Flutterwave **TEST** charge, requires `RECONCILE_PROVIDER_SINCE`, and stores sessions only in the ignored mode-`0600` state file. It does not replay failed payment legs automatically.
+A fresh run enrolls buyer, seller, and runner with the official sandbox fixture. Set `STAGING_EXISTING_BUYER` only when deliberately reusing an already enrolled buyer. The harness uses real Bearer sessions and a real Flutterwave **TEST** charge, requires `RECONCILE_PROVIDER_SINCE`, and stores sessions only in the ignored mode-`0600` state file. It does not replay failed payment legs automatically. Its four phases do not rehearse buyer-judged auctions/top-ups/expiry, internal/gig admission, Runner Referral Codes or Seller attribution, Reserved Goods or 120-hour revisions, Muster custody/measurement, manual payables, or the Gig Muster switch. Run those separately using `first-live-test.md` S1 and S7–S10 and record each as not tested until its own expected server and Ops evidence is observed.
+
+### Self-only Runner Referral Code and Seller attribution rehearsal
+
+Use synthetic staging Participants only after migration `0030` and the aligned edge/mobile builds are deployed. This is the operator procedure, not a claim that it has already passed on staging:
+
+1. Complete `first-live-test.md` S1 steps 1–7 so the referring Participant is verified and has an admitted, unsuspended Internal Runner capability with approved active pool membership in the Seller's Market. In Ops **Participants**, copy that Runner's Participant id. Do not use a Gig Runner or a Participant whose Internal admission is still pending.
+2. On the Runner's own signed-in phone, open **Account → Manage capabilities → Runner Referral Code → View code**. Leave and reopen **Manage capabilities**, then choose **View code** again. Both responses must show the same server-issued `MR-` plus 20-character code. Use **Copy code** or **Share code**; Ops does not issue or retrieve the code for the Runner.
+3. On the Seller's own signed-in phone, open **Account → Manage capabilities**, select **Seller**, and enter the code plus a deliberately wrong **Referring Runner id**. Choose **Save referral** (or **Open Seller** for a new Seller): the server must return `invalid-referral` and store no attribution. Correct the id to the code owner's Participant id and save again. Both fields are required together; leaving both empty keeps referral attribution optional.
+4. In Ops **Participants**, open the Seller and verify **Seller referral** shows the Seller id, referring Internal Runner id, code, and attribution time. Repeating exactly the same save is idempotent; a different valid attribution is `referral-already-attributed` and cannot replace the stored row.
+5. Keep access-control negatives distinct from this happy path. Another Participant cannot issue/read the Runner's code (`403 forbidden`); self-referral is `409 self-referral`; unissued or wrong-owner pairs are `400 invalid-referral`; and Gig, suspended, or pool-ineligible Runners fail eligibility. Local implementation tests cover these rules. Mark a deployed negative check passed only if it was actually exercised with separate synthetic authenticated Participants—never share sessions or impersonate through Ops.
+6. Record the code-issuance, invalid-referrer, valid-attribution, idempotent-replay, and Ops-read results separately. No referral may create a reward, Settlement leg, Seller-eligibility change, or Seller-data access. If the aligned build or migration is absent, mark the workflow not tested rather than inserting Neon rows or manufacturing a code.
 
 `stub` mode sets `PAYMENTS_REQUIRED="false"`, uses the payment and identity stubs, removes hybrid-only public identity variables, and moves no money. `bash infra/staging-check.sh --allow-stub` returns only an **infrastructure-only** result, even when its checks pass; it never approves a paid/hybrid rehearsal.
 
@@ -236,6 +253,8 @@ npx wrangler deploy --config infra/wrangler.edge.toml --env staging
 ```
 
 The archive deploys its canonical payment producer **before** edge. During a mixed-version rollout, temporary dual emission is idempotent. Reversing this order can create a payment-emission gap (ADR-0029). Do not remove or rewrite queue messages as part of deployment. Identity deploys after its external biometrics dependency is available; edge deploys last so the public callback/proxy plane lands after its owning Workers.
+
+**Referral deployment boundary:** apply and verify migration `0030_runner_referral_codes` before deploying edge code that issues or validates Runner Referral Codes. The migration is additive, so the previous edge can continue serving while it lands; deploying referral-capable edge against a pre-`0030` database is not a supported mixed-version state. If edge must be rolled back, leave the additive table, constraints, and indexes in place. Never use rollback to delete historical attributions or codes, and never treat migration success as live referral-flow verification.
 
 Build and deploy the dedicated dashboard after edge:
 
@@ -268,8 +287,9 @@ The default strict gate checks:
 - staging TOML has no `example.com` or `set-with-wrangler` placeholders, has the expected public values and Hyperdrive/capture bindings, and has no deployed header-auth fallback; the generator leaves the top-level identity cleanup cron untouched;
 - Cloudflare authentication and all six queues/DLQs, archive R2, hybrid capture R2, and Hyperdrive exist;
 - every required secret **name** exists on each staging Worker, including all three hybrid identity secrets and Resend on edge;
-- migration `0018` matches exactly, its schema exists, the launch market is seeded, and an ops admin exists;
+- every migration from `0000` through `0030` matches its journal timestamp and exact SQL hash, all required legacy and ADR-foundation tables/columns/constraints exist, `runner_referral_codes` has its required columns, format/primary-key constraints, and code/Runner unique indexes, the launch market is seeded, and an ops admin exists; an incomplete or divergent journal is NO-GO;
 - all five HTTPS health routes succeed, payments reports the selected dispatcher, the dedicated ops dashboard loads, the retired edge login returns `404`, and anonymous ops API access is rejected;
+- edge→identity profile reads reject an anonymous synthetic participant id with `401`, and polling a fixed nonexistent synthetic job UUID returns `404`; these read-only negative checks use no real participant/job id, credential, or request body;
 - archive internal reads reject anonymous/invalid credentials with `401`, and the valid shared credential reaches routing;
 - payments rejects anonymous/invalid bank-directory credentials; paid mode also loads `/payments/banks` through edge, proving the edge→payments service-auth path and provider directory call;
 - hybrid Smile ID callbacks through edge reject both missing and invalid signatures with exactly `401`; the privacy URL is reachable; biometrics reports its model version and rejects an invalid bearer token;
@@ -281,7 +301,7 @@ The checker loads secrets only from the ignored staging state file and never pri
 
 - Health and `secret list` do not prove shared secret values match, vendor credentials are valid for every operation, or a real enrollment can complete.
 - Biometrics `/healthz` and `modelVersion` do not execute inference, benchmark accuracy/liveness, validate threshold choice, or prove `BIOMETRICS_INTERNAL_TOKEN` equals identity `BIOMETRICS_SERVICE_TOKEN`. The operator confirmation and a real sandbox enrollment remain necessary.
-- Missing/invalid Smile ID callback tests prove rejection only. They do not prove a valid sandbox callback, job result, consent receipt, capture retention/deletion, or login/recovery succeeds.
+- Missing/invalid Smile ID callback tests prove rejection only. They do not prove a valid sandbox callback, job result, consent receipt, capture retention/deletion, or login/recovery succeeds. Synthetic profile/job-poll checks prove only those anonymous/unknown-id negative paths; they do not read a real profile/job or prove that an authorized poll succeeds.
 - The paid bank-directory check proves the edge→payments authenticated path and that provider directory request; it does not prove charge confirmation, transfer webhooks, payout completion, refunds, or settlement execution.
 - R2 existence/binding checks do not replace verifying private access and retention behavior with real sandbox artifacts.
 - `--skip-live` omits every deployed HTTP assertion and therefore cannot approve a live rehearsal. `--allow-stub` is always infrastructure-only, even if real credentials also happen to be present.
@@ -300,7 +320,7 @@ DATABASE_URL="$DATABASE_URL" FLUTTERWAVE_SECRET_KEY="$FLUTTERWAVE_SECRET_KEY" \
 
 Any `FAIL` is a stop condition. The unexplained `WARN` budget is zero. Explain and resolve stale holds, pending dispatches, `refund-manual`, and `refund-review` before proceeding; never hide them by narrowing the market scope.
 
-For an archived settlement with missing payment execution after queues drain, use Ops → Settlements → **Re-drive payments**. This re-enqueues canonical requests with unchanged idempotency keys; it does not assert provider completion. Use per-leg replay only after fixing the recipient/provider cause. Do not create a replacement settlement or issue an ad-hoc transfer. Follow `first-live-test.md` incidents I3–I3d for holds, re-drive, ambiguous refunds, and manual refunds.
+For an archived settlement with missing payment execution after queues drain, use Ops → Settlements → **Re-drive payments**. This re-enqueues canonical requests with unchanged idempotency keys; it does not assert provider completion. Use per-leg replay only after fixing the recipient/provider cause. Do not create a replacement settlement or issue an ad-hoc transfer. An unpaid Platform Delivery Payable intentionally has no provider request; only Ops → Payments → **Record manual resolution** with write-once external reference and evidence resolves it. Follow `first-live-test.md` incidents I3–I3d for holds, re-drive, ambiguous refunds, and manual refunds.
 
 ## 12. Rollback
 
@@ -314,7 +334,7 @@ Rollback is a controlled traffic/code action, not permission to delete evidence.
    ```
 
 3. If required, roll back notifications, payments, identity, then archive, in that order, checking health and queue drain between steps. Do not roll archive back while leaving an edge version that depends on the newer archive contract. Keep the external biometrics service compatible with whichever identity version remains active.
-4. **Do not automatically reverse database migrations.** Migrations through `0018` are part of the deployed schema; use a reviewed forward migration for any schema correction. Never drop Neon tables, queues/DLQs, or R2 evidence/captures to “clean up” an incident.
+4. **Do not automatically reverse database migrations.** Migrations through `0030` are part of the current schema; use a reviewed forward migration for any schema correction. In particular, retain additive `runner_referral_codes` across an edge rollback and preserve historical referral attributions. Never drop Neon tables, queues/DLQs, or R2 evidence/captures to “clean up” an incident.
 5. To disable paid checkout without a code rollback, set staging edge `PAYMENTS_REQUIRED="false"` and payments `PAYMENT_DISPATCHER="stub"` through the confirmed public TOML workflow, redeploy payments then edge, and mark paid scenarios not tested. To disable hybrid identity as well, select `FACE_VERIFIER="stub"` through that infrastructure-only workflow and redeploy identity; this removes hybrid-only public vars but is not a data-deletion procedure. Existing holds/refunds and retained captures still require reconciliation and honest completion.
 6. Re-run `bash infra/staging-check.sh --allow-stub` for infrastructure recovery, run reconciliation, and keep strict paid/hybrid go/no-go blocked until Flutterwave test configuration, hybrid identity, and all money checks pass again.
 

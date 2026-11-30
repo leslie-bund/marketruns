@@ -11,8 +11,8 @@ export function HandoffList({ handoffs, onOpen }: { handoffs: RunHandoff[]; onOp
         <Pressable key={handoff.id} onPress={() => onOpen(handoff.id)}>
           <Card>
             <View style={s.row}>
-              <View>
-                <Text style={{ color: colors.ink, fontWeight: "800", fontSize: 16 }}>with {handoff.counterparty}</Text>
+              <View style={{ flex: 1 }}>
+                <Text style={{ color: colors.ink, fontWeight: "800", fontSize: 16 }}>{handoff.counterparty}</Text>
                 <Text style={s.muted}>{handoff.exchangePoint}</Text>
               </View>
               <Pill active={handoff.status === "confirmed"}>

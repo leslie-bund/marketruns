@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { ArrowRight, KeyRound, Mail, ShieldCheck } from "lucide-react";
+import { ArrowRight, Mail } from "lucide-react";
 import { changePassword, getSession, sendMagicLink, signIn, type OpsUser } from "../lib/ops-api";
 import BrandMark from "../components/BrandMark";
 
@@ -73,22 +73,12 @@ export default function Login({ onAuthenticated, initialPasswordChange = false }
 
   return (
     <main className="login-shell">
-      <section className="login-brand" aria-label="Market Runs operations">
-        <BrandMark />
-        <div className="login-brand-copy">
-          <p className="overline">Market Runs · Operations</p>
-          <h1>Keep every market moving.</h1>
-          <p>One secure workspace for market oversight, participant operations, and settlement review.</p>
-        </div>
-        <div className="login-trust"><ShieldCheck size={18} /><span>Staff access only · Better Auth protected</span></div>
-      </section>
-
-      <section className="login-form-wrap">
+      <section className="login-form-wrap" aria-labelledby="login-title">
         <div className="login-form-heading">
-          <span className="icon-badge"><KeyRound size={20} /></span>
+          <BrandMark small />
           <div>
-            <h2>{changingPassword ? "Secure your account" : "Welcome back"}</h2>
-            <p>{changingPassword ? "Replace the bootstrap password before continuing." : "Sign in with your operator account."}</p>
+            <h1 id="login-title">{changingPassword ? "Change password" : "Operations sign in"}</h1>
+            {changingPassword && <p>Replace the bootstrap password before continuing.</p>}
           </div>
         </div>
 
@@ -120,7 +110,6 @@ export default function Login({ onAuthenticated, initialPasswordChange = false }
             {magicSent && <p className="magic-link-status" role="status">If an admin account matches that address, a single-use link is on its way. It expires in 10 minutes.</p>}
           </form>
         )}
-        <p className="login-footnote">Magic links are available only to existing ops admins. Participant accounts and biometric sign-in stay separate.</p>
       </section>
     </main>
   );

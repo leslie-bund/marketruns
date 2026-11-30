@@ -1,4 +1,4 @@
-import type { DispatchAccount } from "@market-runs/proto";
+import type { DispatchAccount, RunRecipientSnapshot } from "@market-runs/proto";
 import type { ChargeGateway, ChargeWebhookParse } from "./gateway.js";
 import type { PayoutAccountStore } from "./payout-accounts.js";
 import { createVendorIntegration } from "./flutterwave/index.js";
@@ -25,6 +25,8 @@ export interface DispatchTransferRequest {
    */
   providerReference?: string;
   recipient: { partyId: string; account: DispatchAccount };
+  /** Run-scoped immutable destination for Runner legs; never accepted from the client. */
+  recipientSnapshot?: RunRecipientSnapshot;
   amountKobo: number;
   memo: string;
 }

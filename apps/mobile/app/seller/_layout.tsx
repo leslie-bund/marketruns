@@ -7,7 +7,7 @@ import { useSellerBadges } from "../../src/features/seller";
 import { TransactionRoleGate } from "../../src/features/transaction-role";
 
 /**
- * The seller's phase guide: Demand → Offers → Trip. Tab badges pull attention
+ * The seller's phase guide: Demand → Offers → Run. Tab badges pull attention
  * to whatever needs action right now (fresh intents, threads mid-negotiation,
  * a runner waiting for the QR). Detail screens (respond, negotiation) push
  * on top and stay out of the tab bar.
@@ -58,8 +58,8 @@ function SellerTabs() {
       <Tabs.Screen
         name="trip"
         options={{
-          title: "Trip",
-          tabBarLabel: "Trip",
+          title: "Run",
+          tabBarLabel: "Run",
           ...badge(badges.trip),
           tabBarIcon: ({ color, size }) => <Ionicons name="map-outline" color={color} size={size} />,
         }}
@@ -69,6 +69,7 @@ function SellerTabs() {
       <Tabs.Screen name="respond" options={{ href: null, title: "Respond to Intent" }} />
       <Tabs.Screen name="negotiation" options={{ href: null, title: "Negotiation" }} />
       <Tabs.Screen name="join" options={{ href: null, title: "Join the Market" }} />
+      <Tabs.Screen name="store" options={{ href: null, title: "Manage Store" }} />
     </Tabs>
   );
 }

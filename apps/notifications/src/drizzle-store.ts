@@ -1,6 +1,6 @@
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { Notification, NotificationChannel, NotificationListResponse } from "@market-runs/proto";
-import { notificationOutbox, notifications } from "../../../infra/drizzle/schema.js";
+import { notificationOutbox, notifications, opsUsers } from "../../../infra/drizzle/schema.js";
 import type { createDatabase } from "./db.js";
 import type { NotificationDraft } from "./drafts.js";
 import type { NotificationStore, OutboxResult, OutboxRow } from "./store.js";
@@ -27,6 +27,14 @@ function view(row: NotificationRow): Notification {
 
 export class DrizzleNotificationStore implements NotificationStore {
   constructor(private readonly db: Database) {}
+
+  async activeOpsRecipientIds(): Promise<string[]> {
+    const rows = await this.db.select({ id: opsUsers.id }).from(opsUsers).where(and(
+      inArray(opsUsers.role, ["operator", "admin"]),
+      eq(opsUsers.banned, false),
+    )).orderBy(opsUsers.id).limit(100);
+    return rows.map(({ id }) => id);
+  }
 
   async ingest(drafts: NotificationDraft[]): Promise<Notification[]> {
     return this.db.transaction(async (tx) => {
@@ -91,7 +99,7 @@ export class DrizzleNotificationStore implements NotificationStore {
 
   async pendingOutbox(notificationId: string): Promise<OutboxRow[]> {
     const rows = await this.db.select().from(notificationOutbox).where(and(eq(notificationOutbox.notificationId, notificationId), eq(notificationOutbox.status, "pending")));
-    return rows.map((row) => ({ id: row.id, notificationId: row.notificationId, channel: row.channel as NotificationChannel, status: row.status as OutboxRow["status"], attempts: row.attempts }));
+    return rows.map((row) => ({ id: row.id, notificationId: row.notificationId, channel: row.channel as NotificationChannel, status: row.status as OutboxRow["status"], attempts: row.attempts, availableAt: row.availableAt }));
   }
 
   async recordOutbox(id: string, result: OutboxResult): Promise<void> {

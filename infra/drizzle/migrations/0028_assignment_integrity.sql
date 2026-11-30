@@ -1,0 +1,2 @@
+ALTER TABLE "muster_assignments" ALTER COLUMN "market_id" SET NOT NULL;--> statement-breakpoint
+ALTER TABLE "runner_pools" ADD CONSTRAINT "runner_pools_rider_association_id_rider_associations_id_fk" FOREIGN KEY ("rider_association_id") REFERENCES "public"."rider_associations"("id") ON DELETE no action ON UPDATE no action;

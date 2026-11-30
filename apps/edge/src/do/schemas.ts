@@ -10,6 +10,14 @@ import {
   RunRouteSchema,
   DeliveryReceiverSchema,
   TimestampSchema,
+  RunDeliveryPricingSchema,
+  RunKindSchema,
+  RunRecipientSnapshotSchema,
+  MusterPointSnapshotSchema,
+  RunnerTelemetrySchema,
+  RunnerOperationalStatusSchema,
+  RunnerKindSchema,
+  PackageMeasurementSchema,
 } from "@market-runs/proto";
 
 /**
@@ -209,6 +217,7 @@ export const InitiateHandoffRequestSchema = HandoffInitiatedSchema.pick({
   handoffId: true,
   handoffType: true,
   exchangePointId: true,
+  storeId: true,
   counterparty: true,
 });
 export type InitiateHandoffRequest = z.infer<typeof InitiateHandoffRequestSchema>;
@@ -226,7 +235,11 @@ export const SeedRunRequestSchema = z.object({
     id: z.string().min(1),
     market: z.string().min(1),
     status: z.enum(["unassigned", "assigned", "collecting", "delivering", "delivered", "closed", "aborted"]),
+    kind: RunKindSchema.optional(),
     floorRateKobo: KoboSchema,
+    deliveryPricing: RunDeliveryPricingSchema.optional(),
+    musterPoint: MusterPointSnapshotSchema.optional(),
+    auctionExpiresAt: TimestampSchema.optional(),
     delivery: z.discriminatedUnion("kind", [
       z.object({ kind: z.literal("plus-code"), plusCode: z.string().min(1) }),
       z.object({ kind: z.literal("muster-point"), name: z.string().min(1) }),
@@ -247,7 +260,12 @@ export const SeedRunRequestSchema = z.object({
     /** Routed trip path + totals when OSRM was reachable at checkout; absent otherwise. */
     route: RunRouteSchema.optional(),
   }),
-  legs: z.array(z.object({ sellerId: z.string().min(1), amountKobo: KoboSchema })).min(1),
+  legs: z.array(z.object({
+    /** Participant id remains the payout identity; Store id keys stop completion. */
+    sellerId: z.string().min(1),
+    amountKobo: KoboSchema,
+    storeId: z.string().min(1).optional(),
+  })).min(1),
   settlement: z.object({
     goodsCommissionBps: z.number().int().min(0).max(10_000),
     deliveryMarginKobo: KoboSchema,
@@ -256,11 +274,103 @@ export const SeedRunRequestSchema = z.object({
   buyerId: z.string().min(1),
   runnerId: z.string().min(1).nullable(),
   sellerParticipantIds: z.array(z.string().min(1)).optional(),
+  /** Actual confirmed holds only; omitted in the legacy unpaid development posture. */
+  buyerHoldKobo: KoboSchema.optional(),
+  proposedDeliveryPriceKobo: KoboSchema.optional(),
+  paymentRefs: z.array(z.string().min(1)).default([]),
 });
 export type SeedRunRequest = z.infer<typeof SeedRunRequestSchema>;
 
 export const ClaimRunRequestSchema = z.object({ participantId: z.string().min(1), location: LocationFixSchema.optional() });
 export type ClaimRunRequest = z.infer<typeof ClaimRunRequestSchema>;
+
+export const RunnerTelemetryRequestSchema = RunnerTelemetrySchema;
+export type RunnerTelemetryRequest = z.infer<typeof RunnerTelemetryRequestSchema>;
+
+export const RunnerAssignmentRequestSchema = z.object({
+  runnerId: z.string().min(1),
+  runId: z.string().min(1),
+  destination: RunKindSchema,
+});
+export type RunnerAssignmentRequest = z.infer<typeof RunnerAssignmentRequestSchema>;
+
+export const RunnerAssignmentResponseSchema = z.object({
+  runnerId: z.string().min(1),
+  runnerKind: RunnerKindSchema,
+  poolId: z.string().min(1).optional(),
+  recipient: RunRecipientSnapshotSchema.optional(),
+  operationalStatus: RunnerOperationalStatusSchema,
+  telemetry: RunnerTelemetrySchema,
+  batteryLevel: z.number().int().min(0).max(100),
+});
+export type RunnerAssignmentResponse = z.infer<typeof RunnerAssignmentResponseSchema>;
+
+export const RunnerReleaseRequestSchema = z.object({ runnerId: z.string().min(1), runId: z.string().min(1) });
+export type RunnerReleaseRequest = z.infer<typeof RunnerReleaseRequestSchema>;
+
+export const TripAuctionOfferRequestSchema = z.object({
+  offerId: z.string().min(1),
+  runnerId: z.string().min(1),
+  deliveryPriceKobo: KoboSchema,
+});
+export type TripAuctionOfferRequest = z.infer<typeof TripAuctionOfferRequestSchema>;
+
+export const TripAuctionSelectionRequestSchema = z.object({
+  offerId: z.string().min(1),
+  buyerId: z.string().min(1),
+  /** Confirmed additional hold references; amounts and ownership are read from payments. */
+  paymentRefs: z.array(z.string().min(1)).max(20).default([]),
+});
+export type TripAuctionSelectionRequest = z.infer<typeof TripAuctionSelectionRequestSchema>;
+
+export const MusterAcceptRequestSchema = z.object({ runnerId: z.string().min(1) });
+export type MusterAcceptRequest = z.infer<typeof MusterAcceptRequestSchema>;
+
+export const MusterReceiptRequestSchema = z.object({
+  challengeId: z.string().min(1),
+  challenge: z.string().min(6).max(1000),
+  photoCaptureRef: z.string().min(1),
+  receivedByOperatorId: z.string().min(1),
+});
+export type MusterReceiptRequest = z.infer<typeof MusterReceiptRequestSchema>;
+
+export const BuyerCollectionRequestSchema = z.object({
+  challengeId: z.string().min(1),
+  challenge: z.string().min(6).max(1000),
+  photoCaptureRef: z.string().min(1),
+  collectedByParticipantId: z.string().min(1).nullable().optional(),
+  designatedReceiverName: z.string().trim().min(1).max(100).nullable().optional(),
+  confirmedByOperatorId: z.string().min(1),
+});
+export type BuyerCollectionRequest = z.infer<typeof BuyerCollectionRequestSchema>;
+
+export const MusterMeasurementRequestSchema = z.object({
+  id: z.string().min(1),
+  pointId: z.string().min(1),
+  packages: z.array(PackageMeasurementSchema).min(1),
+  totalActualWeightKg: z.number().finite().positive(),
+  scaleId: z.string().min(1),
+  scaleDisplayCaptureRefs: z.array(z.string().min(1)).min(1),
+  measuredByOperatorId: z.string().min(1),
+  notes: z.string().trim().min(1).max(2000).optional(),
+});
+export type MusterMeasurementRequest = z.infer<typeof MusterMeasurementRequestSchema>;
+
+export const MusterFollowUpRequestSchema = z.object({
+  runId: z.string().min(1),
+  pointId: z.string().min(1),
+  receivedAt: TimestampSchema,
+});
+export type MusterFollowUpRequest = z.infer<typeof MusterFollowUpRequestSchema>;
+
+export const RunTelemetryRequestSchema = z.object({
+  location: LocationFixSchema.optional(),
+  heartbeatAt: TimestampSchema,
+  batteryLevel: z.number().int().min(0).max(100),
+  batteryObservedAt: TimestampSchema,
+});
+export type RunTelemetryRequest = z.infer<typeof RunTelemetryRequestSchema>;
+
 
 export const DisputeRunRequestSchema = z.object({
   reason: z.string().min(1),

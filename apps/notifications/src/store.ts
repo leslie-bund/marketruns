@@ -7,6 +7,7 @@ export interface OutboxRow {
   channel: NotificationChannel;
   status: "pending" | "delivered" | "failed" | "skipped";
   attempts: number;
+  availableAt: Date;
 }
 
 export interface OutboxResult {
@@ -17,6 +18,7 @@ export interface OutboxResult {
 }
 
 export interface NotificationStore {
+  activeOpsRecipientIds(): Promise<string[]>;
   ingest(drafts: NotificationDraft[]): Promise<Notification[]>;
   list(recipientId: string, options: { limit: number; offset: number; unreadOnly: boolean }): Promise<NotificationListResponse>;
   markRead(recipientId: string, ids: string[], readAt: Date): Promise<number>;

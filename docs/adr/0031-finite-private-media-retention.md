@@ -6,6 +6,8 @@ Immediate deletion at Product retirement minimizes R2 storage but destroys usefu
 
 Capture keys separate `products/captures/`, `intents/captures/`, and `evidence/runs/`. ProductDO no longer deletes bytes synchronously, so retirement does not fail on an R2 delete and media cleanup cannot block the settlement chain. Run handoff/dispute evidence never inherits this schedule. Native R2 lifecycle expiry is not the primary clock because upload-time rules cannot express delivery-relative retention; the database-backed scheduler can. All media remains Standard storage: Infrequent Access's 30-day minimum, transition charges, and retrieval fees are a poor default for seven-day or frequently read objects.
 
+**[Amended by ADR-0036]** Muster Point Receipt, Buyer Collection, and scale-display images are private custody/measurement evidence retained for 90 days from Muster Point Receipt, including images captured later. A documented incident/legal hold pauses deletion of the specific item, and release restores its existing receipt-anchored deadline. Scheduled cleanup deletes the private bytes while retaining metadata. These images do not enter the seven-day unaccepted/expired or 90-day sold Product/Intent schedule. The current code implements this separate evidence schedule; deployment and live deletion behavior still require environment-specific verification.
+
 ## Consequences
 
 - Product/Intent retirement still deletes live DO state and never resurrects the subject.

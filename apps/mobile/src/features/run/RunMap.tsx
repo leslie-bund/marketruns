@@ -4,7 +4,7 @@ import type { GeoPointValue, Run } from "@market-runs/proto";
 import { colors, s } from "../../ui";
 
 /**
- * The trip map atom: the routed path, seller stop markers, the delivery
+ * The Run map: routed path, seller stop markers, the delivery
  * destination, and the runner's live fix — everything the wire already
  * carries on the Run. react-native-maps is free and ships inside Expo Go
  * (Apple Maps on iOS, Google Maps on Android — no API keys). On web it
@@ -52,7 +52,7 @@ export function RunMap({ run, onlyExchangePoint }: { run: Run; onlyExchangePoint
     return (
       <View style={[styles.frame, styles.fallback]}>
         <Text style={s.muted}>
-          {maps ? "Route geometry arrives with the next route fix." : "The trip map is available in the mobile app."}
+          {maps ? "Route pending" : "Map unavailable on web"}
         </Text>
       </View>
     );
@@ -79,7 +79,7 @@ export function RunMap({ run, onlyExchangePoint }: { run: Run; onlyExchangePoint
         ))}
         {destination ? <Marker coordinate={destination} title="Delivery" pinColor="#2F5AC9" /> : null}
         {runnerFix ? (
-          <Marker coordinate={runnerFix} title="Runner" description="live location" pinColor="#111111" />
+          <Marker coordinate={runnerFix} title="Runner" description="Latest location" pinColor="#111111" />
         ) : null}
       </MapView>
     </View>
@@ -109,6 +109,7 @@ const styles = StyleSheet.create({
     backgroundColor: "#E5EBE3",
   },
   fallback: {
+    height: 72,
     alignItems: "center",
     justifyContent: "center",
     padding: 16,

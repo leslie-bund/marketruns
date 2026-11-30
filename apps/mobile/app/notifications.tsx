@@ -59,7 +59,7 @@ export default function NotificationsScreen() {
   const loadedUnread = items.filter((item) => item.readAt === null).length;
   const total = state?.total ?? 0;
   return (
-    <Page title="Notifications" eyebrow="Activity" right={<Pill active={(state?.unread ?? 0) > 0}>{state?.unread ?? 0} unread</Pill>}>
+    <Page title="Notifications" right={<Pill active={(state?.unread ?? 0) > 0}>{state?.unread ?? 0} unread</Pill>}>
       {error ? <Card><Text style={s.body}>{error}</Text><Button title="Retry" onPress={() => void refresh()} /></Card> : null}
       {readError ? <Card><Text style={s.body}>{readError}</Text></Card> : null}
       {loadedUnread > 0 ? <Button title={marking ? "Marking…" : "Mark loaded as read"} secondary onPress={() => void markLoaded()} /> : null}

@@ -33,14 +33,14 @@ export default function DeviceReset() {
     catch (error) { Alert.alert("Capture failed", error instanceof Error ? error.message : String(error)); } };
 
   return (
-    <Page eyebrow="DEVICE RECOVERY" title="Prove it’s you">
+    <Page title="Recover device">
       <Card><Pill active>FRESH LIVENESS + 1:1 MATCH</Pill><Text style={s.body}>
-        Email cannot recover your account. Enter your participant id and complete a new seven-frame face check. Success revokes old keys and sessions before registering this device.
+        Email cannot recover your account. Enter your participant id and complete a seven-frame face check. Success revokes old keys and sessions before registering this device.
       </Text></Card>
       <Section title="Participant"><Label>Participant id</Label>
         <Field value={participantId} onChangeText={setParticipantId} autoCapitalize="none" placeholder="participant-…" /></Section>
       <Section title="Consent and capture">
-        <Text style={s.muted}>Consent biometric-capture-v2: fresh frames are sent to the private identity service for liveness and comparison with your enrolled face. Recovery images are transit-only, are not sent to Smile ID, and no 1:N search occurs.</Text>
+        <Text style={s.muted}>biometric-capture-v2 · Fresh frames go only to the private identity service for liveness and 1:1 comparison with your enrolled face. Images are transit-only, never sent to Smile ID, and never used for 1:N search.</Text>
         <Button title={consented ? "✓ Consent recorded for this capture" : "I consent to this biometric recovery"} secondary onPress={() => setConsented(true)} />
         {!permission?.granted ? <Button title="Allow camera" onPress={requestPermission} /> : <>
           <View style={{ height: 220, overflow: "hidden", borderRadius: 18 }}><CameraView ref={camera} style={{ flex: 1 }} facing="front" /></View>

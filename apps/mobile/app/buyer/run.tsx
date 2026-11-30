@@ -3,20 +3,21 @@ import { Alert, Text, View } from "react-native";
 import { useLocalSearchParams } from "expo-router";
 import { DISPUTE_WINDOW_MS } from "@market-runs/domain";
 import { ApiError, confirmHandoff, fileDispute, getDeliveryCode, rotateDeliveryCode } from "../../src/api";
-import { buyerCanConfirm, deliveryReceiverLabel, HandoffPhoto, HandoffQrCard, RunMap, StopList, TripSummaryCard, useRun } from "../../src/features/run";
-import { Button, Card, Field, Label, Page, Pill, Section, colors, s } from "../../src/ui";
+import { buyerCanConfirm, deliveryReceiverLabel, HandoffPhoto, HandoffQrCard, MusterRunStatus, RunMap, StopList, TripSummaryCard, useRun } from "../../src/features/run";
+import { TripAuctionPanel } from "../../src/features/buyer";
+import { Button, Card, Field, KeyValue, Label, Page, Pill, Section, colors, s } from "../../src/ui";
 
 /** Preset dispute reasons — the optional detail field is appended when filled. */
 const DISPUTE_REASONS = ["Items missing from the delivery", "Wrong items delivered", "Runner never arrived", "Delivery was damaged"];
 
 /**
- * The buyer's live run tracking: the trip map, which stops remain, what the
- * trip is expected to take — and, when the runner arrives, the one-time QR
+ * The buyer's live Run tracking: the map, remaining stops, expected duration,
+ * and, when the runner arrives, the one-time QR
  * challenge that confirms receipt. Live updates arrive over the run's
  * WebSocket; polling is the fallback.
  */
 export default function BuyerRun() {
-  const { runId } = useLocalSearchParams<{ runId?: string }>();
+  const { runId, cartId } = useLocalSearchParams<{ runId?: string; cartId?: string }>();
   const run = useRun(15000, runId);
   const [now, setNow] = useState(Date.now());
   const [detail, setDetail] = useState("");
@@ -34,8 +35,12 @@ export default function BuyerRun() {
 
   const current = run.run;
   const currentId = current?.id ?? null;
+  const currentKind = current?.kind;
   const loadDeliveryCode = useCallback(async () => {
-    if (!currentId) return;
+    if (!currentId || currentKind === "muster-point") {
+      setDeliveryCode(null);
+      return;
+    }
     setDeliveryCodeLoading(true);
     setDeliveryCodeError(null);
     setDeliveryCodeExpired(false);
@@ -48,7 +53,7 @@ export default function BuyerRun() {
     } finally {
       setDeliveryCodeLoading(false);
     }
-  }, [currentId]);
+  }, [currentId, currentKind]);
   const reissueDeliveryCode = async () => {
     if (!currentId) return;
     setDeliveryCodeLoading(true);
@@ -75,9 +80,9 @@ export default function BuyerRun() {
 
   if (current === null) {
     return (
-      <Page eyebrow="YOUR RUN" title="Track your Run">
+      <Page title="Run">
         <Card>
-          <Text style={s.body}>{run.error ? `Could not load your Run: ${run.error}` : "No active run — check out a cart and it appears here."}</Text>
+          <Text style={s.body}>{run.error ? `Could not load Run: ${run.error}` : "No active Run"}</Text>
           {run.error ? <Button title="Retry" onPress={run.refresh} /> : null}
         </Card>
       </Page>
@@ -127,24 +132,26 @@ export default function BuyerRun() {
   const codeExpired = deliveryCodeExpired || (deliveryCode !== null && now >= deliveryCode.expiresAt);
   const visibleCode = deliveryCode !== null && !codeExpired ? deliveryCode : null;
   const deliveryPrompt = current.receiver?.kind === "designated"
-    ? `Give this code to the runner at delivery to ${current.receiver.name}, your designated receiver`
-    : "Give this code to the runner only when they deliver your items";
+    ? `Show the code to the runner when ${current.receiver.name} receives the items`
+    : "Show the code to the runner when you receive the items";
 
   return (
-    <Page eyebrow={`${current.market.toUpperCase()} · ${run.live ? "LIVE" : "POLLING"}`} title="Track your Run">
+    <Page title="Run">
       <RunMap run={current} />
       <TripSummaryCard run={current} />
+      {current.kind === "buyer-location" ? <TripAuctionPanel run={current} routeCartId={cartId} onChanged={run.refresh} /> : null}
 
       <Section title="Stops">
         <StopList stops={current.stops} />
       </Section>
 
-      <Section title={`Delivery to ${deliveryReceiverLabel(current)}`}>
+      {current.kind === "muster-point" && current.musterPoint ? <MusterRunStatus runId={current.id} pointName={current.musterPoint.name} /> : <Section title="Delivery">
         <Card>
-          <Text style={s.body}>{current.delivery.kind === "plus-code" ? `Your location · ${current.delivery.plusCode}` : `Muster Point · ${current.delivery.name}`}</Text>
+          <KeyValue label="Receiver" value={deliveryReceiverLabel(current)} />
+          <KeyValue label="Destination" value={current.delivery.kind === "plus-code" ? current.delivery.plusCode : current.delivery.name} />
           {deliveryCodeLoading ? <Text style={s.muted}>{visibleCode ? "Issuing a new delivery code…" : "Loading secure delivery code…"}</Text> : null}
           {visibleCode ? <>
-            <Text style={{ color: colors.ink, fontWeight: "900", fontSize: 28, letterSpacing: 6 }}>Code · {visibleCode.code}</Text>
+            <KeyValue label="Code" value={visibleCode.code} strong />
             <Text style={s.muted}>Expires {new Date(visibleCode.expiresAt).toLocaleString()}</Text>
           </> : null}
           {codeExpired ? <Text style={s.body}>This delivery code has expired. Issue a new code for this delayed run; the old code will stop working.</Text> : deliveryCodeError ? <Text style={s.body}>Could not load the delivery code: {deliveryCodeError}</Text> : null}
@@ -159,18 +166,10 @@ export default function BuyerRun() {
             }} /> : null}
           </View>
         ))}
-      </Section>
+      </Section>}
 
       <Section title="Handoff evidence">
-        <Card>
-          <Text style={s.muted}>
-            The runner photographs every exchange point — each seller pickup and your delivery. Check the photos
-            match what you actually received; if they don't, report a problem below while the dispute window is open.
-          </Text>
-        </Card>
-        {current.handoffs.length === 0 ? (
-          <Card><Text style={s.muted}>No handoffs yet — photos land here as the runner collects your items.</Text></Card>
-        ) : null}
+        {current.handoffs.length === 0 ? <Card><Text style={s.muted}>No Handoffs yet.</Text></Card> : null}
         {current.handoffs.map((handoff) => (
           <Card key={handoff.id}>
             <View style={s.row}>
@@ -197,10 +196,10 @@ export default function BuyerRun() {
                 {/* Confirms are never photoless (photo-required confirm): a
                     photoless handoff is always still awaiting evidence. */}
                 {handoff.awaitingPhoto
-                  ? "Awaiting photo evidence — auto-confirm is paused until the runner's photo lands."
+                  ? "Photo required · auto-confirm paused"
                   : handoff.status === "pending"
-                    ? "Photo lands here the moment the runner captures it — the handoff confirms with the photo."
-                    : "No photo on record — mention it if you report a problem."}
+                    ? "Photo required to confirm"
+                    : "No photo on record"}
               </Text>
             )}
           </Card>
@@ -210,19 +209,14 @@ export default function BuyerRun() {
       {current.status === "delivered" ? (
         <Section title="Dispute window">
           <Card>
-            <Pill active>
-              {disputeMinutesLeft === null
-                ? "Delivered — a 30-minute dispute window is open, then settlement releases"
-                : `Delivered — dispute window open · ${disputeMinutesLeft} min left, then settlement releases`}
-            </Pill>
+            <Pill active>{disputeMinutesLeft === null ? "DISPUTE OPEN" : `DISPUTE OPEN · ${disputeMinutesLeft} MIN LEFT`}</Pill>
             {disputeFiled ? (
-              <View style={{ backgroundColor: "#FBEEE3", borderRadius: 99, paddingHorizontal: 11, paddingVertical: 6, alignSelf: "flex-start" }}>
-                <Text style={{ color: colors.orange, fontSize: 11, fontWeight: "700" }}>DISPUTE FILED — SETTLEMENT PAUSED PENDING REVIEW</Text>
-              </View>
+              <Text style={{ color: colors.orange, fontWeight: "700" }}>Dispute filed · settlement paused for review</Text>
             ) : (
               <>
-                <Label>Anything wrong? Add detail (optional)</Label>
-                <Field value={detail} onChangeText={setDetail} placeholder="e.g. one bag was not mine" />
+                <Text style={s.muted}>Settlement releases when the 30-minute dispute window ends.</Text>
+                <Label>Problem details (optional)</Label>
+                <Field value={detail} onChangeText={setDetail} placeholder="Add details" />
                 <Button title={busy ? "Reporting…" : "Report a problem"} secondary danger onPress={report} />
               </>
             )}

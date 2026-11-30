@@ -27,7 +27,7 @@ import {
   ParticipantOnboardedSchema,
   ParticipantRecordedSchema,
 } from "./participant.js";
-import { CartRetiredSchema, ProductRetiredSchema, RunRetiredSchema, RunStartedSchema } from "./archive.js";
+import { CartRetiredSchema, PlatformDeliveryPayableRecordedSchema, ProductRetiredSchema, RunExpiredSchema, RunRetiredSchema, RunStartedSchema } from "./archive.js";
 import {
   KycVerificationResultSchema,
   PaymentDispatchRequestedSchema,
@@ -54,6 +54,11 @@ export * from "./history.js";
 export * from "./auth.js";
 export * from "./registry.js";
 export * from "./notifications.js";
+export * from "./capabilities.js";
+export * from "./store-governance.js";
+export * from "./muster.js";
+export * from "./delivery-payable.js";
+export * from "./auction.js";
 
 /**
  * Everything a client (buyer / seller / runner app) may send to the edge,
@@ -94,6 +99,8 @@ export const ServerEventSchema = z.discriminatedUnion("type", [
   ProductRetiredSchema,
   CartRetiredSchema,
   RunRetiredSchema,
+  RunExpiredSchema,
+  PlatformDeliveryPayableRecordedSchema,
   PaymentHoldPlacedSchema,
   PaymentFundsCapturedSchema,
   PaymentFundsReleasedSchema,

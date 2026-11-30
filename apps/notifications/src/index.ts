@@ -1,6 +1,9 @@
 export { createNotificationsApp } from "./app.js";
 export { consumeNotificationMessage, retryDelaySeconds } from "./consumer.js";
 export { mapServerEvent } from "./mapper.js";
+export { mapOperationalEvent, OperationalNotificationEventSchema } from "./operational.js";
+export { processScheduledNotifications, revalidationThresholdsDue, scheduledNotificationDrafts } from "./scheduler.js";
+export { PostgresNotificationScheduleSource } from "./postgres-schedule.js";
 export { MemoryNotificationStore } from "./memory-store.js";
 export { createProviders } from "./provider.js";
 export type { NotificationProviders, DeliveryResult } from "./provider.js";

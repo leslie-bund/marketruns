@@ -5,8 +5,10 @@ import {
   PaymentHoldStatusSchema,
   PaymentRefundResolutionRequestSchema,
   PaymentRefundStatusSchema,
+  PlatformDeliveryPayableResolutionSchema,
   PayoutAccountResolveRequestSchema,
   PayoutAccountUpsertRequestSchema,
+  RunRecipientSnapshotSchema,
   type PaymentDispatchStatus,
 } from "@market-runs/proto";
 import { RequestIdSchema } from "@market-runs/proto";
@@ -40,6 +42,12 @@ import { syncDispatchStatus } from "./dispatch-sync.js";
 import { listRecovery } from "./recovery.js";
 import type { Env } from "./env.js";
 import { paymentNotification, queuePaymentNotifications, type PaymentNotificationSink } from "./notifications.js";
+import {
+  DrizzlePlatformPayableStore,
+  parsePlatformPayableStatus,
+  platformPayableView,
+  type PlatformPayableStore,
+} from "./platform-payables.js";
 
 /**
  * apps/payments — the payment-dispatch worker (queue consumer + ops reads +
@@ -73,6 +81,12 @@ const MAX_SYNC_BATCH = 200;
 const BANKS_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 let banksCache: { fetchedAt: number; items: Array<{ code: string; name: string }> } | null = null;
 
+const PlatformPayableResolutionRequestSchema = PlatformDeliveryPayableResolutionSchema.pick({
+  externalReference: true,
+  evidenceRef: true,
+  note: true,
+}).strict();
+
 export interface PaymentsAppOptions {
   /**
    * Active dispatch integration label for GET /healthz (e.g. "stub" or the
@@ -102,6 +116,8 @@ export interface PaymentsAppOptions {
   participantAuth?: { internalToken?: string; allowHeaderAuth?: boolean };
   /** Durable settlement authorization required before any queue execution or manual replay. */
   settlements?: SettlementStore;
+  /** Manual platform-funded delivery obligations; resolution never invokes the dispatcher. */
+  payables?: PlatformPayableStore;
   /** Existing payment queue used to re-enqueue canonical settlement execution requests. */
   paymentQueue?: Pick<Queue, "send">;
   /** Actual persisted payment transitions → durable notification queue. */
@@ -247,6 +263,13 @@ async function routeRequest(
       refundDue,
     };
     if (!dispatchDue && !refundDue) {
+      await releaseHoldsWhenRunDispatched(
+        store,
+        authorization.runId,
+        options.collections?.holds,
+        options.notify,
+        expected.dispatch,
+      );
       return Response.json({
         ...baseResult,
         status: "noop",
@@ -358,6 +381,9 @@ async function routeRequest(
       idempotencyKey: row.idempotencyKey,
       ...(row.providerReference !== null ? { providerReference: row.providerReference } : {}),
       recipient: { partyId: row.partyId, account: row.account },
+      ...(row.account === "runner" && authorization.recipient
+        ? { recipientSnapshot: authorization.recipient }
+        : {}),
       amountKobo: row.amountKobo,
       memo: row.memo,
     });
@@ -373,7 +399,7 @@ async function routeRequest(
         { status: 502 },
       );
     }
-    await releaseHoldsWhenRunDispatched(store, row.runId, options.collections?.holds, options.notify);
+    await releaseHoldsWhenRunDispatched(store, row.runId, options.collections?.holds, options.notify, expected);
     return Response.json(updated ? dispatchView(updated) : null);
   }
 
@@ -664,6 +690,61 @@ async function routeRequest(
     return Response.json({ items: items.map(refundView), total, ...params });
   }
 
+  if (request.method === "GET" && url.pathname === "/payments/platform-delivery-payables") {
+    if (!options.payables) return payablesUnavailable();
+    const params = parseListParams(url);
+    if (params instanceof Response) return params;
+    const status = parsePlatformPayableStatus(optionalFilter(url, "status"));
+    if (status instanceof Response) return status;
+    const { items, total } = await options.payables.list({
+      status,
+      runId: optionalFilter(url, "runId"),
+      runnerId: optionalFilter(url, "runnerId"),
+      poolId: optionalFilter(url, "poolId"),
+      settlementRecordId: optionalFilter(url, "settlementRecordId"),
+    }, params);
+    return Response.json({ items: items.map(platformPayableView), total, ...params });
+  }
+
+  const payableResolutionMatch = /^\/payments\/platform-delivery-payables\/([^/]+)\/resolution$/.exec(url.pathname);
+  if (request.method === "POST" && payableResolutionMatch) {
+    if (!options.payables) return payablesUnavailable();
+    const operator = requireAdminOperator(request);
+    if (operator instanceof Response) return operator;
+    const parsed = PlatformPayableResolutionRequestSchema.safeParse(await readOptionalJson(request));
+    if (!parsed.success) {
+      return Response.json({
+        error: "invalid-request",
+        message: "Platform Delivery Payable resolution failed validation",
+        issues: parsed.error.issues,
+      }, { status: 400 });
+    }
+    const payableId = decodeURIComponent(payableResolutionMatch[1] ?? "");
+    const result = await options.payables.resolve(payableId, {
+      ...parsed.data,
+      resolvedBy: operator,
+      resolvedAt: options.now?.() ?? new Date(),
+    });
+    if (result.outcome === "not-found") {
+      return Response.json({ error: "not-found", message: `Platform Delivery Payable ${payableId} is unknown` }, { status: 404 });
+    }
+    if (result.outcome === "conflict") {
+      return Response.json({
+        error: "resolution-conflict",
+        message: "a different resolution or external reference is already recorded",
+        payable: platformPayableView(result.payable),
+      }, { status: 409 });
+    }
+    if (result.outcome === "invalid-state") {
+      return Response.json({
+        error: "invalid-state",
+        message: `Platform Delivery Payable is ${result.payable.status}`,
+        payable: platformPayableView(result.payable),
+      }, { status: 409 });
+    }
+    return Response.json({ outcome: result.outcome, payable: platformPayableView(result.payable) });
+  }
+
   // Trusted edge operations decision. The worker owns resolvedAt; this route
   // never executes or reconciles a provider refund directly.
   const refundResolutionMatch = /^\/payments\/refunds\/([^/]+)\/resolution$/.exec(url.pathname);
@@ -870,6 +951,29 @@ async function routeRequest(
     return Response.json(payoutAccountView(row));
   }
 
+  // Trusted RunDO recipient resolution. Unlike participant reads, this internal
+  // service route returns the full immutable recipient snapshot needed at assignment.
+  const recipientMatch = /^\/payments\/payout-accounts\/([^/]+)\/recipient$/.exec(url.pathname);
+  if (request.method === "GET" && recipientMatch) {
+    if (!options.payouts) return collectionsUnavailable();
+    const participantId = decodeURIComponent(recipientMatch[1] ?? "");
+    const row = await options.payouts.accounts.byParticipantId(participantId);
+    if (!row) {
+      return Response.json({ error: "not-found", message: `no active payout account for ${participantId}` }, { status: 404 });
+    }
+    return Response.json(RunRecipientSnapshotSchema.parse({
+      kind: "participant",
+      runnerKind: "gig",
+      runnerId: participantId,
+      payoutAccount: {
+        bankCode: row.bankCode,
+        accountNumber: row.accountNumber,
+        accountName: row.accountName,
+        verifiedAt: row.verifiedAt.getTime(),
+      },
+    }));
+  }
+
   // Read / revoke only the authenticated participant's own payout account.
   const payoutAccountMatch = /^\/payments\/payout-accounts\/([^/]+)$/.exec(url.pathname);
   if (payoutAccountMatch && (request.method === "GET" || request.method === "DELETE")) {
@@ -898,6 +1002,24 @@ function collectionsUnavailable(): Response {
     { error: "collection-unavailable", message: "no collection provider is configured on this worker" },
     { status: 503 },
   );
+}
+
+function payablesUnavailable(): Response {
+  return Response.json(
+    { error: "payables-unconfigured", message: "Platform Delivery Payable persistence is required" },
+    { status: 503 },
+  );
+}
+
+function requireAdminOperator(request: Request): string | Response {
+  if (request.headers.get("x-ops-role") !== "admin") {
+    return Response.json({ error: "forbidden", message: "admin role is required" }, { status: 403 });
+  }
+  const operator = request.headers.get("x-ops-operator-id")?.trim();
+  if (!operator) {
+    return Response.json({ error: "unauthorized", message: "authenticated Ops operator identity is required" }, { status: 401 });
+  }
+  return operator;
 }
 
 type PayoutParticipant = { id: string; role: "seller" | "runner" };
@@ -1041,8 +1163,18 @@ async function handleQueue(
         message.ack();
         continue;
       }
+      const authorization = await options.settlements.byId(result.data.settlementRecordId);
+      if (!authorization) throw new Error("durable settlement disappeared after authorization");
       if (result.data.type === "payment.dispatch-requested") {
-        await handleDispatchRequested(store, dispatcher, message, result.data, options.collections?.holds, options.notify);
+        await handleDispatchRequested(
+          store,
+          dispatcher,
+          message,
+          result.data,
+          options.collections?.holds,
+          options.notify,
+          authorization,
+        );
       } else {
         // payment.refund-requested — the refund rail against the run's hold.
         if (!options.collections) {
@@ -1144,6 +1276,7 @@ export default {
         collections: { holds, refunds, gateway: integration.gateway ?? null },
         payouts: { accounts: payoutAccounts, gateway: integration.gateway ?? null },
         settlements: new DrizzleSettlementStore(db),
+        payables: new DrizzlePlatformPayableStore(db),
         ...(env.PAYMENT_QUEUE !== undefined ? { paymentQueue: env.PAYMENT_QUEUE } : {}),
         participantAuth: {
           ...(env.PAYMENTS_INTERNAL_TOKEN !== undefined ? { internalToken: env.PAYMENTS_INTERNAL_TOKEN } : {}),

@@ -1,11 +1,9 @@
 import { useState, type FormEvent } from "react";
-import { Crosshair, MapPin } from "lucide-react";
 import { createMarket } from "../lib/ops-api";
 import MarketLocationMap from "./MarketLocationMap";
 import {
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -65,11 +63,9 @@ export default function MarketOnboardingDialog({ onClose, onCreated }: MarketOnb
 
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
-      <DialogContent className="market-onboarding">
+      <DialogContent className="market-onboarding" aria-describedby={undefined}>
         <DialogHeader>
-          <p className="overline">Market onboarding</p>
-          <DialogTitle>Place a new market on the map.</DialogTitle>
-          <DialogDescription>Set the market center and the geofence used for presence, claims, and pickups.</DialogDescription>
+          <DialogTitle>Onboard market</DialogTitle>
         </DialogHeader>
 
         <form className="onboarding-form" onSubmit={(event) => void submit(event)}>
@@ -84,7 +80,6 @@ export default function MarketOnboardingDialog({ onClose, onCreated }: MarketOnb
                   setLongitude(nextLongitude.toFixed(6));
                 }}
               />
-              <p className="map-instruction"><Crosshair size={16} />Click the map or drag the marker to set the center.</p>
             </div>
 
             <div className="onboarding-fields">
@@ -123,7 +118,6 @@ export default function MarketOnboardingDialog({ onClose, onCreated }: MarketOnb
               />
               <div className="range-labels"><span>100 m</span><span>5 km</span></div>
 
-              <div className="geography-note"><MapPin size={18} /><p>The shaded circle is the active market boundary. Registry hours start at 08:00–18:00; existing launch rates and settlement defaults are applied.</p></div>
             </div>
           </div>
 

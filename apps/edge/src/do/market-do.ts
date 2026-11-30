@@ -1,13 +1,14 @@
 import { DurableObject } from "cloudflare:workers";
 import { z } from "zod";
 import { TelemetryReporter } from "./telemetry.js";
-import { INTENT_TTL_MS, marketCloseGateOk, validateLocationWithinFence } from "@market-runs/domain";
-import type { DiscoveryResponse, Intent, IntentPosted, MarketJoined, Product, ServerEvent, Store, StoreRegistered } from "@market-runs/proto";
-import { ProductOfferedSchema } from "@market-runs/proto";
+import { INTENT_TTL_MS, PRESENCE_HEARTBEAT_TTL_MS, marketCloseGateOk, runnerNewWorkEligibility, validateLocationWithinFence } from "@market-runs/domain";
+import type { DiscoveryResponse, Intent, IntentPosted, MarketJoined, Product, RunRecipientSnapshot, RunnerOperationalStatus, RunnerTelemetry, ServerEvent, Store, StoreRegistered } from "@market-runs/proto";
+import { ProductOfferedSchema, normalizeShopItemName } from "@market-runs/proto";
 import type { Env } from "../config/env.js";
 import {
   acceptHibernatedWebSocket,
   broadcast,
+  conflict,
   errorResponse,
   expectCommand,
   handleWebSocketClose,
@@ -21,10 +22,11 @@ import {
   parseInternal,
   serializeEvent,
 } from "./runtime/index.js";
-import { fetchInternal } from "./transport.js";
+import { fetchInternal, internalPost } from "./transport.js";
 import { STATE_KEY } from "./state.js";
 import { coreRegistry, headerAuthAllowed } from "../registry/index.js";
 import { validateCaptureMedia } from "../media.js";
+import { approvedInternalRunnerPool } from "../app/runner-work.js";
 import {
   IntentProductRequestSchema,
   MARKET_OPEN_WINDOW_MS,
@@ -38,12 +40,26 @@ import {
   type MarketConfig,
   type ModerateVocabularyRequest,
   type ModerateVocabularyResponse,
+  RunnerTelemetryRequestSchema,
+  RunnerAssignmentRequestSchema,
+  RunnerReleaseRequestSchema,
+  MusterFollowUpRequestSchema,
 } from "./schemas.js";
 
 interface StoredIntent {
   intent: Intent;
   /** createdAt + INTENT_TTL_MS; the intent dies here. */
   expiresAt: number;
+}
+
+interface MusterFollowUp {
+  runId: string;
+  pointId: string;
+  receivedAt: number;
+  reminderAt: number;
+  escalationAt: number;
+  reminderMarkedAt?: number;
+  escalationMarkedAt?: number;
 }
 
 interface MarketState {
@@ -63,6 +79,12 @@ interface MarketState {
   /** Participants who joined this market (all roles). */
   members: MarketMember[];
   config?: MarketConfig;
+  runnerTelemetry?: Record<string, RunnerTelemetry>;
+  /** Exclusive live-work ownership; durable membership is deliberately separate. */
+  activeRunnerRuns?: Record<string, string>;
+  runnerCompletedRuns?: Record<string, number>;
+  /** Persistent 24/72-hour collection clocks survive RunDO deletion. */
+  musterFollowUps?: Record<string, MusterFollowUp>;
   /** Deterministic-time seam: epoch offset added to Date.now(). 0 in production. */
   timeOffsetMs?: number;
 }
@@ -73,13 +95,30 @@ interface MarketMember {
   joinedAt: number;
 }
 
+function sameShopItem(left: string, right: string): boolean {
+  return normalizeShopItemName(left) === normalizeShopItemName(right);
+}
+
+function emptyMarketState(): MarketState {
+  return {
+    intents: [],
+    intentProducts: {},
+    stores: [],
+    members: [],
+    runnerTelemetry: {},
+    activeRunnerRuns: {},
+    runnerCompletedRuns: {},
+    musterFollowUps: {},
+  };
+}
+
 /**
  * Per market zone: intents, the open/close gate, and market config (floor-rate
  * and settlement coefficients). Live state only — durable records leave at
  * retirement via the archive queue (ADR-0010).
  */
 export class MarketDO extends DurableObject<Env> {
-  private state: MarketState = { intents: [], intentProducts: {}, stores: [], members: [] };
+  private state: MarketState = emptyMarketState();
   private telemetry: TelemetryReporter;
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -93,10 +132,14 @@ export class MarketDO extends DurableObject<Env> {
 
   async fetch(request: Request): Promise<Response> {
     // Doctrine: load state from storage at the start of every fetch.
-    this.state = (await this.ctx.storage.get<MarketState>(STATE_KEY)) ?? { intents: [], intentProducts: {}, stores: [], members: [] };
+    this.state = (await this.ctx.storage.get<MarketState>(STATE_KEY)) ?? emptyMarketState();
     this.state.intentProducts ??= {}; // storage written before the discovery index existed
     this.state.stores ??= []; // storage written before the store registry existed
     this.state.members ??= []; // storage written before membership existed
+    this.state.runnerTelemetry ??= {};
+    this.state.activeRunnerRuns ??= {};
+    this.state.runnerCompletedRuns ??= {};
+    this.state.musterFollowUps ??= {};
     const url = new URL(request.url);
     const path = url.pathname.endsWith("/") && url.pathname.length > 1 ? url.pathname.slice(0, -1) : url.pathname;
 
@@ -105,15 +148,95 @@ export class MarketDO extends DurableObject<Env> {
     if (isWebSocketUpgrade(request)) return acceptHibernatedWebSocket(this.ctx, request, { marketId: this.state.marketId });
     if (request.method === "GET" && path === "/ops/telemetry") return this.telemetry.snapshot(this.env, objectName, this.state.marketId ?? objectName);
 
+    const runnerCoordinationRoute = [
+      "/runner/status",
+      "/runner/reserve",
+      "/runner/global-release",
+      "/runner/eligibility",
+      "/runner/assign",
+      "/runner/release",
+      "/runner/complete",
+      "/muster/receipt",
+      "/muster/follow-ups",
+    ].includes(path);
+    if (runnerCoordinationRoute && request.headers.has("x-resolved-participant-id")) {
+      return notFound("internal Runner coordination route is not participant-addressable");
+    }
+    if (request.method === "GET" && path === "/runner/status") {
+      const runnerId = url.searchParams.get("runnerId") ?? "";
+      return jsonResponse({ activeRunId: this.state.activeRunnerRuns?.[runnerId] ?? null });
+    }
+    if (request.method === "POST" && path === "/runner/reserve") {
+      const parsed = await parseInternal(request, RunnerReleaseRequestSchema);
+      if (!parsed.ok) return parsed.response;
+      return internalErrorGuard(() => this.ctx.blockConcurrencyWhile(async () => {
+        this.state = (await this.ctx.storage.get<MarketState>(STATE_KEY)) ?? emptyMarketState();
+        this.state.activeRunnerRuns ??= {};
+        const active = this.state.activeRunnerRuns[parsed.data.runnerId];
+        if (active && active !== parsed.data.runId) return conflict("runner already has an active Run");
+        this.state.activeRunnerRuns[parsed.data.runnerId] = parsed.data.runId;
+        await this.ctx.storage.put(STATE_KEY, this.state);
+        return jsonResponse({ reserved: true });
+      }));
+    }
+    if (request.method === "POST" && path === "/runner/global-release") {
+      const parsed = await parseInternal(request, RunnerReleaseRequestSchema);
+      if (!parsed.ok) return parsed.response;
+      if (this.state.activeRunnerRuns?.[parsed.data.runnerId] === parsed.data.runId) {
+        delete this.state.activeRunnerRuns![parsed.data.runnerId];
+        await this.ctx.storage.put(STATE_KEY, this.state);
+      }
+      return jsonResponse({ released: true });
+    }
+    if (request.method === "POST" && path === "/runner/telemetry") {
+      const parsed = await parseInternal(request, RunnerTelemetryRequestSchema);
+      if (!parsed.ok) return parsed.response;
+      return internalErrorGuard(() => this.recordRunnerTelemetry(parsed.data, request.headers.get("x-resolved-participant-id")));
+    }
+    if (request.method === "POST" && path === "/runner/eligibility") {
+      const parsed = await parseInternal(request, RunnerAssignmentRequestSchema);
+      if (!parsed.ok) return parsed.response;
+      return internalErrorGuard(async () => {
+        const eligible = await this.runnerEligibility(parsed.data.runnerId, parsed.data.destination, parsed.data.runId);
+        return eligible instanceof Response ? eligible : jsonResponse(eligible);
+      });
+    }
+    if (request.method === "POST" && path === "/runner/assign") {
+      const parsed = await parseInternal(request, RunnerAssignmentRequestSchema);
+      if (!parsed.ok) return parsed.response;
+      return internalErrorGuard(() => this.ctx.blockConcurrencyWhile(() => this.assignRunner(parsed.data)));
+    }
+    if (request.method === "POST" && (path === "/runner/release" || path === "/runner/complete")) {
+      const parsed = await parseInternal(request, RunnerReleaseRequestSchema);
+      if (!parsed.ok) return parsed.response;
+      return internalErrorGuard(() => this.releaseRunner(parsed.data.runnerId, parsed.data.runId, path === "/runner/complete"));
+    }
+    if (request.method === "POST" && path === "/muster/receipt") {
+      const parsed = await parseInternal(request, MusterFollowUpRequestSchema);
+      if (!parsed.ok) return parsed.response;
+      return internalErrorGuard(() => this.scheduleMusterFollowUp(parsed.data));
+    }
+    if (request.method === "GET" && path === "/muster/follow-ups") {
+      const runId = url.searchParams.get("runId");
+      const followUp = runId ? this.state.musterFollowUps?.[runId] : undefined;
+      return jsonResponse({ followUp: followUp ?? null });
+    }
+
     if (request.method === "POST" && path === "/ops/store") {
       const schema = z.object({ store: z.object({ id: z.string(), market: z.string(), name: z.string(), sellerParticipantId: z.string(), exchangePoint: z.string(), shopItems: z.array(z.string()).max(500) }) });
       const parsed = await parseInternal(request, schema); if (!parsed.ok) return parsed.response;
       const value = parsed.data.store;
       const existing = this.state.stores.find((store) => store.id === value.id);
+      if (existing && (existing.sellerParticipantId !== value.sellerParticipantId || existing.market !== value.market)) {
+        return conflict("store owner and market are immutable");
+      }
       if (existing) Object.assign(existing, value);
       else this.state.stores.push({ ...value, joinedAt: this.now() });
       await this.ctx.storage.put(STATE_KEY, this.state);
-      return jsonResponse({ store: existing ?? value });
+      const store = existing ?? this.state.stores.find((entry) => entry.id === value.id)!;
+      const event: ServerEvent = { type: "store.recorded", store };
+      if (!existing) broadcast(this.ctx, this.env, event);
+      return jsonResponse(existing ? { store } : event);
     }
     if (request.method === "POST" && path === "/ops/store-delete") {
       const parsed = await parseInternal(request, z.object({ storeId: z.string() })); if (!parsed.ok) return parsed.response;
@@ -325,22 +448,22 @@ export class MarketDO extends DurableObject<Env> {
    * Ops vocabulary moderation (ADR-0006: the platform curates normalization
    * and synonyms, not a canon). `remove` deletes the item from every store's
    * shop items; `rename` rewrites it in place, deduping when the target is
-   * already listed by the same store. Matching is case-insensitive — the same
-   * semantics as the /intents scope filter. A store that loses its last shop
+   * already listed by the same store. Matching uses the shared Shop Item
+   * normalization, like the /intents scope filter. A store that loses its last shop
    * item stays registered; it simply stops matching intents.
    *
    * No broadcast: the proto ServerEvent union has no vocabulary/store-update
    * event and proto is not edited here — readers re-fetch /vocabulary.
    */
   private async moderateVocabulary(data: ModerateVocabularyRequest): Promise<Response> {
-    const needle = (data.action === "remove" ? data.item : data.from).toLowerCase();
+    const needle = normalizeShopItemName(data.action === "remove" ? data.item : data.from);
     const affectedStores: ModerateVocabularyResponse["affectedStores"] = [];
     for (const store of this.state.stores) {
       const next: string[] = [];
       let changed = false;
       for (let i = 0; i < store.shopItems.length; i += 1) {
         const item = store.shopItems[i]!;
-        if (item.toLowerCase() !== needle) {
+        if (normalizeShopItemName(item) !== needle) {
           next.push(item);
           continue;
         }
@@ -357,8 +480,8 @@ export class MarketDO extends DurableObject<Env> {
         // Dedupe: drop the rewrite when the store already lists the target
         // (earlier in the rebuilt list or later in the original one).
         const listed =
-          next.some((kept) => kept.toLowerCase() === replacement.toLowerCase()) ||
-          store.shopItems.some((other, j) => j > i && other.toLowerCase() === replacement.toLowerCase());
+          next.some((kept) => sameShopItem(kept, replacement)) ||
+          store.shopItems.some((other, j) => j > i && sameShopItem(other, replacement));
         if (!listed) next.push(replacement);
       }
       if (!changed) continue;
@@ -373,11 +496,11 @@ export class MarketDO extends DurableObject<Env> {
   /** Open, unexpired intents — optionally scoped to the shop items a store supplies. */
   private listOpenIntents(shopItems: string[] | null): Response {
     const now = this.now();
-    const scope = shopItems === null ? null : new Set(shopItems.map((item) => item.toLowerCase()));
+    const scope = shopItems === null ? null : new Set(shopItems.map(normalizeShopItemName));
     const intents = this.state.intents
       .filter((stored) => stored.expiresAt > now)
       .map((stored) => stored.intent)
-      .filter((intent) => scope === null || scope.has(intent.shopItem.toLowerCase()));
+      .filter((intent) => scope === null || scope.has(normalizeShopItemName(intent.shopItem)));
     return jsonResponse({ intents });
   }
 
@@ -398,13 +521,13 @@ export class MarketDO extends DurableObject<Env> {
       return jsonResponse({ intents: [] } satisfies DiscoveryResponse);
     }
     const now = this.now();
-    const scope = shopItems === null || shopItems.length === 0 ? null : new Set(shopItems.map((item) => item.toLowerCase()));
+    const scope = shopItems === null ? null : new Set(shopItems.map(normalizeShopItemName));
     const intents = this.state.intents
       .filter((stored) => stored.expiresAt > now)
       .map((stored) => stored.intent)
       .filter(
         (intent) =>
-          (scope === null || scope.has(intent.shopItem.toLowerCase())) &&
+          (scope === null || scope.has(normalizeShopItemName(intent.shopItem))) &&
           (buyerId === null || intent.buyerId === buyerId),
       );
     const entries = await Promise.all(
@@ -439,7 +562,7 @@ export class MarketDO extends DurableObject<Env> {
     const allowed = role === "buyer"
       ? intent.buyerId === participantId
       : role === "seller" && this.state.stores.some((store) =>
-        store.sellerParticipantId === participantId && store.shopItems.some((item) => item.toLowerCase() === intent.shopItem.toLowerCase()));
+        store.sellerParticipantId === participantId && store.shopItems.some((item) => sameShopItem(item, intent.shopItem)));
     if (!allowed) return errorResponse(403, "forbidden", "intent media is visible only to its buyer and matching sellers");
     return jsonResponse({ intent });
   }
@@ -528,24 +651,224 @@ export class MarketDO extends DurableObject<Env> {
     return this.state.config;
   }
 
+  private async recordRunnerTelemetry(data: RunnerTelemetry, resolvedRunnerId: string | null): Promise<Response> {
+    if (resolvedRunnerId !== null && resolvedRunnerId !== data.runnerId) return conflict("runner telemetry may only be written for the authenticated Runner");
+    if (this.state.marketId && this.state.marketId !== data.marketId) return conflict("runner telemetry addresses a different Market");
+    this.state.marketId ??= data.marketId;
+    this.state.runnerTelemetry![data.runnerId] = data;
+    await this.ctx.storage.put(STATE_KEY, this.state);
+    if (!data.currentRunId) return jsonResponse({ recorded: true, alerts: [] });
+    const runStub = this.env.RUN_DO.get(this.env.RUN_DO.idFromName(data.currentRunId));
+    const response = await runStub.fetch(internalPost("/telemetry", {
+      location: data.location,
+      heartbeatAt: data.heartbeatAt,
+      batteryLevel: data.batteryLevel,
+      batteryObservedAt: data.batteryObservedAt,
+    })).catch(() => null);
+    if (!response) return jsonResponse({ recorded: true, alerts: [] });
+    const body = await response.json() as { alerts?: unknown };
+    return jsonResponse({ recorded: true, alerts: body.alerts ?? [] }, response.ok ? 200 : response.status);
+  }
+
+  private globalRunnerCoordinator(): DurableObjectStub {
+    return this.env.MARKET_DO.get(this.env.MARKET_DO.idFromName("runner-assignments"));
+  }
+
+  private async runnerEligibility(runnerId: string, destination: "buyer-location" | "muster-point", forRunId?: string): Promise<Response | {
+    runnerId: string;
+    runnerKind: "internal" | "gig";
+    poolId?: string;
+    recipient?: RunRecipientSnapshot;
+    operationalStatus: RunnerOperationalStatus;
+    telemetry: RunnerTelemetry;
+    batteryLevel: number;
+  }> {
+    const registry = coreRegistry(this.env);
+    const participant = await registry.participant(runnerId);
+    if (participant && participant.kycStatus !== "verified") return conflict("runner identity is not verified");
+    if (!participant && !headerAuthAllowed(this.env)) return conflict("runner participant is unknown");
+    const capability = (await registry.participantCapabilities(runnerId)).find((entry) => entry.capability === "runner");
+    let runnerKind: "internal" | "gig" | null = capability?.runnerKind ?? null;
+    if (capability && (capability.admission !== "admitted" || capability.suspendedAt != null)) {
+      return conflict("runner capability is not admitted and active");
+    }
+    if (!capability && headerAuthAllowed(this.env) && await registry.isInternalRunner(this.state.marketId ?? "", runnerId)) runnerKind = "internal";
+    if (runnerId === "runner:internal" && !participant &&
+        headerAuthAllowed(this.env) && this.env.EDGE_ENV !== "production") {
+      let poolId: string | undefined;
+      let recipient: RunRecipientSnapshot | undefined;
+      const pool = await registry.activeRunnerPool(this.state.marketId ?? "", runnerId);
+      if (pool) {
+        if (!pool.approvedBy || !pool.approvedAt || !pool.riderAssociationId ||
+            (await registry.riderAssociation(pool.riderAssociationId))?.status !== "contracted") {
+          return conflict("legacy demo Runner pool requires approval and a contracted Rider Association");
+        }
+        const account = await registry.currentPoolSettlementAccount(pool.id);
+        if (!account) return conflict("legacy demo Runner pool requires a current Pool Settlement Account");
+        poolId = pool.id;
+        recipient = { kind: "pool", runnerKind: "internal", runnerId, poolId: pool.id, poolSettlementAccount: account };
+      }
+      const config = await this.config();
+      if (!this.state.marketId || !config.geo?.center) return conflict("legacy demo Runner requires configured Market geography");
+      const now = this.now();
+      const telemetry = {
+        runnerId,
+        marketId: this.state.marketId,
+        location: { ...config.geo.center, observedAt: now, accuracyMeters: 1 },
+        heartbeatAt: now,
+        batteryLevel: 100,
+        batteryObservedAt: now,
+      };
+      return {
+        runnerId,
+        runnerKind: "internal",
+        ...(poolId ? { poolId } : {}),
+        ...(recipient ? { recipient } : {}),
+        operationalStatus: {
+          runnerId,
+          available: true,
+          transportMode: "walking",
+          mobilityVerification: "not-required",
+          reputationBps: 0,
+          completedRunCount: this.state.runnerCompletedRuns?.[runnerId] ?? 0,
+          currentWorkload: 0,
+        },
+        telemetry,
+        batteryLevel: telemetry.batteryLevel,
+      };
+    }
+    if (!runnerKind) return conflict("runner capability is not admitted");
+
+    let poolId: string | undefined;
+    let recipient: RunRecipientSnapshot | undefined;
+    if (runnerKind === "internal") {
+      const pool = await approvedInternalRunnerPool(registry, runnerId, this.state.marketId ?? "");
+      if (!pool) return conflict("internal Runner requires an approved application, contracted Rider Association, and active approved pool in this Market");
+      const account = await registry.currentPoolSettlementAccount(pool.id);
+      if (!account) return conflict("internal Runner pool requires a current Pool Settlement Account");
+      poolId = pool.id;
+      recipient = { kind: "pool", runnerKind, runnerId, poolId: pool.id, poolSettlementAccount: account };
+    } else if (destination === "muster-point") {
+      const policy = await registry.marketMusterPolicy(this.state.marketId ?? "");
+      if (policy?.gigRunnersEligible !== true) return conflict("Gig Muster Point eligibility is disabled for this Market");
+    }
+
+    const status = await this.globalRunnerCoordinator().fetch(new Request(`http://do/runner/status?runnerId=${encodeURIComponent(runnerId)}`));
+    if (!status.ok) return errorResponse(502, "runner-availability-unresolved", "the exclusive Runner availability read failed");
+    const activeRun = (await status.json() as { activeRunId: string | null }).activeRunId ?? undefined;
+    const telemetry = this.state.runnerTelemetry?.[runnerId];
+    const now = this.now();
+    const config = await this.config();
+    const checked = runnerNewWorkEligibility({
+      now,
+      location: telemetry?.location,
+      fence: config.geo,
+      heartbeatAt: telemetry?.heartbeatAt,
+      batteryPercent: telemetry?.batteryLevel,
+      activeRunCount: activeRun && activeRun !== forRunId ? 1 : 0,
+    });
+    const reasons: string[] = [...checked.reasons];
+    if (telemetry && (telemetry.batteryObservedAt > now + 5_000 || now - telemetry.batteryObservedAt > PRESENCE_HEARTBEAT_TTL_MS)) {
+      reasons.push("battery-not-fresh");
+    }
+    const mobility = await registry.mobilityVerification(runnerId);
+    const transportMode = mobility?.transportMode ?? "walking";
+    const transportPolicy = (await registry.transportVerificationPolicies(this.state.marketId ?? ""))
+      .find((policy) => policy.transportMode === transportMode);
+    const mobilityCurrent = mobility?.status === "approved" && mobility.revalidationDueAt != null && mobility.revalidationDueAt > now;
+    if (transportPolicy?.requiresMobilityVerification && !mobilityCurrent) reasons.push("mobility-verification-required");
+    if (reasons.length > 0) return errorResponse(409, "runner-not-eligible", "Runner is not eligible for new work", { reasons });
+    const currentWorkload = activeRun && activeRun !== forRunId ? 1 : 0;
+    return {
+      runnerId,
+      runnerKind,
+      ...(poolId ? { poolId } : {}),
+      ...(recipient ? { recipient } : {}),
+      operationalStatus: {
+        runnerId,
+        available: true,
+        transportMode,
+        mobilityVerification: mobility?.status ?? "not-required",
+        reputationBps: 0,
+        completedRunCount: this.state.runnerCompletedRuns?.[runnerId] ?? 0,
+        currentWorkload,
+      },
+      telemetry: telemetry!,
+      batteryLevel: telemetry!.batteryLevel,
+    };
+  }
+
+  private async assignRunner(data: { runnerId: string; runId: string; destination: "buyer-location" | "muster-point" }): Promise<Response> {
+    this.state = (await this.ctx.storage.get<MarketState>(STATE_KEY)) ?? emptyMarketState();
+    this.state.runnerTelemetry ??= {};
+    this.state.activeRunnerRuns ??= {};
+    this.state.runnerCompletedRuns ??= {};
+    this.state.musterFollowUps ??= {};
+    const eligible = await this.runnerEligibility(data.runnerId, data.destination, data.runId);
+    if (eligible instanceof Response) return eligible;
+    const reserved = await this.globalRunnerCoordinator().fetch(internalPost("/runner/reserve", { runnerId: data.runnerId, runId: data.runId }));
+    if (!reserved.ok) return reserved;
+    this.state.activeRunnerRuns[data.runnerId] = data.runId;
+    await this.ctx.storage.put(STATE_KEY, this.state);
+    return jsonResponse(eligible);
+  }
+
+  private async releaseRunner(runnerId: string, runId: string, completed: boolean): Promise<Response> {
+    const released = await this.globalRunnerCoordinator().fetch(internalPost("/runner/global-release", { runnerId, runId }));
+    if (!released.ok) return errorResponse(502, "runner-release-failed", "the exclusive Runner reservation could not be released");
+    if (this.state.activeRunnerRuns?.[runnerId] === runId) {
+      delete this.state.activeRunnerRuns![runnerId];
+      if (completed) this.state.runnerCompletedRuns![runnerId] = (this.state.runnerCompletedRuns?.[runnerId] ?? 0) + 1;
+      await this.ctx.storage.put(STATE_KEY, this.state);
+    }
+    return jsonResponse({ released: true });
+  }
+
+  private async scheduleMusterFollowUp(data: { runId: string; pointId: string; receivedAt: number }): Promise<Response> {
+    const existing = this.state.musterFollowUps![data.runId];
+    if (existing && (existing.pointId !== data.pointId || existing.receivedAt !== data.receivedAt)) {
+      return conflict("Muster follow-up receipt identity is immutable");
+    }
+    this.state.musterFollowUps![data.runId] = existing ?? {
+      ...data,
+      reminderAt: data.receivedAt + 24 * 60 * 60 * 1000,
+      escalationAt: data.receivedAt + 72 * 60 * 60 * 1000,
+    };
+    await this.ctx.storage.put(STATE_KEY, this.state);
+    await this.scheduleAlarm();
+    return jsonResponse({ followUp: this.state.musterFollowUps![data.runId] });
+  }
+
   private async scheduleAlarm(): Promise<void> {
     const now = this.now();
-    const nextExpiry = this.state.intents
+    const intentExpiry = this.state.intents
       .filter((stored) => stored.expiresAt > now)
       .reduce<number | undefined>(
         (next, stored) => (next === undefined ? stored.expiresAt : Math.min(next, stored.expiresAt)),
         undefined,
       );
-    // The close gate is evaluated on demand at checkout; only intent TTLs need clocks.
+    const followUpExpiry = Object.values(this.state.musterFollowUps ?? {}).reduce<number | undefined>((next, followUp) => {
+      const due = followUp.reminderMarkedAt === undefined
+        ? followUp.reminderAt
+        : followUp.escalationMarkedAt === undefined ? followUp.escalationAt : undefined;
+      if (due === undefined) return next;
+      return next === undefined ? due : Math.min(next, due);
+    }, undefined);
+    const nextExpiry = intentExpiry === undefined ? followUpExpiry : followUpExpiry === undefined ? intentExpiry : Math.min(intentExpiry, followUpExpiry);
     if (nextExpiry === undefined) await this.ctx.storage.deleteAlarm();
     else await this.ctx.storage.setAlarm(nextExpiry);
   }
 
   async alarm(): Promise<void> {
     // Doctrine: load state from storage at the start of the alarm.
-    this.state = (await this.ctx.storage.get<MarketState>(STATE_KEY)) ?? { intents: [], intentProducts: {}, stores: [], members: [] };
+    this.state = (await this.ctx.storage.get<MarketState>(STATE_KEY)) ?? emptyMarketState();
     this.state.intentProducts ??= {};
     this.state.stores ??= [];
+    this.state.members ??= [];
+    this.state.runnerTelemetry ??= {};
+    this.state.activeRunnerRuns ??= {};
+    this.state.runnerCompletedRuns ??= {};
+    this.state.musterFollowUps ??= {};
     const now = this.now();
     const expired = this.state.intents.filter((stored) => stored.expiresAt <= now);
     for (const stored of expired) {
@@ -570,6 +893,40 @@ export class MarketDO extends DurableObject<Env> {
     const liveIntentIds = new Set(this.state.intents.map((stored) => stored.intent.id));
     for (const intentId of Object.keys(this.state.intentProducts)) {
       if (!liveIntentIds.has(intentId)) delete this.state.intentProducts[intentId];
+    }
+
+    const registry = coreRegistry(this.env);
+    for (const [runId, followUp] of Object.entries(this.state.musterFollowUps)) {
+      if (await registry.buyerCollection(runId)) {
+        delete this.state.musterFollowUps[runId];
+        continue;
+      }
+      if (followUp.reminderMarkedAt === undefined && now >= followUp.reminderAt) {
+        await registry.appendGovernanceAudit({
+          id: `muster-collection-reminder:${runId}`,
+          actorId: "system:muster-collection",
+          entityType: "muster-point",
+          entityId: followUp.pointId,
+          action: "buyer-collection-reminder-due",
+          evidenceRefs: [],
+          metadata: { runId, dueAt: followUp.reminderAt },
+          occurredAt: now,
+        });
+        followUp.reminderMarkedAt = now;
+      }
+      if (followUp.escalationMarkedAt === undefined && now >= followUp.escalationAt) {
+        await registry.appendGovernanceAudit({
+          id: `muster-collection-escalation:${runId}`,
+          actorId: "system:muster-collection",
+          entityType: "muster-point",
+          entityId: followUp.pointId,
+          action: "buyer-collection-ops-escalation-due",
+          evidenceRefs: [],
+          metadata: { runId, dueAt: followUp.escalationAt },
+          occurredAt: now,
+        });
+        followUp.escalationMarkedAt = now;
+      }
     }
     await this.ctx.storage.put(STATE_KEY, this.state);
     await this.scheduleAlarm();

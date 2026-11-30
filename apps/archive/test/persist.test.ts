@@ -191,6 +191,19 @@ describe("archive row mappings", () => {
     expect(sold.buyerId).toBe("buyer-1");
   });
 
+  it("archives the canonical Store id and retains sellerName only as the legacy fallback", () => {
+    const canonical = productRetiredRow({
+      type: "product.retired",
+      productId: "product-1",
+      intentId: "intent-1",
+      reason: "sold",
+      retiredAt: now,
+      snapshot: { ...productSnapshot, storeId: "store:amina" },
+    });
+    expect(canonical.storeId).toBe("store:amina");
+    expect(canonical.finalState.storeId).toBe("store:amina");
+  });
+
   it("keys cart snapshots by cart and retirement time", () => {
     expect(
       cartSnapshotKey({

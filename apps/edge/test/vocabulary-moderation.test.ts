@@ -109,6 +109,20 @@ describe("MarketDO vocabulary moderation", () => {
     expect(afterList.find((store) => store.id === "vm-mv-store-2")?.shopItems).toEqual(["Tomatoes", "Rice"]);
   });
 
+  it("uses shared Shop Item normalization for rename, dedupe, and remove", async () => {
+    await registerStore("vm-normalized", "vm-normalized-store-1", "Amina's Fresh Store", ["Ｆｒｅｓｈ　Ｔｏｍａｔｏｅｓ", "Fresh Tomatoes"]);
+    await registerStore("vm-normalized", "vm-normalized-store-2", "Chidi's Grains", ["Ｆｒｅｓｈ　Ｐｅｐｐｅｒｓ"]);
+
+    const renamed = await moderate("vm-normalized", { action: "rename", from: " fresh   tomatoes ", to: "Rice" });
+    expect(renamed.status).toBe(200);
+    const removed = await moderate("vm-normalized", { action: "remove", item: " fresh   peppers " });
+    expect(removed.status).toBe(200);
+    const stores = await marketStub("vm-normalized").fetch(new Request("http://do/stores"));
+    const list = (await readJson(stores)).stores as Array<{ id: string; shopItems: string[] }>;
+    expect(list.find((store) => store.id === "vm-normalized-store-1")?.shopItems).toEqual(["Rice"]);
+    expect(list.find((store) => store.id === "vm-normalized-store-2")?.shopItems).toEqual([]);
+  });
+
   it("400s on invalid bodies", async () => {
     const cases: unknown[] = [
       { action: "remove", item: "" },

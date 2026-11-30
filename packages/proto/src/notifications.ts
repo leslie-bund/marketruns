@@ -79,6 +79,27 @@ export const NotificationTransitionSchema = z.object({
 });
 export type NotificationTransition = z.infer<typeof NotificationTransitionSchema>;
 
+export const RevalidationNotificationDataSchema = z.object({
+  subjectType: z.enum(["mobility-verification", "reserved-goods-clearance", "scale-calibration"]),
+  subjectId: z.string().min(1),
+  threshold: z.enum(["30-days", "7-days", "1-day", "overdue"]),
+  dueAt: TimestampSchema.nullable().optional(),
+});
+
+export const MusterCustodyNotificationDataSchema = z.object({
+  runId: z.string().min(1),
+  cartId: z.string().min(1).optional(),
+  pointId: z.string().min(1),
+  measurementId: z.string().min(1).optional(),
+});
+
+export const PlatformDeliveryPayableNotificationDataSchema = z.object({
+  payableId: z.string().min(1),
+  runId: z.string().min(1),
+  amountKobo: z.number().int().positive(),
+  status: z.enum(["unpaid", "resolved"]),
+});
+
 // Transition first: z.unknown() makes an envelope's event key optional in zod v3,
 // so the narrower trusted-transition shape must get the first parse attempt.
 export const NotificationQueueMessageSchema = z.union([NotificationTransitionSchema, NotificationSourceEnvelopeSchema]);

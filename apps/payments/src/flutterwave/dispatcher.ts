@@ -5,7 +5,7 @@ import type {
   PaymentDispatcher,
   TransferStatusLookup,
 } from "../dispatcher.js";
-import { RECIPIENT_UNRESOLVED, type RecipientResolver } from "../recipients.js";
+import { RECIPIENT_UNRESOLVED, resolveRunRecipientSnapshot, type RecipientResolver } from "../recipients.js";
 import { providerReferenceFor } from "../provider-reference.js";
 import type { FlutterwaveConfig } from "./config.js";
 
@@ -156,7 +156,9 @@ export class FlutterwaveDispatcher implements PaymentDispatcher, TransferStatusL
     request: DispatchTransferRequest,
     providerReference: string,
   ): Promise<DispatchTransferResult> {
-    const recipient = await this.recipients.resolve(request.recipient.partyId, request.recipient.account);
+    const recipient = request.recipient.account === "runner" && request.recipientSnapshot
+      ? resolveRunRecipientSnapshot(request.recipientSnapshot, request.recipient.partyId)
+      : await this.recipients.resolve(request.recipient.partyId, request.recipient.account);
     if (!recipient) {
       // A missing payout target is a configuration gap, not a transient error.
       return { status: "failed", failureReason: RECIPIENT_UNRESOLVED, retryable: false };

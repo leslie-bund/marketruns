@@ -19,4 +19,13 @@ describe("edge ops surface", () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ operator: { role: "admin" } });
   });
+
+  it("mounts Runner governance and oversight reads on the canonical Ops API", async () => {
+    const associations = await createApp().fetch(new Request(`${BASE}/ops/api/rider-associations`), bindings);
+    expect(associations.status).toBe(200);
+    expect(await associations.json()).toHaveProperty("items");
+    const contributions = await createApp().fetch(new Request(`${BASE}/ops/api/runner-contributions`), bindings);
+    expect(contributions.status).toBe(400);
+    expect(await contributions.json()).toMatchObject({ error: "invalid-query" });
+  });
 });

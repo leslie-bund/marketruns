@@ -2,6 +2,7 @@ import { z } from "zod";
 import { TimestampSchema } from "./primitives.js";
 import { KycVerificationStatusSchema } from "./payments.js";
 import { CONSUMER_POLICY_VERSION } from "./consumer-policy.js";
+import { ParticipantCapabilitySchema } from "./capabilities.js";
 
 /**
  * Participant identity (ADR-0004 universal KYC, ADR-0015 auth seam). Every
@@ -35,9 +36,30 @@ export const ParticipantSchema = z.object({
   facialCaptureRef: z.string().min(1).optional(),
   /** Markets this participant has joined. */
   markets: z.array(z.string().min(1)),
+  /** Optional for legacy profiles; role remains the legacy active-capability projection. */
+  capabilities: z.array(ParticipantCapabilitySchema).optional(),
   createdAt: TimestampSchema,
 });
 export type Participant = z.infer<typeof ParticipantSchema>;
+
+/** Self-only client profile. Document hashes, captures, and consent receipts stay server-side. */
+export const ParticipantSelfSchema = z.object({
+  id: z.string().min(1),
+  role: ParticipantRoleSchema,
+  displayName: z.string().min(1),
+  email: z.string().email().optional(),
+  verifiedLegalName: z.string().min(1).optional(),
+  kycStatus: KycVerificationStatusSchema,
+  idDocumentType: IdDocumentTypeSchema,
+  consumerPolicyAcceptedAt: TimestampSchema.optional(),
+  consumerPolicyVersion: z.string().min(1).optional(),
+  markets: z.array(z.string().min(1)),
+  capabilities: z.array(ParticipantCapabilitySchema).optional(),
+  createdAt: TimestampSchema,
+});
+export type ParticipantSelf = z.infer<typeof ParticipantSelfSchema>;
+export const ParticipantSelfResponseSchema = z.object({ participant: ParticipantSelfSchema });
+export type ParticipantSelfResponse = z.infer<typeof ParticipantSelfResponseSchema>;
 
 /**
  * Client → edge: onboard a new participant. The raw document number is in

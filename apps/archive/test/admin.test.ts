@@ -1,7 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { liveRuns, runsArchive } from "../../../infra/drizzle/schema.js";
 import {
   adminRunSummary,
+  listAdminSettlements,
   liveRunEntry,
   mergeRunEntries,
   parseListParams,
@@ -20,6 +21,13 @@ function liveRow(overrides: Partial<LiveRunRow>): LiveRunRow {
     market: "Balogun",
     status: "collecting",
     runnerId: null,
+    runKind: null,
+    runnerKind: null,
+    runnerPoolId: null,
+    recipientSnapshot: null,
+    deliveryPricing: null,
+    musterPointSnapshot: null,
+    auctionExpiresAt: null,
     buyerId: "buyer-1",
     startedAt: new Date(now),
     retiredAt: null,
@@ -38,6 +46,12 @@ function archiveRow(overrides: Partial<RunsArchiveRow>): RunsArchiveRow {
     marketId: "Balogun",
     buyerId: "buyer-1",
     runnerId: "runner:internal",
+    runKind: null,
+    runnerKind: null,
+    runnerPoolId: null,
+    recipientSnapshot: null,
+    deliveryPricing: null,
+    musterPointSnapshot: null,
     status: "closed",
     delivery: { kind: "plus-code", plusCode: "6FR5+8X Lagos" },
     floorRateKobo: 170_000,
@@ -87,6 +101,77 @@ describe("admin wire shaping", () => {
     const entry = adminRunSummary(archiveRow({ startedAt: null, finalDeliveryAt: null }));
     expect(entry.startedAt).toBeNull();
     expect(entry.finalDeliveryAt).toBeNull();
+  });
+});
+
+describe("listAdminSettlements", () => {
+  it("returns real delivery pricing, omits legacy NULL pricing, and never exposes recipient bank data", async () => {
+    const deliveryPricing = {
+      runnerDeliveryBasisKobo: 2_000,
+      buyerDeliveryChargeKobo: 0,
+      platformDeliveryFundingKobo: 2_000,
+      deliveryMarginKobo: 300,
+      netRunnerPayableKobo: 1_700,
+    };
+    const record = (runId: string) => ({
+      id: `${runId}:settlement`,
+      runId,
+      mode: "completed",
+      goodsTotalKobo: 10_000,
+      runnerKobo: 1_700,
+      platformKobo: 800,
+      buyerRefundKobo: 0,
+      platformLossKobo: 0,
+      inputs: {},
+      outcome: {},
+      releasedAt: new Date(now),
+      createdAt: new Date(now),
+    });
+    const rows = [
+      {
+        record: record("run:funded"),
+        market: "Balogun",
+        deliveryPricing,
+        recipientSnapshot: {
+          kind: "participant",
+          runnerKind: "gig",
+          runnerId: "runner:1",
+          payoutAccount: {
+            bankCode: "044",
+            accountNumber: "0123456789",
+            accountName: "Sensitive Recipient",
+            verifiedAt: now,
+          },
+        },
+      },
+      { record: record("run:legacy"), market: "Balogun", deliveryPricing: null },
+    ];
+    const pageQuery = {
+      from: vi.fn().mockReturnThis(),
+      innerJoin: vi.fn().mockReturnThis(),
+      where: vi.fn().mockReturnThis(),
+      orderBy: vi.fn().mockReturnThis(),
+      limit: vi.fn().mockReturnThis(),
+      offset: vi.fn().mockResolvedValue(rows),
+    };
+    const countQuery = {
+      from: vi.fn().mockReturnThis(),
+      innerJoin: vi.fn().mockReturnThis(),
+      where: vi.fn().mockResolvedValue([{ count: rows.length }]),
+    };
+    const tx = {
+      select: vi.fn().mockReturnValueOnce(pageQuery).mockReturnValueOnce(countQuery),
+    } as unknown as Parameters<typeof listAdminSettlements>[0];
+
+    const result = await listAdminSettlements(tx, { market: "Balogun" }, { limit: 50, offset: 0 });
+
+    expect(result.total).toBe(2);
+    expect(result.items[0]?.deliveryPricing).toEqual(deliveryPricing);
+    expect(result.items[1]).not.toHaveProperty("deliveryPricing");
+    expect(result.items[0]).not.toHaveProperty("recipientSnapshot");
+    const serialized = JSON.stringify(result);
+    expect(serialized).not.toContain("0123456789");
+    expect(serialized).not.toContain("Sensitive Recipient");
   });
 });
 

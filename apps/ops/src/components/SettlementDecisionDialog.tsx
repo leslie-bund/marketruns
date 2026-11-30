@@ -45,7 +45,7 @@ export default function SettlementDecisionDialog({ runId, onClose, onSettled }: 
 
   return <Dialog open onOpenChange={(open) => { if (!open && !busy) onClose(); }}>
     <DialogContent className="settlement-dialog">
-      <DialogHeader><div className="dialog-symbol"><Scale size={20} /></div><DialogTitle>Review evidence. Release one canonical decision.</DialogTitle><DialogDescription>Run {runId}. Settlement computes every allocation; this action cannot transfer money directly.</DialogDescription></DialogHeader>
+      <DialogHeader><div className="dialog-symbol"><Scale size={20} /></div><DialogTitle>Settle run {runId}</DialogTitle><DialogDescription>Settlement computes every allocation; this action cannot transfer money directly.</DialogDescription></DialogHeader>
       <div className="settlement-review-grid">
         <div className="settlement-run-review">{detail.loading && <LoadingState label="Loading the live run and merged evidence…" />}{detail.error && <ErrorState title="Live review unavailable" error={detail.error} onRetry={detail.refresh} />}{!detail.loading && !detail.error && <RunDetail detail={detail.data} archivedMessage="The live RunDO has retired. An operator cannot settle through this control; use the durable recovery flow instead." />}</div>
         <form className="settlement-form" onSubmit={(event) => void submit(event)}>

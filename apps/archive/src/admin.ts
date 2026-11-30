@@ -94,7 +94,13 @@ export function liveRunEntry(row: LiveRunRow): LiveRun {
     runId: row.runId,
     market: row.market,
     status: row.status,
+    ...(row.runKind ? { runKind: row.runKind as "buyer-location" | "muster-point" } : {}),
     runnerId: row.runnerId,
+    ...(row.runnerKind ? { runnerKind: row.runnerKind as "internal" | "gig" } : {}),
+    ...(row.runnerPoolId ? { runnerPoolId: row.runnerPoolId } : {}),
+    ...(row.deliveryPricing ? { deliveryPricing: row.deliveryPricing } : {}),
+    ...(row.musterPointSnapshot ? { musterPoint: row.musterPointSnapshot } : {}),
+    ...(row.auctionExpiresAt ? { auctionExpiresAt: row.auctionExpiresAt.getTime() } : {}),
     buyerId: row.buyerId,
     startedAt: row.startedAt.getTime(),
     retiredAt: row.retiredAt?.getTime() ?? null,
@@ -112,6 +118,11 @@ export function adminRunSummary(row: RunsArchiveRow): AdminRunSummary {
     buyerId: row.buyerId,
     runnerId: row.runnerId,
     status: row.status,
+    ...(row.runKind ? { runKind: row.runKind as "buyer-location" | "muster-point" } : {}),
+    ...(row.runnerKind ? { runnerKind: row.runnerKind as "internal" | "gig" } : {}),
+    ...(row.runnerPoolId ? { runnerPoolId: row.runnerPoolId } : {}),
+    ...(row.deliveryPricing ? { deliveryPricing: row.deliveryPricing } : {}),
+    ...(row.musterPointSnapshot ? { musterPoint: row.musterPointSnapshot } : {}),
     floorRateKobo: row.floorRateKobo,
     startedAt: row.startedAt?.getTime() ?? null,
     finalDeliveryAt: row.finalDeliveryAt?.getTime() ?? null,
@@ -256,7 +267,7 @@ export async function listAdminSettlements(
   const where = conditions.length > 0 ? and(...conditions) : undefined;
 
   const rows = await tx
-    .select({ record: settlementRecords, market: runsArchive.marketId })
+    .select({ record: settlementRecords, market: runsArchive.marketId, deliveryPricing: runsArchive.deliveryPricing })
     .from(settlementRecords)
     .innerJoin(runsArchive, eq(settlementRecords.runId, runsArchive.id))
     .where(where)
@@ -281,6 +292,7 @@ export async function listAdminSettlements(
     platformKobo: row.record.platformKobo,
     buyerRefundKobo: row.record.buyerRefundKobo,
     platformLossKobo: row.record.platformLossKobo,
+    ...(row.deliveryPricing ? { deliveryPricing: row.deliveryPricing } : {}),
     releasedAt: row.record.releasedAt.getTime(),
   }));
   return AdminSettlementsResponseSchema.parse({ items, total, ...params });

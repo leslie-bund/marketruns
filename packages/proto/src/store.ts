@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { TimestampSchema } from "./primitives.js";
+import { PickupLocationSchema, ShopItemRecordSchema, StoreRevisionSchema } from "./store-governance.js";
 
 /**
  * A Store is a seller's virtual storefront registered to one market
@@ -14,8 +15,12 @@ export const StoreSchema = z.object({
   /** Authoritative payout/authorization owner; never a client-asserted display name. */
   sellerParticipantId: z.string().min(1),
   exchangePoint: z.string().min(1),
-  /** The store's persistent catalog: what this store can supply. */
-  shopItems: z.array(z.string().min(1)).min(1),
+  /** Canonical structured location; absent on legacy rows with no reliable GPS pin. */
+  pickupLocation: PickupLocationSchema.optional(),
+  /** Legacy-compatible active-name projection of canonical relational Shop Items. */
+  shopItems: z.array(z.string().min(1)),
+  shopItemRecords: z.array(ShopItemRecordSchema).optional(),
+  pendingRevision: StoreRevisionSchema.optional(),
   joinedAt: TimestampSchema,
 });
 export type Store = z.infer<typeof StoreSchema>;
@@ -29,6 +34,7 @@ export const StoreRegisteredSchema = z.object({
   /** Edge-owned on authenticated writes; optional only for legacy direct-DO dev fixtures. */
   sellerParticipantId: z.string().min(1).optional(),
   exchangePoint: z.string().min(1),
+  pickupLocation: PickupLocationSchema.optional(),
   shopItems: z.array(z.string().min(1)).min(1),
 });
 export type StoreRegistered = z.infer<typeof StoreRegisteredSchema>;

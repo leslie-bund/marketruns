@@ -2,6 +2,9 @@ import { z } from "zod";
 import { KoboSchema, TimestampSchema } from "./primitives.js";
 import { RunSchema, RunStatusSchema } from "./run.js";
 import { SettlementModeSchema } from "./settlement.js";
+import { RunnerKindSchema } from "./capabilities.js";
+import { PlatformDeliveryPayableViewSchema, RunDeliveryPricingSchema, RunRecipientSnapshotSchema } from "./delivery-payable.js";
+import { BuyerCollectionSchema, MusterPointMeasurementSchema, MusterPointReceiptSchema, MusterPointSnapshotSchema } from "./muster.js";
 
 /**
  * Admin operational/oversight dashboard wire shapes. These are READ models
@@ -22,8 +25,14 @@ export const LiveRunSchema = z.object({
   runId: z.string().min(1),
   market: z.string().min(1),
   status: RunStatusSchema,
+  runKind: z.enum(["buyer-location", "muster-point"]).optional(),
   /** NULL until a Runner is assigned. */
   runnerId: z.string().min(1).nullable(),
+  runnerKind: RunnerKindSchema.optional(),
+  runnerPoolId: z.string().min(1).optional(),
+  deliveryPricing: RunDeliveryPricingSchema.optional(),
+  musterPoint: MusterPointSnapshotSchema.optional(),
+  auctionExpiresAt: TimestampSchema.optional(),
   buyerId: z.string().min(1),
   startedAt: TimestampSchema,
   retiredAt: TimestampSchema.nullable(),
@@ -42,6 +51,11 @@ export const AdminRunSummarySchema = z.object({
   buyerId: z.string().min(1),
   runnerId: z.string().min(1),
   status: RunStatusSchema,
+  runKind: z.enum(["buyer-location", "muster-point"]).optional(),
+  runnerKind: RunnerKindSchema.optional(),
+  runnerPoolId: z.string().min(1).optional(),
+  deliveryPricing: RunDeliveryPricingSchema.optional(),
+  musterPoint: MusterPointSnapshotSchema.optional(),
   floorRateKobo: KoboSchema,
   startedAt: TimestampSchema.nullable(),
   finalDeliveryAt: TimestampSchema.nullable(),
@@ -83,6 +97,7 @@ export const SettlementViewSchema = z.object({
   platformKobo: KoboSchema,
   buyerRefundKobo: KoboSchema,
   platformLossKobo: KoboSchema,
+  deliveryPricing: RunDeliveryPricingSchema.optional(),
   releasedAt: TimestampSchema,
 });
 export type SettlementView = z.infer<typeof SettlementViewSchema>;
@@ -122,8 +137,18 @@ export const OpsRunDetailSchema = z.object({
   run: RunSchema,
   /** Present exactly when the run is disputed and not yet settled. */
   dispute: OpsRunDisputeSchema.nullable(),
+  recipient: RunRecipientSnapshotSchema.optional(),
+  musterReceipt: MusterPointReceiptSchema.optional(),
+  buyerCollection: BuyerCollectionSchema.optional(),
+  measurements: z.array(MusterPointMeasurementSchema).optional(),
 });
 export type OpsRunDetail = z.infer<typeof OpsRunDetailSchema>;
+
+export const AdminPlatformDeliveryPayableListSchema = z.object({
+  items: z.array(PlatformDeliveryPayableViewSchema),
+  total: z.number().int().nonnegative(),
+});
+export type AdminPlatformDeliveryPayableList = z.infer<typeof AdminPlatformDeliveryPayableListSchema>;
 
 export const RetainedMediaStatusSchema = z.enum(["retained", "held", "deleting", "deleted"]);
 export type RetainedMediaStatus = z.infer<typeof RetainedMediaStatusSchema>;

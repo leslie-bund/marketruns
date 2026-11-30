@@ -3,7 +3,7 @@ import { router } from "expo-router";
 import { Alert, Pressable, Text, View } from "react-native";
 import { listVocabulary, postIntent, useActiveMarket, usePoll } from "../../src/api";
 import { CaptureMediaInput, type CaptureMediaValue } from "../../src/features/capture-media";
-import { Button, Field, Label, Page, Pill, Section, colors } from "../../src/ui";
+import { Button, ComboBox, Field, KeyValue, Label, Page, Section, colors } from "../../src/ui";
 
 interface IntentDraft {
   key: string;
@@ -76,24 +76,23 @@ export default function PostIntent() {
   };
 
   return (
-    <Page eyebrow={`${market.toUpperCase()} MARKET`} title="Shopping list">
-      <Pill active>Each intent expires independently in 30 minutes</Pill>
+    <Page title="Post Intents">
+      <KeyValue label="Market" value={market} />
+      <KeyValue label="Expiry" value="30 minutes after posting" />
       {drafts.map((draft, index) => <Section key={draft.key} title={`Item ${index + 1}`} action={drafts.length > 1 ? <Pressable onPress={() => setDrafts((current) => current.filter((entry) => entry.key !== draft.key))}><Text style={{ color: colors.orange, fontWeight: "700" }}>Remove</Text></Pressable> : undefined}>
         {vocabulary.data && vocabulary.data.length > 0 ? <>
           <Label>Shop Item</Label>
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-            {vocabulary.data.map((entry) => <Pressable key={entry} onPress={() => update(draft.key, { item: entry })}><Pill active={draft.item === entry}>{entry}</Pill></Pressable>)}
-          </View>
+          <ComboBox value={draft.item} options={vocabulary.data.map((item) => ({ value: item, label: item }))} placeholder="Choose a Shop Item" onChange={(item) => update(draft.key, { item })} />
         </> : null}
-        <Label>{vocabulary.data && vocabulary.data.length > 0 ? "Other Shop Item" : "Shop Item"}</Label>
-        <Field value={draft.item} onChangeText={(item) => update(draft.key, { item })} placeholder="What do you need?" />
+        <Label>{vocabulary.data && vocabulary.data.length > 0 ? "Custom Shop Item" : "Shop Item"}</Label>
+        <Field value={draft.item} onChangeText={(item) => update(draft.key, { item })} placeholder="Item name" />
         <View style={{ flexDirection: "row", gap: 10 }}>
           <View style={{ flex: 1 }}><Label>Quantity</Label><Field value={draft.qty} onChangeText={(qty) => update(draft.key, { qty })} keyboardType="number-pad" /></View>
           <View style={{ flex: 1 }}><Label>Unit</Label><Field value={draft.unit} onChangeText={(unit) => update(draft.key, { unit })} placeholder="items" /></View>
         </View>
         <View style={{ flexDirection: "row", gap: 10 }}>
-          <View style={{ flex: 1 }}><Label>Price Band · min (₦)</Label><Field value={draft.min} onChangeText={(min) => update(draft.key, { min })} keyboardType="decimal-pad" placeholder="0.00" /></View>
-          <View style={{ flex: 1 }}><Label>Price Band · max (₦)</Label><Field value={draft.max} onChangeText={(max) => update(draft.key, { max })} keyboardType="decimal-pad" placeholder="0.00" /></View>
+          <View style={{ flex: 1 }}><Label>Minimum (₦)</Label><Field value={draft.min} onChangeText={(min) => update(draft.key, { min })} keyboardType="decimal-pad" placeholder="0.00" /></View>
+          <View style={{ flex: 1 }}><Label>Maximum (₦)</Label><Field value={draft.max} onChangeText={(max) => update(draft.key, { max })} keyboardType="decimal-pad" placeholder="0.00" /></View>
         </View>
         <Label>Note (optional)</Label>
         <Field value={draft.note} onChangeText={(note) => update(draft.key, { note })} placeholder="Any preferences?" multiline />

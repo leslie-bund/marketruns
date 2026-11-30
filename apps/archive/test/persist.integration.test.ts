@@ -6,6 +6,7 @@ import {
   buildPaymentDispatchRequest,
   buildPaymentRefundRequest,
   computeReputation,
+  settle,
 } from "@market-runs/domain";
 import { resolveIntegrationDatabase } from "@market-runs/test-db";
 import {
@@ -13,16 +14,20 @@ import {
   disputes,
   ledgerEntries,
   liveRuns,
+  musterEvidence,
+  platformDeliveryPayables,
   retainedMedia,
   runsArchive,
   settlementRecords,
 } from "../../../infra/drizzle/schema.js";
+import { musterEvidenceDeleteAfter } from "@market-runs/proto";
 import { listAdminDisputes, listAdminRuns } from "../src/admin.js";
 import { createDatabase } from "../src/db.js";
 import consumer from "../src/index.js";
 import { loadReputation } from "../src/reputation.js";
 import { loadParticipantHistory } from "../src/history.js";
 import { cleanupExpiredRetainedMedia, setRetainedMediaHold } from "../src/media-retention.js";
+import { cleanupExpiredMusterEvidence, setMusterEvidenceHold } from "../src/muster-retention.js";
 
 /**
  * Functional integration test for the archive pipeline — first-class: it runs
@@ -47,10 +52,10 @@ describe("archive consumer against real Postgres", () => {
     db = drizzle(sql);
     // Hermetic start: a crashed prior run must not leak rows into the
     // unfiltered assertions below (the suite still truncates on exit too).
-    await sql`TRUNCATE runs_archive, settlement_records, archived_products, carts_archive, archive_queue_messages, retained_media, ledger_entries, live_runs CASCADE`;
+    await sql`TRUNCATE runs_archive, settlement_records, archived_products, carts_archive, archive_queue_messages, retained_media, muster_evidence, ledger_entries, live_runs CASCADE`;
   });
   afterAll(async () => {
-    await sql`TRUNCATE runs_archive, settlement_records, archived_products, carts_archive, archive_queue_messages, retained_media, ledger_entries, live_runs CASCADE`;
+    await sql`TRUNCATE runs_archive, settlement_records, archived_products, carts_archive, archive_queue_messages, retained_media, muster_evidence, ledger_entries, live_runs CASCADE`;
     await sql.end();
   });
 
@@ -127,6 +132,7 @@ describe("archive consumer against real Postgres", () => {
           unit: "kg",
           priceKobo: 165_000,
           sellerName: "itest-seller",
+          storeId: "itest-store-1",
           exchangePoint: "Stall B14",
           expiresAt: now,
           status: "retired",
@@ -160,7 +166,7 @@ describe("archive consumer against real Postgres", () => {
 
     const [product] = await db.select().from(archivedProducts).where(eq(archivedProducts.id, "itest-product-1"));
     expect(product?.retirementReason).toBe("accepted");
-    expect(product?.storeId).toBe("itest-seller");
+    expect(product?.storeId).toBe("itest-store-1");
   });
 
   it("persists run.started store_ids and filters /admin/runs by store", async () => {
@@ -172,7 +178,7 @@ describe("archive consumer against real Postgres", () => {
           runId,
           market: "Balogun",
           status: "assigned",
-          runnerId: "runner:internal",
+          runnerId: `runner:${runId}`,
           buyerId: "itest-buyer",
           startedAt: now,
           stopCount: storeIds.length,
@@ -680,6 +686,283 @@ describe("archive consumer against real Postgres", () => {
       expect(deleted).toEqual([intentKey, photoKey]);
       expect(deleted).not.toContain("evidence/runs/itest-handoff.jpg");
     });
+  });
+
+  it("commits an explicit platform payable and split ledger before enqueue, excluding it from provider Dispatch", async () => {
+    const runId = "itest-platform-funded-run";
+    const runnerId = "itest-platform-funded-runner";
+    const settlementRecordId = `${runId}:settlement`;
+    const recipient = {
+      kind: "pool",
+      runnerKind: "internal",
+      runnerId,
+      poolId: "itest-pool-1",
+      poolSettlementAccount: {
+        id: "itest-pool-account-1",
+        poolId: "itest-pool-1",
+        bankCode: "058",
+        accountNumber: "0123456789",
+        accountName: "Pool One",
+        resolvedAt: now - 20_000,
+        createdBy: "ops-1",
+        createdAt: now - 10_000,
+      },
+    } as const;
+    const payable = {
+      id: "itest-platform-payable-1",
+      settlementRecordId,
+      runId,
+      runnerId,
+      runnerKind: "internal",
+      poolId: "itest-pool-1",
+      recipient,
+      amountKobo: 1_700,
+      status: "unpaid",
+      createdAt: now,
+      updatedAt: now,
+    } as const;
+    const deliveryPricing = {
+      runnerDeliveryBasisKobo: 2_000,
+      buyerDeliveryChargeKobo: 0,
+      platformDeliveryFundingKobo: 2_000,
+      deliveryMarginKobo: 300,
+      netRunnerPayableKobo: 1_700,
+    };
+    const retired = {
+      ...JSON.parse(batch[0]!.body as string),
+      runId,
+      cartId: `${runId}-cart`,
+      buyerId: "itest-funded-buyer",
+      runnerId,
+      runKind: "muster-point",
+      runnerKind: "internal",
+      runnerPoolId: "itest-pool-1",
+      recipient,
+      deliveryPricing,
+      delivery: { kind: "muster-point", name: "Test point", musterPointId: "itest-point" },
+      settlementLegs: [{ sellerId: "itest-funded-seller", amountKobo: 9_500 }],
+      runnerKobo: 1_700,
+      platformKobo: 800,
+      platformDeliveryPayable: payable,
+    };
+    const released = {
+      ...JSON.parse(batch[1]!.body as string),
+      runId,
+      buyerId: "itest-funded-buyer",
+      runnerId,
+      sellers: [{ sellerId: "itest-funded-seller", amountKobo: 9_500 }],
+      runnerKobo: 1_700,
+      platformKobo: 800,
+      buyerRefundKobo: 500,
+      excessHoldRefundKobo: 500,
+      platformDeliveryPayableKobo: 1_700,
+      platformDeliveryRetainedKobo: 0,
+      deliveryPricing,
+      inputs: {
+        mode: "completed",
+        sellers: [{ sellerId: "itest-funded-seller", amountKobo: 10_000, stopCompleted: true }],
+        runnerDeliveryBasisKobo: 2_000,
+        buyerDeliveryChargeKobo: 0,
+        platformDeliveryFundingKobo: 2_000,
+        buyerHoldKobo: 10_500,
+        deliveryMarginKobo: 300,
+        goodsCommissionBps: 500,
+      },
+    };
+    const bodies: unknown[] = [];
+    let payableVisibleBeforeSend = false;
+    const paymentQueue = {
+      sendBatch: async (messages: Array<{ body: unknown }>) => {
+        bodies.push(...messages.map((message) => message.body));
+        const rows = await db.select().from(platformDeliveryPayables).where(eq(platformDeliveryPayables.id, payable.id));
+        payableVisibleBeforeSend = rows[0]?.status === "unpaid";
+      },
+    } as unknown as Queue;
+    const messages = [queueMessage("m-funded-run", retired), queueMessage("m-funded-settlement", released)];
+    const env = { DATABASE_URL: url, PAYMENT_QUEUE: paymentQueue, ARCHIVE_INTERNAL_TOKEN: "archive-itest" };
+
+    await consumer.queue({ messages, queue: "archive-snapshots", retryAll: () => undefined } as unknown as MessageBatch<unknown>, env);
+    await consumer.queue({ messages, queue: "archive-snapshots", retryAll: () => undefined } as unknown as MessageBatch<unknown>, env);
+
+    expect(payableVisibleBeforeSend).toBe(true);
+    expect(bodies).toHaveLength(4);
+    const dispatch = bodies[0] as ReturnType<typeof buildPaymentDispatchRequest>;
+    expect(dispatch.legs.map((leg) => [leg.account, leg.amountKobo])).toEqual([["seller", 9_500], ["platform", 800]]);
+    expect(bodies[1]).toMatchObject({ type: "payment.refund-requested", amountKobo: 500 });
+    expect(bodies.slice(2)).toEqual(bodies.slice(0, 2));
+    const payables = await db.select().from(platformDeliveryPayables).where(eq(platformDeliveryPayables.id, payable.id));
+    expect(payables).toHaveLength(1);
+    expect(payables[0]).toMatchObject({ status: "unpaid", runnerId, poolId: "itest-pool-1", amountKobo: 1_700 });
+    const [settlement] = await db.select().from(settlementRecords).where(eq(settlementRecords.id, settlementRecordId));
+    expect(settlement?.outcome).toMatchObject({
+      excessHoldRefundKobo: 500,
+      platformDeliveryPayableKobo: 1_700,
+      platformDeliveryRetainedKobo: 0,
+    });
+    expect(settlement?.inputs).toMatchObject({ buyerHoldKobo: 10_500, platformDeliveryFundingKobo: 2_000 });
+    const ledger = await db.select().from(ledgerEntries).where(eq(ledgerEntries.settlementRecordId, settlementRecordId));
+    expect(ledger.find((entry) => entry.account === "buyer_capture")?.debitKobo).toBe(10_500);
+    expect(ledger.find((entry) => entry.account === "runner_payable")).toBeUndefined();
+    expect(ledger.find((entry) => entry.account === "platform_delivery_payable")?.creditKobo).toBe(1_700);
+    expect(ledger.find((entry) => entry.account === "platform_delivery_expense")?.debitKobo).toBe(1_700);
+    expect(ledger.reduce((sum, entry) => sum + entry.debitKobo, 0)).toBe(ledger.reduce((sum, entry) => sum + entry.creditKobo, 0));
+
+    const admin = await consumer.fetch(new Request("http://archive/admin/platform-delivery-payables?status=unpaid&poolId=itest-pool-1", {
+      headers: { "x-archive-internal": "archive-itest" },
+    }), env);
+    expect(admin.status).toBe(200);
+    expect(await admin.json()).toMatchObject({ total: 1, items: [{ id: payable.id, runnerId, resolution: null }] });
+    const history = await db.transaction((tx) => loadParticipantHistory(tx, { participantId: runnerId, role: "runner" }));
+    expect(history.runnerContributions).toEqual([expect.objectContaining({
+      runId,
+      poolId: "itest-pool-1",
+      amountKobo: 1_700,
+      platformDeliveryPayableId: payable.id,
+      platformDeliveryPayableStatus: "unpaid",
+      dispatchStatus: null,
+    })]);
+  });
+
+  it("persists no-work expiry with a canonical expired Settlement and only a buyer-hold refund", async () => {
+    const runId = "itest-run-expired";
+    const inputs = {
+      mode: "expired" as const,
+      sellers: [{ sellerId: "itest-expired-seller", amountKobo: 165_000, stopCompleted: false }],
+      deliveryPriceKobo: 100_000,
+      buyerHoldKobo: 265_000,
+      deliveryMarginKobo: 10_000,
+      goodsCommissionBps: 1_000,
+    };
+    const outcome = settle(inputs);
+    const messages = [queueMessage("m-expired-started", {
+      type: "run.started",
+      runId,
+      market: "Balogun",
+      status: "unassigned",
+      runKind: "buyer-location",
+      runnerId: null,
+      buyerId: "itest-expired-buyer",
+      startedAt: now,
+      stopCount: 1,
+      storeIds: ["itest-store-expired"],
+      auctionExpiresAt: now + 10_000,
+    }), queueMessage("m-expired-close", {
+      type: "run.expired",
+      runId,
+      cartId: "itest-expired-cart",
+      market: "Balogun",
+      buyerId: "itest-expired-buyer",
+      status: "expired",
+      reason: "auction-expired",
+      storeIds: ["itest-store-expired"],
+      startedAt: now,
+      auctionExpiresAt: now + 10_000,
+      expiredAt: now + 10_000,
+    }), queueMessage("m-expired-retired", {
+      type: "run.retired",
+      runId,
+      cartId: "itest-expired-cart",
+      market: "Balogun",
+      buyerId: "itest-expired-buyer",
+      runnerId: "runner:unassigned",
+      status: "expired",
+      runKind: "buyer-location",
+      floorRateKobo: 100_000,
+      delivery: { kind: "plus-code", plusCode: "6FR5+8X Lagos" },
+      stops: [],
+      startedAt: now,
+      mode: "expired",
+      settlementLegs: outcome.sellers,
+      runnerKobo: 0,
+      platformKobo: 0,
+      buyerRefundKobo: outcome.buyerRefundKobo,
+      platformLossKobo: 0,
+      closedAt: now + 10_000,
+    }), queueMessage("m-expired-settlement", {
+      type: "settlement.released",
+      runId,
+      buyerId: "itest-expired-buyer",
+      runnerId: "runner:unassigned",
+      mode: "expired",
+      sellers: outcome.sellers,
+      runnerKobo: 0,
+      platformKobo: 0,
+      buyerRefundKobo: outcome.buyerRefundKobo,
+      platformLossKobo: 0,
+      inputs,
+      releasedAt: now + 10_000,
+    })];
+    const bodies: unknown[] = [];
+    const env = {
+      DATABASE_URL: url,
+      PAYMENT_QUEUE: { sendBatch: async (entries: Array<{ body: unknown }>) => { bodies.push(...entries.map((entry) => entry.body)); } } as unknown as Queue,
+    };
+    await consumer.queue({ messages, queue: "archive-snapshots", retryAll: () => undefined } as unknown as MessageBatch<unknown>, env);
+    await consumer.queue({ messages, queue: "archive-snapshots", retryAll: () => undefined } as unknown as MessageBatch<unknown>, env);
+
+    const [live] = await db.select().from(liveRuns).where(eq(liveRuns.runId, runId));
+    expect(live).toMatchObject({ status: "expired", retiredAt: new Date(now + 10_000), runnerId: null });
+    expect(await db.select().from(runsArchive).where(eq(runsArchive.id, runId))).toHaveLength(1);
+    const settlements = await db.select().from(settlementRecords).where(eq(settlementRecords.runId, runId));
+    expect(settlements).toHaveLength(1);
+    expect(settlements[0]).toMatchObject({ mode: "expired", runnerKobo: 0, platformKobo: 0, buyerRefundKobo: 265_000 });
+    expect(bodies).toHaveLength(2);
+    expect(bodies[0]).toMatchObject({ type: "payment.refund-requested", amountKobo: 265_000 });
+    expect(bodies[1]).toEqual(bodies[0]);
+    expect(JSON.stringify(bodies)).not.toContain("payment.dispatch-requested");
+  });
+
+  it("deletes Muster evidence 90 days after receipt, honors holds, retries failures, and serves authorized post-close reads", async () => {
+    const runId = "itest-muster-evidence-run";
+    const receiptAt = now + 50_000;
+    const deleteAfter = musterEvidenceDeleteAfter(receiptAt);
+    await db.insert(musterEvidence).values([
+      {
+        id: "itest-muster-receipt", runId, kind: "receipt", captureRef: "r2://archive/evidence/runs/itest-receipt.jpg",
+        capturedAt: new Date(receiptAt), receiptAt: new Date(receiptAt), deleteAfter: new Date(deleteAfter),
+      },
+      {
+        id: "itest-muster-collection", runId, kind: "collection", captureRef: "r2://archive/evidence/runs/itest-collection.jpg",
+        capturedAt: new Date(receiptAt + 60_000), receiptAt: new Date(receiptAt), deleteAfter: new Date(deleteAfter), status: "held",
+        holdReason: "incident review", heldBy: "ops-1", heldAt: new Date(receiptAt),
+      },
+      {
+        id: "itest-muster-scale", runId, kind: "scale-display", captureRef: "r2://archive/evidence/runs/itest-scale.jpg",
+        capturedAt: new Date(receiptAt + 1_000), receiptAt: new Date(receiptAt), deleteAfter: new Date(deleteAfter),
+      },
+    ]);
+    const env = { DATABASE_URL: url, ARCHIVE_INTERNAL_TOKEN: "archive-itest", PAYMENT_QUEUE: noopPaymentQueue };
+    const denied = await consumer.fetch(new Request(`http://archive/admin/muster-evidence?runId=${runId}`), env);
+    const authorized = await consumer.fetch(new Request(`http://archive/admin/muster-evidence?runId=${runId}`, {
+      headers: { "x-archive-internal": "archive-itest" },
+    }), env);
+    expect(denied.status).toBe(401);
+    expect(authorized.status).toBe(200);
+    expect(await authorized.json()).toMatchObject({ total: 3 });
+
+    const deleted: string[] = [];
+    let failReceipt = true;
+    const bucket = { delete: async (key: string) => {
+      if (key.endsWith("itest-receipt.jpg") && failReceipt) throw new Error("temporary R2 failure");
+      deleted.push(key);
+    } } as unknown as R2Bucket;
+    const first = await cleanupExpiredMusterEvidence(db, bucket, new Date(deleteAfter + 1));
+    expect(first).toEqual({ claimed: 2, deleted: 1, failed: 1 });
+    expect((await db.select().from(musterEvidence).where(eq(musterEvidence.id, "itest-muster-receipt")))[0]?.status).toBe("retained");
+    expect((await db.select().from(musterEvidence).where(eq(musterEvidence.id, "itest-muster-collection")))[0]?.status).toBe("held");
+
+    failReceipt = false;
+    expect(await cleanupExpiredMusterEvidence(db, bucket, new Date(deleteAfter + 1))).toEqual({ claimed: 1, deleted: 1, failed: 0 });
+    const released = await db.transaction((tx) => setMusterEvidenceHold(tx, "itest-muster-collection", "release"));
+    expect(typeof released === "object" && released.status).toBe("retained");
+    expect(await cleanupExpiredMusterEvidence(db, bucket, new Date(deleteAfter + 1))).toEqual({ claimed: 1, deleted: 1, failed: 0 });
+    expect(deleted.sort()).toEqual([
+      "evidence/runs/itest-collection.jpg",
+      "evidence/runs/itest-receipt.jpg",
+      "evidence/runs/itest-scale.jpg",
+    ]);
+    const final = await db.select().from(musterEvidence).where(eq(musterEvidence.runId, runId));
+    expect(final.every((row) => row.status === "deleted" && row.deletedAt !== null)).toBe(true);
   });
 
   it("computes reputation from the durable record", async () => {

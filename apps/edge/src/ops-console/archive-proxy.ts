@@ -7,6 +7,7 @@ import {
   ArchiveQueueResponseSchema,
   DisputeViewSchema,
   LedgerViewSchema,
+  MusterEvidenceRecordSchema,
   OpsHealthSchema,
   PaymentDispatchViewSchema,
   PaymentHoldViewSchema,
@@ -71,6 +72,9 @@ export function archiveAdminRoutes(): Hono<{ Bindings: Env }> {
   app.get("/admin/retained-media", (c) => proxyArchive(c, "/admin/retained-media", AdminListSchema(RetainedMediaViewSchema)));
   app.post("/admin/retained-media/:id/hold", requireOpsRole("admin"), (c) => retainedMediaHold(c, "hold"));
   app.post("/admin/retained-media/:id/release", requireOpsRole("admin"), (c) => retainedMediaHold(c, "release"));
+  app.get("/admin/muster-evidence", (c) => proxyArchive(c, "/admin/muster-evidence", AdminListSchema(MusterEvidenceRecordSchema)));
+  app.post("/admin/muster-evidence/:id/hold", requireOpsRole("admin"), (c) => musterEvidenceHold(c, "hold"));
+  app.post("/admin/muster-evidence/:id/release", requireOpsRole("admin"), (c) => musterEvidenceHold(c, "release"));
   // Second upstream: the payments worker owns its own dispatch table and
   // serves /dispatches itself — the console just proxies (PAYMENTS_URL, dev
   // default above). Same failure contract, payments-* error codes.
@@ -105,6 +109,25 @@ async function retainedMediaHold(c: Context<{ Bindings: Env }>, action: "hold" |
       metadata: action === "hold" && input ? { reason: input.data.reason } : {},
     });
   }
+  return response;
+}
+
+async function musterEvidenceHold(c: Context<{ Bindings: Env }>, action: "hold" | "release"): Promise<Response> {
+  const id = decodeURIComponent(c.req.param("id") ?? "");
+  const input = action === "hold"
+    ? z.object({ reason: z.string().trim().min(1).max(500) }).strict().safeParse(await c.req.json().catch(() => null))
+    : null;
+  if (input && !input.success) return errorResponse(400, "invalid-body", "a hold reason is required");
+  const response = await proxyArchive(c, `/admin/muster-evidence/${encodeURIComponent(id)}/${action}`, z.object({ evidence: MusterEvidenceRecordSchema }), {
+    body: action === "hold" && input ? { reason: input.data.reason, heldBy: c.get("opsIdentity").email } : {},
+  });
+  if (response.ok) await auditOps(c, {
+    action: `muster-evidence.${action}`,
+    entityType: "muster-evidence",
+    entityId: id,
+    summary: `${action === "hold" ? "Held" : "Released"} Muster evidence ${id}`,
+    metadata: action === "hold" && input ? { reason: input.data.reason } : {},
+  });
   return response;
 }
 

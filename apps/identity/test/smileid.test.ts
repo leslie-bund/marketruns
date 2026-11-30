@@ -47,10 +47,15 @@ function makeApp(fetchImpl: typeof fetch, env: Partial<Env> = {}, now?: () => Da
   }), env as Env) as Promise<Wire>;
   return { store, call, captures };
 }
+const jobProofs = new Map<string, string>();
 async function startEnrollment(call: ReturnType<typeof makeApp>["call"], image = IMAGE_A) {
-  const enrollmentProof = (await (await call("/auth/enrollment-proof", { participantId: "p-1", role: "seller", displayName: "Amina", kycStatus: "preverified" })).json()).enrollmentProof;
+  const enrollmentProof = (await (await call("/auth/enrollment-proof", { participantId: "p-1", role: "seller", displayName: "Amina", kycStatus: "preverified" })).json()).enrollmentProof as string;
   const res = await call("/auth/face/enroll", { participantId: "p-1", enrollmentProof, image, livenessImages: FRAMES, consent, identityDocument: document });
-  expect(res.status).toBe(202); return (await res.json()).jobId as string;
+  expect(res.status).toBe(202); const jobId = (await res.json()).jobId as string;
+  jobProofs.set(jobId, enrollmentProof); return jobId;
+}
+function pollJob(call: ReturnType<typeof makeApp>["call"], jobId: string) {
+  return call("/auth/face/job", { jobId, participantId: "p-1", enrollmentProof: jobProofs.get(jobId) });
 }
 async function callback(call: ReturnType<typeof makeApp>["call"], jobId: string, status = "clear", extra: Record<string, unknown> = {}) {
   const timestamp = "2026-03-02T16:24:35.573Z";
@@ -96,6 +101,47 @@ describe("Smile ID quarantine", () => {
   });
 });
 describe("hybrid Biometric KYC enrollment", () => {
+  it("polls only with the participant-bound enrollment proof and keeps job ids out of URLs", async () => {
+    const { fetchImpl } = fakeApi(); const { call } = makeApp(fetchImpl);
+    const enrollmentProof = (await (await call("/auth/enrollment-proof", {
+      participantId: "p-1", role: "seller", displayName: "Amina", kycStatus: "pending",
+    })).json()).enrollmentProof as string;
+    const submitted = await call("/auth/face/enroll", {
+      participantId: "p-1", enrollmentProof, image: IMAGE_A, livenessImages: FRAMES, consent, identityDocument: document,
+    });
+    expect(submitted.status).toBe(202); const { jobId } = await submitted.json();
+    expect((await call("/auth/face/job", { jobId, participantId: "p-1" })).status).toBe(401);
+    expect((await call("/auth/face/job", { jobId, participantId: "p-2", enrollmentProof })).status).toBe(401);
+    const pending = await call("/auth/face/job", { jobId, participantId: "p-1", enrollmentProof });
+    expect(pending.status).toBe(200); expect((await pending.json()).status).toBe("pending");
+    expect((await call(`/auth/face/job/${jobId}`)).status).toBe(404);
+  });
+
+  it("completes production pending enrollment only after signed KYC and core reconciliation", async () => {
+    const { fetchImpl } = fakeApi(); const reconciled: unknown[] = [];
+    const env: Partial<Env> = {
+      IDENTITY_ENV: "production", IDENTITY_INTERNAL_TOKEN: "i".repeat(32), IDENTITY_SESSION_SECRET: "s".repeat(32),
+      IDENTITY_ENCRYPTION_KEY: Buffer.alloc(32).toString("base64"),
+    };
+    const { call, store } = makeApp(fetchImpl, env, undefined, undefined, async (_env, input) => { reconciled.push(input); });
+    const internal = { "x-identity-internal": "i".repeat(32) };
+    const proofResponse = await call("/auth/enrollment-proof", {
+      participantId: "p-1", role: "seller", displayName: "Amina", kycStatus: "pending",
+    }, internal);
+    expect(proofResponse.status).toBe(200); const { enrollmentProof } = await proofResponse.json();
+    const submitted = await call("/auth/face/enroll", {
+      participantId: "p-1", enrollmentProof, image: IMAGE_A, livenessImages: FRAMES, consent, identityDocument: document,
+    }, internal);
+    expect(submitted.status).toBe(202); const { jobId } = await submitted.json();
+    expect(store.sessions.size).toBe(0); expect(store.participants.get("p-1")?.kycStatus).toBe("pending");
+    const completed = await callback(call, store.jobs.get(jobId)!.providerJobId, "clear", { first_name: "Amina", last_name: "Yusuf" });
+    expect(completed.status).toBe(200);
+    expect(reconciled).toEqual([{ participantId: "p-1", verifiedLegalName: "Amina Yusuf" }]);
+    const collected = await call("/auth/face/job", { jobId, participantId: "p-1", enrollmentProof });
+    expect(collected.status).toBe(200); expect((await collected.json()).session).toBeTruthy();
+    expect(store.participants.get("p-1")?.kycStatus).toBe("verified");
+  });
+
   it("finalizes providerRef, encrypted embedding, and exactly one hash-bound device selfie", async () => {
     const { fetchImpl, calls } = fakeApi(); const { call, store, captures } = makeApp(fetchImpl); const id = await startEnrollment(call);
     const providerId = store.jobs.get(id)!.providerJobId;
@@ -111,7 +157,7 @@ describe("hybrid Biometric KYC enrollment", () => {
     expect(store.participants.get("p-1")?.displayName).toBe("Amina");
     await store.updateDisplayName("p-1", "Mina", new Date()); await store.completeIdentityKyc("p-1", "Different Legal", new Date());
     expect(store.participants.get("p-1")?.verifiedLegalName).toBe("Amina Yusuf"); expect(store.participants.get("p-1")?.displayName).toBe("Mina");
-    const completeResponse = await call(`/auth/face/job/${id}`); const complete = await completeResponse.json();
+    const completeResponse = await pollJob(call, id); const complete = await completeResponse.json();
     expect(complete.suggestedDisplayName).toBe("Amina Yusuf"); expect(complete.session).toBeTruthy();
     expect(JSON.stringify(complete)).not.toContain(row.captureObjectKey!); expect(JSON.stringify(complete)).not.toContain(IMAGE_A);
   });
@@ -146,7 +192,7 @@ describe("hybrid Biometric KYC enrollment", () => {
     const failed = await startEnrollment(call); await callback(call, store.jobs.get(failed)!.providerJobId, "block");
     expect(captures.objects.size).toBe(0);
     const second = await startEnrollment(call); clock = new Date(clock.getTime() + 11 * 60_000);
-    expect((await call(`/auth/face/job/${second}`)).status).toBe(410); expect(captures.objects.size).toBe(0);
+    expect((await pollJob(call, second)).status).toBe(410); expect(captures.objects.size).toBe(0);
     const lateCallback = await callback(call, store.jobs.get(second)!.providerJobId);
     expect(lateCallback.status).toBe(200); expect((await lateCallback.json()).status).toBe("failed");
     expect(store.enrollments.has("p-1")).toBe(false);
@@ -175,7 +221,7 @@ describe("hybrid Biometric KYC enrollment", () => {
       String(input).includes("/v3/status/") ? json(503, { message: "private upstream detail" }) : api.fetchImpl(input, init)) as typeof fetch;
     const { call, store, captures } = makeApp(unavailable);
     const id = await startEnrollment(call);
-    const response = await call(`/auth/face/job/${id}`);
+    const response = await pollJob(call, id);
     expect(response.status).toBe(200);
     expect((await response.json()).status).toBe("pending");
     expect(JSON.stringify(store.jobs.get(id))).not.toContain("private upstream detail");
@@ -207,7 +253,7 @@ describe("hybrid Biometric KYC enrollment", () => {
       { participantId: "p-1", verifiedLegalName: "Amina Yusuf" },
       { participantId: "p-1", verifiedLegalName: "Amina Yusuf" },
     ]);
-    const complete = await call(`/auth/face/job/${id}`);
+    const complete = await pollJob(call, id);
     expect(complete.status).toBe(200);
     expect((await complete.json()).session).toBeTruthy();
   });

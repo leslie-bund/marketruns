@@ -1,5 +1,6 @@
 import { fetchMock, runInDurableObject } from "cloudflare:test";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { STATE_KEY } from "../src/do/state.js";
 import {
   acceptProduct,
   cartStub,
@@ -8,6 +9,7 @@ import {
   offerProduct,
   postIntent,
   readJson,
+  runStub,
 } from "./helpers.js";
 
 /**
@@ -188,6 +190,85 @@ describe("CartDO checkout payment gate", () => {
     }));
     expect(accepted.status).toBe(200);
     expect(bound).toEqual([kase.txRef, topUpRef]);
+  });
+
+  it("gate ON: a failed hold bind refuses checkout before any live Run is seeded", async () => {
+    const kase = testCase("7");
+    cases.push(kase);
+    await freshCart(kase);
+    const pool = fetchMock.get(PAYMENTS_ORIGIN);
+    pool.intercept({ path: `/payments/holds/${kase.txRef}`, method: "GET" })
+      .reply(200, JSON.stringify(holdView(kase)), { headers: { "content-type": "application/json" } });
+    pool.intercept({ path: `/payments/holds/${kase.txRef}/bind`, method: "POST" })
+      .reply(503, JSON.stringify({ error: "unavailable" }), { headers: { "content-type": "application/json" } });
+    await setGate(kase, true);
+
+    const refused = await checkout(kase.cartId, undefined, undefined, kase.txRef);
+    expect(refused.status).toBe(502);
+    expect((await readJson(refused)).error).toBe("payment-hold-bind-failed");
+    expect((await runStub(`run:${kase.cartId}`).fetch(new Request("http://do/"))).status).toBe(404);
+    expect((await cartStub(kase.cartId).fetch(new Request("http://do/"))).status).toBe(200);
+  });
+
+  it("gate ON: the buyer-proposed delivery price is part of the actual checkout hold", async () => {
+    const kase = testCase("8");
+    cases.push(kase);
+    await freshCart(kase);
+    const proposedDeliveryPriceKobo = 195_000;
+    const actualHoldKobo = 165_000 + proposedDeliveryPriceKobo;
+    const pool = fetchMock.get(PAYMENTS_ORIGIN);
+    pool.intercept({ path: `/payments/holds/${kase.txRef}`, method: "GET" })
+      .reply(200, JSON.stringify(holdView(kase, { amountKobo: actualHoldKobo })), { headers: { "content-type": "application/json" } });
+    pool.intercept({ path: `/payments/holds/${kase.txRef}/bind`, method: "POST" })
+      .reply(200, JSON.stringify({ status: "bound" }), { headers: { "content-type": "application/json" } });
+    await setGate(kase, true);
+
+    const accepted = await cartStub(kase.cartId).fetch(internalPost("/checkout", {
+      type: "checkout.requested",
+      cartId: kase.cartId,
+      delivery: { kind: "plus-code", plusCode: "6FR5+8X Lagos" },
+      paymentRef: kase.txRef,
+      proposedDeliveryPriceKobo,
+    }));
+    expect(accepted.status).toBe(200);
+    expect((await readJson(accepted)).proposedDeliveryPriceKobo).toBe(proposedDeliveryPriceKobo);
+    await runInDurableObject(runStub(`run:${kase.cartId}`), async (_instance, state) => {
+      const stored = await state.storage.get<{ buyerHoldKobo?: number; proposedDeliveryPriceKobo?: number }>(STATE_KEY);
+      expect(stored).toMatchObject({ buyerHoldKobo: actualHoldKobo, proposedDeliveryPriceKobo });
+    });
+  });
+
+  it("reuses a hold whose bind committed but whose response was lost without binding twice", async () => {
+    const kase = testCase("lost-bind");
+    cases.push(kase);
+    await freshCart(kase);
+    await runInDurableObject(cartStub(kase.cartId), async (instance) => {
+      (instance as unknown as { env: { PAYMENTS_INTERNAL_TOKEN?: string } }).env.PAYMENTS_INTERNAL_TOKEN = "cart-payments-internal-test-token";
+    });
+    let bound = false;
+    let bindCalls = 0;
+    const pool = fetchMock.get(PAYMENTS_ORIGIN);
+    for (let read = 0; read < 2; read += 1) {
+      pool.intercept({ path: `/payments/holds/${kase.txRef}`, method: "GET" }).reply(200, () => JSON.stringify(holdView(kase, {
+        runId: bound ? `run:${kase.cartId}` : null,
+      })), { headers: { "content-type": "application/json" } });
+    }
+    pool.intercept({ path: `/payments/holds/${kase.txRef}/bind`, method: "POST" }).reply((opts) => {
+      bindCalls += 1;
+      bound = true;
+      return bindCalls === 1
+        ? { statusCode: 503, data: JSON.stringify({ error: "response-lost-after-commit" }) }
+        : { statusCode: 200, data: JSON.stringify({ status: "already-bound" }), responseOptions: { headers: { "content-type": "application/json" } } };
+    });
+
+    await setGate(kase, true);
+    const lost = await checkout(kase.cartId, undefined, undefined, kase.txRef);
+    expect(lost.status).toBe(502);
+    expect((await runStub(`run:${kase.cartId}`).fetch(new Request("http://do/"))).status).toBe(404);
+
+    const retry = await checkout(kase.cartId, undefined, undefined, kase.txRef);
+    expect(retry.status, await retry.text()).toBe(200);
+    expect(bindCalls).toBe(1);
   });
 
   it("gate OFF (dev default): checkout works unpaid, unchanged", async () => {

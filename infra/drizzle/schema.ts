@@ -68,9 +68,12 @@ export interface AbortSplitSnapshot {
 
 /** Mirror of SettlementInput in @market-runs/domain. */
 export interface SettlementInputSnapshot {
-  mode: "completed" | "aborted" | "disputed";
+  mode: "completed" | "aborted" | "disputed" | "expired";
   sellers: SellerAmountSnapshot[];
-  deliveryPriceKobo: number;
+  deliveryPriceKobo?: number;
+  runnerDeliveryBasisKobo?: number;
+  buyerDeliveryChargeKobo?: number;
+  platformDeliveryFundingKobo?: number;
   deliveryMarginKobo: number;
   goodsCommissionBps: number;
   abortSplit?: AbortSplitSnapshot;
@@ -89,19 +92,36 @@ export interface SettlementOutcomeSnapshot {
 /** Mirror of Delivery in packages/proto/src/primitives.ts. */
 export type DeliverySnapshot =
   | { kind: "plus-code"; plusCode: string }
-  | { kind: "muster-point"; name: string };
+  | { kind: "muster-point"; name: string; musterPointId?: string };
+
+export interface RunDeliveryPricingSnapshot {
+  runnerDeliveryBasisKobo: number;
+  buyerDeliveryChargeKobo: number;
+  platformDeliveryFundingKobo: number;
+  deliveryMarginKobo: number;
+  netRunnerPayableKobo: number;
+}
+
+export interface MusterPointSnapshot {
+  pointId: string;
+  marketId: string;
+  name: string;
+  location: { latitude: number; longitude: number };
+  chargePolicy: "buyer" | "platform";
+  collectionInstructions: string;
+}
 
 /** Mirror of RunStatus in packages/proto/src/run.ts. */
-export const RUN_STATUSES = ["unassigned", "assigned", "collecting", "delivering", "delivered", "closed", "aborted"] as const;
+export const RUN_STATUSES = ["unassigned", "assigned", "collecting", "delivering", "delivered", "closed", "aborted", "expired"] as const;
 
 /** Mirror of Role in packages/proto/src/primitives.ts. */
 export const PARTICIPANT_ROLES = ["Buyer", "Seller", "Runner"] as const;
 
 /** Mirror of KycVerificationStatus in packages/proto/src/payments.ts. */
-export const KYC_STATUSES = ["pending", "preverified", "verified", "failed"] as const;
+export const KYC_STATUSES = ["pending", "preverified", "verified", "failed", "rejected", "expired"] as const;
 
 /** Settlement modes — mirror of SettlementMode in packages/domain/src/settlement.ts. */
-export const SETTLEMENT_MODES = ["completed", "aborted", "disputed"] as const;
+export const SETTLEMENT_MODES = ["completed", "aborted", "disputed", "expired"] as const;
 
 /**
  * Why a Product left the system (GLOSSARY.md: products are retired, never
@@ -125,6 +145,9 @@ export const LEDGER_ACCOUNTS = [
   "platform_revenue",
   "buyer_refund",
   "platform_loss",
+  "platform_delivery_funding",
+  "platform_delivery_expense",
+  "platform_delivery_payable",
 ] as const;
 export type LedgerAccount = (typeof LEDGER_ACCOUNTS)[number];
 
@@ -156,7 +179,7 @@ export const participantProfiles = pgTable(
     uniqueIndex("participant_profiles_email_unique").on(table.email),
     index("participant_profiles_kyc_status_idx").on(table.kycStatus),
     check("participant_profiles_role_valid", sql`${table.role} IN ('buyer', 'seller', 'runner')`),
-    check("participant_profiles_kyc_valid", sql`${table.kycStatus} IN ('pending', 'preverified', 'verified', 'failed')`),
+    check("participant_profiles_kyc_valid", sql`${table.kycStatus} IN ('pending', 'preverified', 'verified', 'failed', 'rejected', 'expired')`),
     check("participant_profiles_document_valid", sql`${table.idDocumentType} IN ('bvn', 'nin')`),
   ],
 );
@@ -188,10 +211,17 @@ export const markets = pgTable(
     centerLatitude: doublePrecision("center_latitude"),
     centerLongitude: doublePrecision("center_longitude"),
     geofenceRadiusMeters: integer("geofence_radius_meters").notNull().default(750),
+    musterDefaultChargePolicy: text("muster_default_charge_policy").notNull().default("buyer"),
+    musterGigRunnersEligible: boolean("muster_gig_runners_eligible").notNull().default(false),
+    musterPolicyUpdatedBy: text("muster_policy_updated_by"),
+    musterPolicyUpdatedAt: timestamp("muster_policy_updated_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (table) => [check("markets_opens_before_closes", sql`${table.opensAt} < ${table.closesAt}`)],
+  (table) => [
+    check("markets_opens_before_closes", sql`${table.opensAt} < ${table.closesAt}`),
+    check("markets_muster_charge_policy_valid", sql`${table.musterDefaultChargePolicy} IN ('buyer', 'platform')`),
+  ],
 );
 
 export const stores = pgTable(
@@ -204,6 +234,11 @@ export const stores = pgTable(
     name: text("name").notNull(),
     /** Fixed pickup location shown to the Runner. */
     exchangePoint: text("exchange_point").notNull().default(""),
+    pickupAddress: text("pickup_address"),
+    pickupLatitude: doublePrecision("pickup_latitude"),
+    pickupLongitude: doublePrecision("pickup_longitude"),
+    pickupInstructions: text("pickup_instructions"),
+    /** Legacy read/backfill projection; shop_items rows are canonical for new writes. */
     shopItems: jsonb("shop_items").$type<string[]>().notNull().default(sql`'[]'::jsonb`),
     joinedAt: timestamp("joined_at", { withTimezone: true }).notNull().defaultNow(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -212,6 +247,7 @@ export const stores = pgTable(
   (table) => [
     index("stores_market_id_idx").on(table.marketId),
     index("stores_seller_participant_id_idx").on(table.sellerParticipantId),
+    uniqueIndex("stores_one_seller_market_unique").on(table.marketId, table.sellerParticipantId),
   ],
 );
 
@@ -256,6 +292,7 @@ export const shopItems = pgTable(
       .notNull()
       .references(() => stores.id),
     name: text("name").notNull(),
+    normalizedName: text("normalized_name").notNull().default(""),
     /** Structured catalog attributes used to match intents (per-market vocab, ADR-0006). */
     attributes: jsonb("attributes").notNull().default(sql`'{}'::jsonb`),
     active: boolean("active").notNull().default(true),
@@ -264,6 +301,8 @@ export const shopItems = pgTable(
   },
   (table) => [
     index("shop_items_store_id_idx").on(table.storeId),
+    uniqueIndex("shop_items_store_normalized_unique").on(table.storeId, table.normalizedName),
+    index("shop_items_normalized_name_idx").on(table.normalizedName),
   ],
 );
 
@@ -361,6 +400,13 @@ export const liveRuns = pgTable(
     status: text("status").notNull(),
     /** NULL until a Runner is assigned (internal runner at the floor rate at MVP). */
     runnerId: text("runner_id"),
+    runKind: text("run_kind"),
+    runnerKind: text("runner_kind"),
+    runnerPoolId: text("runner_pool_id"),
+    recipientSnapshot: jsonb("recipient_snapshot").$type<unknown>(),
+    deliveryPricing: jsonb("delivery_pricing").$type<RunDeliveryPricingSnapshot>(),
+    musterPointSnapshot: jsonb("muster_point_snapshot").$type<MusterPointSnapshot>(),
+    auctionExpiresAt: timestamp("auction_expires_at", { withTimezone: true }),
     buyerId: text("buyer_id").notNull(),
     startedAt: timestamp("started_at", { withTimezone: true }).notNull(),
     /** Set when run.retired / settlement.released retires the run; NULL while live. */
@@ -381,7 +427,10 @@ export const liveRuns = pgTable(
     index("live_runs_market_idx").on(table.market),
     index("live_runs_status_idx").on(table.status),
     index("live_runs_retired_at_idx").on(table.retiredAt),
-    check("live_runs_status_valid", sql`${table.status} IN ('unassigned', 'assigned', 'collecting', 'delivering', 'delivered', 'closed', 'aborted')`),
+    uniqueIndex("live_runs_one_active_runner_unique").on(table.runnerId).where(sql`${table.runnerId} IS NOT NULL AND ${table.retiredAt} IS NULL AND ${table.status} IN ('assigned', 'collecting', 'delivering')`),
+    check("live_runs_status_valid", sql`${table.status} IN ('unassigned', 'assigned', 'collecting', 'delivering', 'delivered', 'closed', 'aborted', 'expired')`),
+    check("live_runs_kind_valid", sql`${table.runKind} IS NULL OR ${table.runKind} IN ('buyer-location', 'muster-point')`),
+    check("live_runs_runner_kind_valid", sql`${table.runnerKind} IS NULL OR ${table.runnerKind} IN ('internal', 'gig')`),
     check("live_runs_stop_count_nonnegative", sql`${table.stopCount} >= 0`),
   ],
 );
@@ -395,6 +444,12 @@ export const runsArchive = pgTable(
     marketId: text("market_id").notNull(),
     buyerId: text("buyer_id").notNull(),
     runnerId: text("runner_id").notNull(),
+    runKind: text("run_kind"),
+    runnerKind: text("runner_kind"),
+    runnerPoolId: text("runner_pool_id"),
+    recipientSnapshot: jsonb("recipient_snapshot").$type<unknown>(),
+    deliveryPricing: jsonb("delivery_pricing").$type<RunDeliveryPricingSnapshot>(),
+    musterPointSnapshot: jsonb("muster_point_snapshot").$type<MusterPointSnapshot>(),
     status: text("status").notNull(),
     /** Where the run ends: buyer plus-code or partner-operated muster point. */
     delivery: jsonb("delivery").$type<DeliverySnapshot>().notNull(),
@@ -411,7 +466,9 @@ export const runsArchive = pgTable(
     index("runs_archive_runner_id_idx").on(table.runnerId),
     index("runs_archive_status_idx").on(table.status),
     index("runs_archive_closed_at_idx").on(table.closedAt),
-    check("runs_archive_status_valid", sql`${table.status} IN ('unassigned', 'assigned', 'collecting', 'delivering', 'delivered', 'closed', 'aborted')`),
+    check("runs_archive_status_valid", sql`${table.status} IN ('unassigned', 'assigned', 'collecting', 'delivering', 'delivered', 'closed', 'aborted', 'expired')`),
+    check("runs_archive_kind_valid", sql`${table.runKind} IS NULL OR ${table.runKind} IN ('buyer-location', 'muster-point')`),
+    check("runs_archive_runner_kind_valid", sql`${table.runnerKind} IS NULL OR ${table.runnerKind} IN ('internal', 'gig')`),
     check("runs_archive_floor_rate_nonnegative", sql`${table.floorRateKobo} >= 0`),
   ],
 );
@@ -447,7 +504,7 @@ export const settlementRecords = pgTable(
     index("settlement_records_run_id_idx").on(table.runId),
     index("settlement_records_mode_idx").on(table.mode),
     index("settlement_records_created_at_idx").on(table.createdAt),
-    check("settlement_records_mode_valid", sql`${table.mode} IN ('completed', 'aborted', 'disputed')`),
+    check("settlement_records_mode_valid", sql`${table.mode} IN ('completed', 'aborted', 'disputed', 'expired')`),
     check(
       "settlement_records_amounts_nonnegative",
       sql`${table.goodsTotalKobo} >= 0 AND ${table.runnerKobo} >= 0 AND ${table.platformKobo} >= 0 AND ${table.buyerRefundKobo} >= 0 AND ${table.platformLossKobo} >= 0`,
@@ -771,7 +828,7 @@ export const CREDENTIAL_TYPES = ["fido", "device-key"] as const;
 export const DEVICE_RESET_STATUSES = ["pending", "approved", "rejected"] as const;
 export const FACE_ATTEMPT_OUTCOMES = ["pass", "fail"] as const;
 export const SIMILARITY_BUCKETS = ["low", "medium", "high"] as const;
-export const IDENTITY_KYC_STATUSES = ["preverified", "verified"] as const;
+export const IDENTITY_KYC_STATUSES = ["pending", "preverified", "verified", "failed", "rejected", "expired"] as const;
 export const ACCESS_PROOF_PURPOSES = ["enrollment", "recovery"] as const;
 
 /** Identity-owned profile: legal identity is immutable; display name is editable. */
@@ -786,7 +843,7 @@ export const identityParticipants = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (table) => [check("identity_participants_kyc_status_valid", sql`${table.kycStatus} IN ('preverified', 'verified')`)],
+  (table) => [check("identity_participants_kyc_status_valid", sql`${table.kycStatus} IN ('pending', 'preverified', 'verified', 'failed', 'rejected', 'expired')`)],
 );
 
 /** Opaque proofs are random on the wire and SHA-256 hashed at rest. */
@@ -870,7 +927,7 @@ export const faceEnrollments = pgTable("face_enrollments", {
  * Async face jobs — enrollment/authentication submissions to a provider that
  * processes asynchronously (submit → 202 → callback/poll, ADR-0009 seam).
  * The identity worker answers enroll/verify with its own `id` (the polling
- * key for GET /auth/face/job/:id); `provider_job_id` correlates provider
+ * key for authenticated POST /auth/face/job); `provider_job_id` correlates provider
  * callbacks back to the row. Sessions for passed authentication jobs are
  * issued lazily when the client collects the result, and are re-derivable
  * from auth_sessions (HMAC is deterministic) — the raw token is never stored.
@@ -1132,19 +1189,33 @@ export const opsVerifications = pgTable("verification", {
 export const runnerPools = pgTable("runner_pools", {
   id: text("id").primaryKey(),
   marketId: text("market_id").notNull().references(() => markets.id),
+  riderAssociationId: text("rider_association_id").references(() => riderAssociations.id),
   name: text("name").notNull(),
   active: boolean("active").notNull().default(true),
+  approvedBy: text("approved_by"),
+  approvedAt: timestamp("approved_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
-}, (table) => [uniqueIndex("runner_pools_market_name_unique").on(table.marketId, table.name)]);
+}, (table) => [
+  uniqueIndex("runner_pools_market_name_unique").on(table.marketId, table.name),
+  uniqueIndex("runner_pools_one_active_market_unique").on(table.marketId).where(sql`${table.active} = true`),
+]);
 
 export const runnerPoolMemberships = pgTable("runner_pool_memberships", {
   poolId: text("pool_id").notNull().references(() => runnerPools.id, { onDelete: "cascade" }),
   runnerId: text("runner_id").notNull(),
+  /** Filled from the pool by migration/trigger so legacy writers remain compatible. */
+  marketId: text("market_id").references(() => markets.id),
   active: boolean("active").notNull().default(true),
+  joinedAt: timestamp("joined_at", { withTimezone: true }).notNull().defaultNow(),
+  endedAt: timestamp("ended_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
-}, (table) => [uniqueIndex("runner_pool_membership_unique").on(table.poolId, table.runnerId)]);
+}, (table) => [
+  uniqueIndex("runner_pool_membership_unique").on(table.poolId, table.runnerId),
+  uniqueIndex("runner_pool_membership_one_active_market_unique").on(table.marketId, table.runnerId).where(sql`${table.active} = true AND ${table.marketId} IS NOT NULL`),
+  index("runner_pool_membership_runner_market_idx").on(table.runnerId, table.marketId),
+]);
 
 /** Append-only audit; there is deliberately no update/delete API. */
 export const opsAudit = pgTable("ops_audit", {
@@ -1257,3 +1328,421 @@ export const retainedMedia = pgTable(
     check("retained_media_status_valid", sql`${table.status} IN ('retained', 'held', 'deleting', 'deleted')`),
   ],
 );
+
+/* ------------------------------------------------------------------------ */
+/* ADR-0033–0037 durable governance, auction, custody, and manual payables.  */
+/* No rows here are backfilled into approvals, Runner kinds, or payables.     */
+/* ------------------------------------------------------------------------ */
+
+export const participantCapabilities = pgTable("participant_capabilities", {
+  id: text("id").primaryKey(),
+  participantId: text("participant_id").notNull().references(() => participantProfiles.participantId),
+  capability: text("capability").notNull(),
+  admission: text("admission").notNull().default("not-requested"),
+  runnerKind: text("runner_kind"),
+  suspendedAt: timestamp("suspended_at", { withTimezone: true }),
+  suspendedBy: text("suspended_by"),
+  suspensionReason: text("suspension_reason"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  uniqueIndex("participant_capability_unique").on(table.participantId, table.capability),
+  index("participant_capability_participant_idx").on(table.participantId),
+  check("participant_capability_kind_valid", sql`${table.capability} IN ('buyer', 'seller', 'runner')`),
+  check("participant_capability_admission_valid", sql`${table.admission} IN ('not-requested', 'pending', 'admitted', 'rejected')`),
+  check("participant_capability_runner_kind_valid", sql`(${table.capability} = 'runner' AND ${table.runnerKind} IN ('internal', 'gig')) OR (${table.capability} <> 'runner' AND ${table.runnerKind} IS NULL)`),
+  check("participant_capability_suspension_valid", sql`(${table.suspendedAt} IS NULL) = (${table.suspendedBy} IS NULL)`),
+]);
+
+/** Append-only; each capability's history is independent of every other capability. */
+export const participantCapabilityHistory = pgTable("participant_capability_history", {
+  id: text("id").primaryKey(),
+  participantId: text("participant_id").notNull(),
+  capability: text("capability").notNull(),
+  action: text("action").notNull(),
+  actorId: text("actor_id").notNull(),
+  reason: text("reason"),
+  occurredAt: timestamp("occurred_at", { withTimezone: true }).notNull(),
+}, (table) => [index("participant_capability_history_idx").on(table.participantId, table.capability, table.occurredAt)]);
+
+export const riderAssociations = pgTable("rider_associations", {
+  id: text("id").primaryKey(),
+  legalName: text("legal_name").notNull(),
+  contractRef: text("contract_ref").notNull(),
+  status: text("status").notNull(),
+  contactName: text("contact_name").notNull(),
+  contactPhone: text("contact_phone").notNull(),
+  contactEmail: text("contact_email"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull(),
+}, (table) => [check("rider_associations_status_valid", sql`${table.status} IN ('contracted', 'suspended', 'ended')`)]);
+
+export const internalRunnerApplications = pgTable("internal_runner_applications", {
+  id: text("id").primaryKey(),
+  participantId: text("participant_id").notNull().references(() => participantProfiles.participantId),
+  riderAssociationId: text("rider_association_id").notNull().references(() => riderAssociations.id),
+  marketId: text("market_id").notNull().references(() => markets.id),
+  status: text("status").notNull().default("pending"),
+  evidenceRefs: text("evidence_refs").array().notNull().default(sql`'{}'::text[]`),
+  submittedAt: timestamp("submitted_at", { withTimezone: true }).notNull(),
+  reviewedBy: text("reviewed_by"),
+  reviewedAt: timestamp("reviewed_at", { withTimezone: true }),
+  reviewNote: text("review_note"),
+}, (table) => [
+  index("internal_runner_application_queue_idx").on(table.marketId, table.status),
+  index("internal_runner_application_participant_idx").on(table.participantId),
+  check("internal_runner_application_status_valid", sql`${table.status} IN ('pending', 'approved', 'rejected')`),
+  check("internal_runner_application_review_valid", sql`${table.status} = 'pending' OR (${table.reviewedBy} IS NOT NULL AND ${table.reviewedAt} IS NOT NULL)`),
+]);
+
+export const transportVerificationPolicies = pgTable("transport_verification_policies", {
+  marketId: text("market_id").notNull().references(() => markets.id),
+  transportMode: text("transport_mode").notNull(),
+  requiresMobilityVerification: boolean("requires_mobility_verification").notNull(),
+  updatedBy: text("updated_by").notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull(),
+}, (table) => [
+  uniqueIndex("transport_verification_policy_unique").on(table.marketId, table.transportMode),
+  check("transport_verification_mode_valid", sql`${table.transportMode} IN ('walking', 'bicycle', 'motorcycle', 'car')`),
+]);
+
+export const mobilityVerifications = pgTable("mobility_verifications", {
+  participantId: text("participant_id").primaryKey().references(() => participantProfiles.participantId),
+  transportMode: text("transport_mode").notNull(),
+  status: text("status").notNull(),
+  evidenceRefs: text("evidence_refs").array().notNull().default(sql`'{}'::text[]`),
+  submittedAt: timestamp("submitted_at", { withTimezone: true }),
+  reviewedBy: text("reviewed_by"),
+  reviewedAt: timestamp("reviewed_at", { withTimezone: true }),
+  revalidationDueAt: timestamp("revalidation_due_at", { withTimezone: true }),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull(),
+}, (table) => [
+  index("mobility_verification_revalidation_idx").on(table.status, table.revalidationDueAt),
+  check("mobility_verification_mode_valid", sql`${table.transportMode} IN ('walking', 'bicycle', 'motorcycle', 'car')`),
+  check("mobility_verification_status_valid", sql`${table.status} IN ('not-required', 'pending', 'approved', 'rejected', 'expired', 'revoked')`),
+  check("mobility_verification_approval_valid", sql`${table.status} <> 'approved' OR (array_length(${table.evidenceRefs}, 1) > 0 AND ${table.reviewedBy} IS NOT NULL AND ${table.reviewedAt} IS NOT NULL AND ${table.revalidationDueAt} IS NOT NULL)`),
+]);
+
+export const runnerReferralCodes = pgTable("runner_referral_codes", {
+  code: text("code").primaryKey(),
+  runnerId: text("runner_id").notNull().references(() => participantProfiles.participantId),
+  issuedAt: timestamp("issued_at", { withTimezone: true }).notNull(),
+}, (table) => [
+  uniqueIndex("runner_referral_code_runner_unique").on(table.runnerId),
+  check("runner_referral_code_valid", sql`${table.code} ~ '^MR-[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{20}$'`),
+]);
+
+export const sellerReferralAttributions = pgTable("seller_referral_attributions", {
+  sellerParticipantId: text("seller_participant_id").primaryKey().references(() => participantProfiles.participantId),
+  referrerRunnerId: text("referrer_runner_id").notNull().references(() => participantProfiles.participantId),
+  referralCode: text("referral_code").notNull(),
+  attributedAt: timestamp("attributed_at", { withTimezone: true }).notNull(),
+}, (table) => [
+  index("seller_referral_referrer_idx").on(table.referrerRunnerId),
+  check("seller_referral_not_self", sql`${table.sellerParticipantId} <> ${table.referrerRunnerId}`),
+]);
+
+export const poolSettlementAccounts = pgTable("pool_settlement_accounts", {
+  id: text("id").primaryKey(),
+  poolId: text("pool_id").notNull().references(() => runnerPools.id),
+  bankCode: text("bank_code").notNull(),
+  accountNumber: text("account_number").notNull(),
+  accountName: text("account_name").notNull(),
+  resolvedAt: timestamp("resolved_at", { withTimezone: true }).notNull(),
+  createdBy: text("created_by").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
+  revokedAt: timestamp("revoked_at", { withTimezone: true }),
+}, (table) => [
+  uniqueIndex("pool_settlement_account_current_unique").on(table.poolId).where(sql`${table.revokedAt} IS NULL`),
+  index("pool_settlement_account_pool_idx").on(table.poolId),
+]);
+
+export const storeRevisions = pgTable("store_revisions", {
+  id: text("id").primaryKey(),
+  storeId: text("store_id").notNull().references(() => stores.id),
+  name: text("name").notNull(),
+  pickupAddress: text("pickup_address").notNull(),
+  pickupLatitude: doublePrecision("pickup_latitude").notNull(),
+  pickupLongitude: doublePrecision("pickup_longitude").notNull(),
+  pickupInstructions: text("pickup_instructions"),
+  status: text("status").notNull().default("pending"),
+  submittedAt: timestamp("submitted_at", { withTimezone: true }).notNull(),
+  eligibleAt: timestamp("eligible_at", { withTimezone: true }).notNull(),
+  reviewedBy: text("reviewed_by"),
+  reviewedAt: timestamp("reviewed_at", { withTimezone: true }),
+  reviewNote: text("review_note"),
+}, (table) => [
+  index("store_revisions_queue_idx").on(table.status, table.eligibleAt),
+  uniqueIndex("store_revisions_one_pending_unique").on(table.storeId).where(sql`${table.status} = 'pending'`),
+  check("store_revisions_status_valid", sql`${table.status} IN ('pending', 'approved', 'rejected')`),
+  check("store_revisions_cooling_off_valid", sql`${table.eligibleAt} = ${table.submittedAt} + interval '120 hours'`),
+  check("store_revisions_approval_valid", sql`${table.status} <> 'approved' OR (${table.reviewedBy} IS NOT NULL AND ${table.reviewedAt} >= ${table.eligibleAt})`),
+]);
+
+export const reservedGoods = pgTable("reserved_goods", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull().unique(),
+  description: text("description").notNull(),
+  evidenceRequirements: jsonb("evidence_requirements").$type<string[]>().notNull().default(sql`'[]'::jsonb`),
+  active: boolean("active").notNull().default(true),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull(),
+});
+
+export const reservedGoodsMappings = pgTable("reserved_goods_mappings", {
+  id: text("id").primaryKey(),
+  reservedGoodsId: text("reserved_goods_id").notNull().references(() => reservedGoods.id),
+  normalizedName: text("normalized_name").notNull(),
+  createdBy: text("created_by").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
+}, (table) => [
+  uniqueIndex("reserved_goods_mapping_unique").on(table.reservedGoodsId, table.normalizedName),
+  index("reserved_goods_mapping_name_idx").on(table.normalizedName),
+]);
+
+export const reservedGoodsClearances = pgTable("reserved_goods_clearances", {
+  id: text("id").primaryKey(),
+  sellerParticipantId: text("seller_participant_id").notNull().references(() => participantProfiles.participantId),
+  reservedGoodsId: text("reserved_goods_id").notNull().references(() => reservedGoods.id),
+  status: text("status").notNull(),
+  evidenceRefs: text("evidence_refs").array().notNull().default(sql`'{}'::text[]`),
+  submittedAt: timestamp("submitted_at", { withTimezone: true }).notNull(),
+  reviewedBy: text("reviewed_by"),
+  reviewedAt: timestamp("reviewed_at", { withTimezone: true }),
+  revalidationDueAt: timestamp("revalidation_due_at", { withTimezone: true }),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull(),
+}, (table) => [
+  uniqueIndex("reserved_goods_clearance_unique").on(table.sellerParticipantId, table.reservedGoodsId),
+  index("reserved_goods_clearance_revalidation_idx").on(table.status, table.revalidationDueAt),
+  check("reserved_goods_clearance_status_valid", sql`${table.status} IN ('pending', 'approved', 'rejected', 'expired', 'revoked')`),
+  check("reserved_goods_clearance_approval_valid", sql`${table.status} <> 'approved' OR (${table.reviewedBy} IS NOT NULL AND ${table.reviewedAt} IS NOT NULL AND ${table.revalidationDueAt} IS NOT NULL)`),
+]);
+
+export const revalidationAlerts = pgTable("revalidation_alerts", {
+  id: text("id").primaryKey(),
+  subjectType: text("subject_type").notNull(),
+  subjectId: text("subject_id").notNull(),
+  threshold: text("threshold").notNull(),
+  recipientId: text("recipient_id").notNull(),
+  occurredAt: timestamp("occurred_at", { withTimezone: true }).notNull(),
+}, (table) => [
+  uniqueIndex("revalidation_alert_unique").on(table.subjectType, table.subjectId, table.threshold, table.recipientId),
+  check("revalidation_alert_subject_valid", sql`${table.subjectType} IN ('mobility-verification', 'reserved-goods-clearance', 'scale-calibration')`),
+  check("revalidation_alert_threshold_valid", sql`${table.threshold} IN ('30-days', '7-days', '1-day', 'overdue')`),
+]);
+
+/** Append-only operator audit for governance decisions and evidence changes. */
+export const governanceAudit = pgTable("governance_audit", {
+  id: text("id").primaryKey(),
+  actorId: text("actor_id").notNull(),
+  entityType: text("entity_type").notNull(),
+  entityId: text("entity_id").notNull(),
+  action: text("action").notNull(),
+  evidenceRefs: text("evidence_refs").array().notNull().default(sql`'{}'::text[]`),
+  metadata: jsonb("metadata").notNull().default(sql`'{}'::jsonb`),
+  occurredAt: timestamp("occurred_at", { withTimezone: true }).notNull(),
+}, (table) => [index("governance_audit_entity_idx").on(table.entityType, table.entityId, table.occurredAt)]);
+
+export const musterPoints = pgTable("muster_points", {
+  id: text("id").primaryKey(),
+  marketId: text("market_id").notNull().references(() => markets.id),
+  name: text("name").notNull(),
+  latitude: doublePrecision("latitude").notNull(),
+  longitude: doublePrecision("longitude").notNull(),
+  partnerName: text("partner_name").notNull(),
+  partnerContactName: text("partner_contact_name").notNull(),
+  partnerContactPhone: text("partner_contact_phone").notNull(),
+  partnerContactEmail: text("partner_contact_email"),
+  collectionInstructions: text("collection_instructions").notNull(),
+  chargePolicyOverride: text("charge_policy_override"),
+  active: boolean("active").notNull().default(true),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull(),
+}, (table) => [
+  index("muster_points_market_idx").on(table.marketId, table.active),
+  check("muster_points_charge_policy_valid", sql`${table.chargePolicyOverride} IS NULL OR ${table.chargePolicyOverride} IN ('buyer', 'platform')`),
+]);
+
+export const musterPointStaffScopes = pgTable("muster_point_staff_scopes", {
+  id: text("id").primaryKey(),
+  pointId: text("point_id").notNull().references(() => musterPoints.id),
+  operatorId: text("operator_id").notNull(),
+  active: boolean("active").notNull().default(true),
+  scopedBy: text("scoped_by").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
+  revokedAt: timestamp("revoked_at", { withTimezone: true }),
+}, (table) => [
+  uniqueIndex("muster_point_staff_scope_unique").on(table.pointId, table.operatorId),
+  index("muster_point_staff_operator_idx").on(table.operatorId, table.active),
+]);
+
+export const musterPointReceipts = pgTable("muster_point_receipts", {
+  runId: text("run_id").primaryKey(),
+  cartId: text("cart_id").notNull(),
+  pointId: text("point_id").notNull().references(() => musterPoints.id),
+  challengeId: text("challenge_id").notNull().unique(),
+  photoCaptureRef: text("photo_capture_ref").notNull().unique(),
+  receivedByOperatorId: text("received_by_operator_id").notNull(),
+  receivedAt: timestamp("received_at", { withTimezone: true }).notNull(),
+});
+
+export const buyerCollections = pgTable("buyer_collections", {
+  runId: text("run_id").primaryKey(),
+  pointId: text("point_id").notNull().references(() => musterPoints.id),
+  challengeId: text("challenge_id").notNull().unique(),
+  photoCaptureRef: text("photo_capture_ref").notNull().unique(),
+  collectedByParticipantId: text("collected_by_participant_id"),
+  designatedReceiverName: text("designated_receiver_name"),
+  confirmedByOperatorId: text("confirmed_by_operator_id").notNull(),
+  collectedAt: timestamp("collected_at", { withTimezone: true }).notNull(),
+}, (table) => [check("buyer_collections_receiver_valid", sql`${table.collectedByParticipantId} IS NOT NULL OR ${table.designatedReceiverName} IS NOT NULL`)]);
+
+export const calibratedScales = pgTable("calibrated_scales", {
+  id: text("id").primaryKey(),
+  pointId: text("point_id").notNull().references(() => musterPoints.id),
+  assetTag: text("asset_tag").notNull().unique(),
+  active: boolean("active").notNull().default(true),
+  calibrationDueAt: timestamp("calibration_due_at", { withTimezone: true }).notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull(),
+});
+
+export const scaleCalibrationRecords = pgTable("scale_calibration_records", {
+  id: text("id").primaryKey(),
+  scaleId: text("scale_id").notNull().references(() => calibratedScales.id),
+  evidenceRefs: text("evidence_refs").array().notNull(),
+  calibratedBy: text("calibrated_by").notNull(),
+  calibratedAt: timestamp("calibrated_at", { withTimezone: true }).notNull(),
+  validUntil: timestamp("valid_until", { withTimezone: true }).notNull(),
+}, (table) => [
+  index("scale_calibration_scale_idx").on(table.scaleId, table.calibratedAt),
+  check("scale_calibration_validity_valid", sql`${table.validUntil} > ${table.calibratedAt}`),
+]);
+
+export const musterPointMeasurements = pgTable("muster_point_measurements", {
+  id: text("id").primaryKey(),
+  runId: text("run_id").notNull(),
+  pointId: text("point_id").notNull().references(() => musterPoints.id),
+  packages: jsonb("packages").$type<unknown[]>().notNull(),
+  totalActualWeightKg: doublePrecision("total_actual_weight_kg").notNull(),
+  scaleId: text("scale_id").notNull().references(() => calibratedScales.id),
+  scaleDisplayCaptureRefs: text("scale_display_capture_refs").array().notNull(),
+  measuredByOperatorId: text("measured_by_operator_id").notNull(),
+  measuredAt: timestamp("measured_at", { withTimezone: true }).notNull(),
+  notes: text("notes"),
+}, (table) => [
+  index("muster_measurement_run_idx").on(table.runId, table.measuredAt),
+  check("muster_measurement_total_positive", sql`${table.totalActualWeightKg} > 0`),
+  check("muster_measurement_evidence_present", sql`array_length(${table.scaleDisplayCaptureRefs}, 1) > 0`),
+]);
+
+/** Existing hold semantics, with a fixed 90-day-from-receipt deletion clock. */
+export const musterEvidence = pgTable("muster_evidence", {
+  id: text("id").primaryKey(),
+  runId: text("run_id").notNull(),
+  kind: text("kind").notNull(),
+  captureRef: text("capture_ref").notNull().unique(),
+  capturedAt: timestamp("captured_at", { withTimezone: true }).notNull(),
+  receiptAt: timestamp("receipt_at", { withTimezone: true }).notNull(),
+  deleteAfter: timestamp("delete_after", { withTimezone: true }).notNull(),
+  status: text("status").notNull().default("retained"),
+  holdReason: text("hold_reason"),
+  heldBy: text("held_by"),
+  heldAt: timestamp("held_at", { withTimezone: true }),
+  deletedAt: timestamp("deleted_at", { withTimezone: true }),
+}, (table) => [
+  index("muster_evidence_run_idx").on(table.runId, table.kind),
+  index("muster_evidence_cleanup_idx").on(table.status, table.deleteAfter),
+  check("muster_evidence_kind_valid", sql`${table.kind} IN ('receipt', 'collection', 'scale-display')`),
+  check("muster_evidence_retention_valid", sql`${table.deleteAfter} = ${table.receiptAt} + interval '2160 hours' AND ${table.capturedAt} >= ${table.receiptAt}`),
+  check("muster_evidence_status_valid", sql`${table.status} IN ('retained', 'held', 'deleting', 'deleted')`),
+  check("muster_evidence_hold_valid", sql`${table.status} <> 'held' OR (${table.holdReason} IS NOT NULL AND ${table.heldBy} IS NOT NULL AND ${table.heldAt} IS NOT NULL)`),
+]);
+
+export const tripAuctionOffers = pgTable("trip_auction_offers", {
+  id: text("id").primaryKey(),
+  runId: text("run_id").notNull(),
+  runnerId: text("runner_id").notNull(),
+  runnerKind: text("runner_kind").notNull(),
+  deliveryPriceKobo: bigint("delivery_price_kobo", { mode: "number" }).notNull(),
+  operationalStatus: jsonb("operational_status").$type<unknown>().notNull(),
+  status: text("status").notNull().default("open"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  selectedAt: timestamp("selected_at", { withTimezone: true }),
+}, (table) => [
+  uniqueIndex("trip_auction_one_open_offer_unique").on(table.runId, table.runnerId).where(sql`${table.status} = 'open'`),
+  index("trip_auction_offer_run_idx").on(table.runId, table.status, table.expiresAt),
+  check("trip_auction_offer_runner_kind_valid", sql`${table.runnerKind} IN ('internal', 'gig')`),
+  check("trip_auction_offer_status_valid", sql`${table.status} IN ('open', 'selected', 'expired')`),
+  check("trip_auction_offer_expiry_valid", sql`${table.expiresAt} > ${table.createdAt} AND ${table.expiresAt} <= ${table.createdAt} + interval '2 minutes'`),
+  check("trip_auction_offer_price_nonnegative", sql`${table.deliveryPriceKobo} >= 0`),
+  check("trip_auction_offer_selection_valid", sql`(${table.status} = 'selected') = (${table.selectedAt} IS NOT NULL)`),
+]);
+
+export const tripAuctionSelections = pgTable("trip_auction_selections", {
+  runId: text("run_id").primaryKey(),
+  offerId: text("offer_id").notNull().unique().references(() => tripAuctionOffers.id),
+  buyerId: text("buyer_id").notNull(),
+  runnerId: text("runner_id").notNull(),
+  runnerKind: text("runner_kind").notNull(),
+  deliveryPriceKobo: bigint("delivery_price_kobo", { mode: "number" }).notNull(),
+  heldDeliveryKobo: bigint("held_delivery_kobo", { mode: "number" }).notNull(),
+  requiredTopUpKobo: bigint("required_top_up_kobo", { mode: "number" }).notNull(),
+  overHoldKobo: bigint("over_hold_kobo", { mode: "number" }).notNull(),
+  recipientSnapshot: jsonb("recipient_snapshot").$type<unknown>().notNull(),
+  selectedAt: timestamp("selected_at", { withTimezone: true }).notNull(),
+}, (table) => [
+  check("trip_auction_selection_amounts_valid", sql`${table.deliveryPriceKobo} >= 0 AND ${table.heldDeliveryKobo} >= 0 AND ${table.requiredTopUpKobo} = greatest(0, ${table.deliveryPriceKobo} - ${table.heldDeliveryKobo}) AND ${table.overHoldKobo} = greatest(0, ${table.heldDeliveryKobo} - ${table.deliveryPriceKobo})`),
+]);
+
+/** RunDO serializes valid acceptance; this durable record is insert-once. */
+export const musterAssignments = pgTable("muster_assignments", {
+  runId: text("run_id").primaryKey(),
+  marketId: text("market_id").notNull().references(() => markets.id),
+  runnerId: text("runner_id").notNull(),
+  runnerKind: text("runner_kind").notNull(),
+  poolId: text("pool_id"),
+  routedFloorRateKobo: bigint("routed_floor_rate_kobo", { mode: "number" }).notNull(),
+  runnerDeliveryBasisKobo: bigint("runner_delivery_basis_kobo", { mode: "number" }).notNull(),
+  recipientSnapshot: jsonb("recipient_snapshot").$type<unknown>().notNull(),
+  acceptedAt: timestamp("accepted_at", { withTimezone: true }).notNull(),
+}, (table) => [
+  check("muster_assignment_floor_rate_valid", sql`${table.runnerDeliveryBasisKobo} = ${table.routedFloorRateKobo} AND ${table.routedFloorRateKobo} >= 0`),
+  check("muster_assignment_runner_kind_valid", sql`${table.runnerKind} IN ('internal', 'gig')`),
+]);
+
+export const platformDeliveryPayables = pgTable("platform_delivery_payables", {
+  id: text("id").primaryKey(),
+  settlementRecordId: text("settlement_record_id").notNull().references(() => settlementRecords.id),
+  runId: text("run_id").notNull(),
+  runnerId: text("runner_id").notNull(),
+  runnerKind: text("runner_kind").notNull(),
+  poolId: text("pool_id"),
+  recipientSnapshot: jsonb("recipient_snapshot").$type<unknown>().notNull(),
+  amountKobo: bigint("amount_kobo", { mode: "number" }).notNull(),
+  status: text("status").notNull().default("unpaid"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull(),
+}, (table) => [
+  uniqueIndex("platform_delivery_payable_settlement_unique").on(table.settlementRecordId),
+  index("platform_delivery_payable_run_idx").on(table.runId),
+  index("platform_delivery_payable_pool_idx").on(table.poolId, table.status),
+  check("platform_delivery_payable_amount_positive", sql`${table.amountKobo} > 0`),
+  check("platform_delivery_payable_status_valid", sql`${table.status} IN ('unpaid', 'resolved')`),
+  check("platform_delivery_payable_runner_kind_valid", sql`${table.runnerKind} IN ('internal', 'gig')`),
+]);
+
+/** One immutable reviewed resolution per payable; no arbitrary money-edit fields exist. */
+export const platformDeliveryPayableResolutions = pgTable("platform_delivery_payable_resolutions", {
+  payableId: text("payable_id").primaryKey().references(() => platformDeliveryPayables.id),
+  externalReference: text("external_reference").notNull(),
+  evidenceRef: text("evidence_ref").notNull(),
+  note: text("note").notNull(),
+  resolvedBy: text("resolved_by").notNull(),
+  resolvedAt: timestamp("resolved_at", { withTimezone: true }).notNull(),
+}, (table) => [
+  uniqueIndex("platform_delivery_resolution_external_ref_unique").on(table.externalReference),
+  check("platform_delivery_resolution_evidence_valid", sql`btrim(${table.evidenceRef}) = ${table.evidenceRef} AND char_length(${table.evidenceRef}) BETWEEN 1 AND 2048`),
+  check("platform_delivery_resolution_reference_valid", sql`btrim(${table.externalReference}) = ${table.externalReference} AND char_length(${table.externalReference}) BETWEEN 1 AND 255`),
+]);

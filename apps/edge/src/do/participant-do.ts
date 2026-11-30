@@ -1,7 +1,11 @@
 import { DurableObject } from "cloudflare:workers";
+import { z } from "zod";
 import { TelemetryReporter } from "./telemetry.js";
-import type { Participant, ParticipantOnboarded, ServerEvent } from "@market-runs/proto";
-import { IdentityKycRequestSchema, NotificationSchema, type IdentityKycRequest, type NotificationCreated } from "@market-runs/proto";
+import type { Participant, ParticipantCapability, ParticipantOnboarded, ServerEvent } from "@market-runs/proto";
+import {
+  IdentityKycRequestSchema, IdentityProfileRequestSchema, NotificationSchema, ParticipantCapabilitySchema,
+  ParticipantRoleSchema, type IdentityKycRequest, type IdentityProfileRequest, type NotificationCreated,
+} from "@market-runs/proto";
 import type { Env } from "../config/env.js";
 import {
   acceptHibernatedWebSocket,
@@ -19,7 +23,16 @@ import {
 } from "./runtime/index.js";
 import { STATE_KEY } from "./state.js";
 import { devIdentityVerifier, hashIdDocument } from "../kyc/verifier.js";
-import { preverifiedTransactionsAllowed } from "../registry/index.js";
+import { canTransact, preverifiedTransactionsAllowed } from "../registry/index.js";
+
+const CapabilityProjectionSchema = z.object({
+  participantId: z.string().min(1),
+  role: ParticipantRoleSchema,
+  capabilities: z.array(ParticipantCapabilitySchema).min(1),
+  allowSuspendedActiveRole: z.literal(true).optional(),
+}).strict();
+
+type CapabilityProjection = z.infer<typeof CapabilityProjectionSchema>;
 
 /**
  * The Durable Object name for one participant's registry record. Every
@@ -47,6 +60,25 @@ function asLegacyRegistry(stored: unknown): LegacyRegistryState | null {
     return stored as LegacyRegistryState;
   }
   return null;
+}
+
+function withVerifiedCapabilities(participant: Participant, allowPreverified: boolean, at: number): Participant {
+  if (!canTransact(participant.kycStatus, allowPreverified)) return participant;
+  const capabilities = [...(participant.capabilities ?? [])];
+  const ensure = (capability: ParticipantCapability["capability"]) => {
+    if (capabilities.some((entry) => entry.capability === capability)) return;
+    capabilities.push({
+      participantId: participant.id,
+      capability,
+      admission: "admitted",
+      ...(capability === "runner" ? { runnerKind: "gig" as const } : {}),
+      createdAt: participant.createdAt,
+      updatedAt: at,
+    });
+  };
+  ensure("buyer");
+  ensure(participant.role);
+  return { ...participant, capabilities };
 }
 
 /**
@@ -101,6 +133,16 @@ export class ParticipantDO extends DurableObject<Env> {
       const parsed = IdentityKycRequestSchema.safeParse(await request.json().catch(() => null));
       if (!parsed.success) return jsonResponse({ error: "invalid-request", message: "identity KYC reconciliation failed schema validation" }, 400);
       return internalErrorGuard(() => this.reconcileKyc(parsed.data));
+    }
+    if (request.method === "POST" && path === "/profile") {
+      const parsed = IdentityProfileRequestSchema.safeParse(await request.json().catch(() => null));
+      if (!parsed.success) return jsonResponse({ error: "invalid-request", message: "identity profile reconciliation failed schema validation" }, 400);
+      return internalErrorGuard(() => this.reconcileProfile(parsed.data));
+    }
+    if (request.method === "POST" && path === "/capabilities") {
+      const parsed = CapabilityProjectionSchema.safeParse(await request.json().catch(() => null));
+      if (!parsed.success) return jsonResponse({ error: "invalid-request", message: "capability projection failed schema validation" }, 400);
+      return internalErrorGuard(() => this.replaceCapabilities(parsed.data));
     }
     if (request.method === "POST" && path === "/join") {
       const parsed = await parseClientCommand(request);
@@ -180,10 +222,11 @@ export class ParticipantDO extends DurableObject<Env> {
       createdAt: Date.now(),
     };
     participant.kycStatus = kycStatus;
-    await this.ctx.storage.put(STATE_KEY, participant);
-    this.participant = participant;
+    const recorded = withVerifiedCapabilities(participant, preverifiedTransactionsAllowed(this.env), Date.now());
+    await this.ctx.storage.put(STATE_KEY, recorded);
+    this.participant = recorded;
 
-    const event: ServerEvent = { type: "participant.recorded", participant };
+    const event: ServerEvent = { type: "participant.recorded", participant: recorded };
     broadcast(this.ctx, this.env,event);
     return jsonResponse(event);
   }
@@ -192,12 +235,44 @@ export class ParticipantDO extends DurableObject<Env> {
   private async reconcileKyc(input: IdentityKycRequest): Promise<Response> {
     const current = this.participant;
     if (!current || current.id !== input.participantId) return notFound(`participant ${input.participantId} is unknown`);
-    const verifiedLegalName = input.verifiedLegalName ?? current.verifiedLegalName;
-    const participant: Participant = {
+    const verifiedLegalName = current.verifiedLegalName ?? input.verifiedLegalName ?? undefined;
+    const participant = withVerifiedCapabilities({
       ...current,
       kycStatus: "verified",
       ...(verifiedLegalName === undefined ? {} : { verifiedLegalName }),
-    };
+    }, preverifiedTransactionsAllowed(this.env), Date.now());
+    await this.ctx.storage.put(STATE_KEY, participant);
+    this.participant = participant;
+    const event: ServerEvent = { type: "participant.recorded", participant };
+    broadcast(this.ctx, this.env, event);
+    return jsonResponse(event);
+  }
+
+  private async replaceCapabilities(input: CapabilityProjection): Promise<Response> {
+    const current = this.participant;
+    if (!current || current.id !== input.participantId) return notFound(`participant ${input.participantId} is unknown`);
+    if (!canTransact(current.kycStatus, preverifiedTransactionsAllowed(this.env))) {
+      return jsonResponse({ error: "kyc-required", message: "verified identity is required before selecting a capability" }, 403);
+    }
+    if (input.capabilities.some((capability) => capability.participantId !== current.id)) {
+      return jsonResponse({ error: "forbidden", message: "capability projection cannot cross participant identities" }, 403);
+    }
+    const active = input.capabilities.find((capability) => capability.capability === input.role);
+    if (!active || active.admission !== "admitted" || (active.suspendedAt != null && !input.allowSuspendedActiveRole)) {
+      return jsonResponse({ error: "capability-unavailable", message: "the selected capability is not admitted and active" }, 403);
+    }
+    const participant: Participant = { ...current, role: input.role, capabilities: input.capabilities };
+    await this.ctx.storage.put(STATE_KEY, participant);
+    this.participant = participant;
+    const event: ServerEvent = { type: "participant.recorded", participant };
+    broadcast(this.ctx, this.env, event);
+    return jsonResponse(event);
+  }
+
+  private async reconcileProfile(input: IdentityProfileRequest): Promise<Response> {
+    const current = this.participant;
+    if (!current || current.id !== input.participantId) return notFound(`participant ${input.participantId} is unknown`);
+    const participant: Participant = { ...current, displayName: input.displayName };
     await this.ctx.storage.put(STATE_KEY, participant);
     this.participant = participant;
     const event: ServerEvent = { type: "participant.recorded", participant };

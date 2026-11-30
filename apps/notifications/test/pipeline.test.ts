@@ -3,7 +3,10 @@ import type { NotificationTransition } from "@market-runs/proto";
 import { createNotificationsApp } from "../src/app.js";
 import { consumeNotificationMessage, type QueueMessageLike } from "../src/consumer.js";
 import { MemoryNotificationStore } from "../src/memory-store.js";
+import { mapOperationalEvent } from "../src/operational.js";
 import type { NotificationProviders } from "../src/provider.js";
+import { processScheduledNotifications, type NotificationScheduleSource } from "../src/scheduler.js";
+import { NOW, auctionOffer, emptyScheduleSnapshot, runnerRiskAlert } from "./fixtures.js";
 
 function transition(): NotificationTransition {
   return {
@@ -41,6 +44,109 @@ describe("notification pipeline", () => {
     expect(store.outbox.size).toBe(2);
     expect(providers.websocket).toHaveBeenCalledOnce();
     expect(providers.email).toHaveBeenCalledOnce();
+  });
+
+  it("resolves active Ops recipients for the production empty-list mid-Run risk envelope without duplicates or private-field leakage", async () => {
+    const store = new MemoryNotificationStore(["ops:operator", "ops:admin", "ops:operator"]);
+    const activeOpsRecipientIds = vi.spyOn(store, "activeOpsRecipientIds");
+    const providers: NotificationProviders = {
+      websocket: vi.fn(async () => ({ kind: "delivered" as const })),
+      email: vi.fn(async () => ({ kind: "delivered" as const })),
+    };
+    const alert = runnerRiskAlert();
+    const envelope = {
+      sourceEventId: "edge:runner.risk-alerted:production",
+      occurredAt: NOW,
+      event: {
+        type: "runner.risk-alerted",
+        alert,
+        runnerContactParticipantId: "runner:1",
+        opsRecipientIds: [],
+        location: { latitude: 6.5244, longitude: 3.3792 },
+        participant: { phone: "+234-private-contact" },
+        recipient: { poolSettlementAccount: { accountNumber: "0123456789" } },
+      },
+    };
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const incoming = message(envelope);
+      await consumeNotificationMessage(store, providers, incoming);
+      expect(incoming.ack).toHaveBeenCalledOnce();
+    }
+    const source: NotificationScheduleSource = {
+      load: async () => ({ ...emptyScheduleSnapshot(), operatorIds: ["ops:operator", "ops:admin"] }),
+      recordRevalidationAlerts: async () => {},
+    };
+    await processScheduledNotifications(source, store, providers, new Date(NOW));
+    await store.ingest(mapOperationalEvent("schedule:runner.risk-alerted:risk:1", NOW, {
+      ...envelope.event,
+      opsRecipientIds: ["ops:operator", "ops:admin"],
+    }));
+
+    expect([...store.notifications.values()].map((notification) => notification.recipientId).sort()).toEqual(["ops:admin", "ops:operator", "runner:1"]);
+    expect(store.notifications.size).toBe(3);
+    expect(store.outbox.size).toBe(3);
+    expect(providers.websocket).toHaveBeenCalledTimes(3);
+    expect(activeOpsRecipientIds).toHaveBeenCalledTimes(2);
+    for (const notification of store.notifications.values()) {
+      expect(notification.data).toEqual({ runId: "run:1", runnerId: "runner:1", kind: "battery-below-50", contactParticipantId: "runner:1" });
+    }
+    const persisted = JSON.stringify([...store.notifications.values()]);
+    expect(persisted).not.toContain("6.5244");
+    expect(persisted).not.toContain("+234-private-contact");
+    expect(persisted).not.toContain("0123456789");
+  });
+
+  it("retains explicit Ops risk recipients without resolving a broader fallback audience", async () => {
+    const store = new MemoryNotificationStore(["ops:other"]);
+    const activeOpsRecipientIds = vi.spyOn(store, "activeOpsRecipientIds");
+    const providers: NotificationProviders = {
+      websocket: vi.fn(async () => ({ kind: "delivered" as const })),
+      email: vi.fn(async () => ({ kind: "delivered" as const })),
+    };
+    const incoming = message({
+      sourceEventId: "edge:runner.risk-alerted:explicit",
+      occurredAt: NOW,
+      event: {
+        type: "runner.risk-alerted",
+        alert: runnerRiskAlert(),
+        runnerContactParticipantId: "runner:1",
+        opsRecipientIds: ["ops:explicit", "ops:explicit"],
+      },
+    });
+
+    await consumeNotificationMessage(store, providers, incoming);
+
+    expect(incoming.ack).toHaveBeenCalledOnce();
+    expect([...store.notifications.values()].map((notification) => notification.recipientId).sort()).toEqual(["ops:explicit", "runner:1"]);
+    expect(activeOpsRecipientIds).not.toHaveBeenCalled();
+  });
+
+  it("dedupes an operational queue event against scheduled reconciliation", async () => {
+    const store = new MemoryNotificationStore();
+    const providers: NotificationProviders = {
+      websocket: vi.fn(async () => ({ kind: "delivered" as const })),
+      email: vi.fn(async () => ({ kind: "delivered" as const })),
+    };
+    const offer = auctionOffer();
+    const incoming = message({
+      sourceEventId: "edge:trip-auction.offer-recorded:offer:1",
+      occurredAt: NOW,
+      event: { type: "trip-auction.offer-recorded", buyerId: "buyer:1", offer },
+    });
+    await consumeNotificationMessage(store, providers, incoming);
+    expect(incoming.ack).toHaveBeenCalledOnce();
+    expect(store.notifications.size).toBe(2);
+
+    const source: NotificationScheduleSource = {
+      load: async () => ({ ...emptyScheduleSnapshot(), offers: [{ offer, buyerId: "buyer:1" }] }),
+      recordRevalidationAlerts: async () => {},
+    };
+    await processScheduledNotifications(source, store, providers, new Date(NOW));
+    expect(store.notifications.size).toBe(2);
+    expect(store.outbox.size).toBe(2);
+    expect(providers.websocket).toHaveBeenCalledTimes(2);
+    expect(providers.email).not.toHaveBeenCalled();
   });
 
   it("retries a failed provider without duplicating the notification", async () => {

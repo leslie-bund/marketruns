@@ -52,6 +52,26 @@ export interface DeviceCredentialRef {
   credentialId: string;
 }
 
+export interface PendingEnrollment {
+  participantId: string;
+  enrollmentProof: string;
+  identityDocument?: { country: "NG"; idType: "BVN" | "NIN"; idNumber: string };
+}
+
+let pendingEnrollment: PendingEnrollment | null = null;
+
+export function setPendingEnrollment(input: PendingEnrollment): void {
+  pendingEnrollment = { ...input, ...(input.identityDocument ? { identityDocument: { ...input.identityDocument } } : {}) };
+}
+
+export function getPendingEnrollment(participantId: string): PendingEnrollment | null {
+  return pendingEnrollment?.participantId === participantId ? pendingEnrollment : null;
+}
+
+export function clearPendingEnrollment(): void {
+  pendingEnrollment = null;
+}
+
 /* ------------------------------------------------------------------ */
 /* Session cache (mirrors the active-participant pattern)              */
 /* ------------------------------------------------------------------ */
@@ -88,6 +108,14 @@ async function setSessionCache(session: AuthSession | null): Promise<void> {
   else await AsyncStorage.removeItem(SESSION_KEY).catch(() => undefined);
   const live = getSession();
   for (const listener of sessionListeners) listener(live);
+}
+
+/** Adopt only the server-issued session returned for an already-selected capability. */
+export async function replaceAuthSession(session: AuthSession): Promise<void> {
+  if (!session.token || !session.tokenId || !Number.isSafeInteger(session.expiresAt) || session.expiresAt <= Date.now()) {
+    throw new AuthError(502, "invalid-session", "The selected capability returned an invalid session. Sign in again before continuing.");
+  }
+  await setSessionCache(session);
 }
 
 /** Sign-out / session death: drop the cached token and notify screens. */
@@ -266,17 +294,6 @@ async function authRequest<T>(path: string, body: unknown, method = "POST"): Pro
   return parsed as T;
 }
 
-async function authGet<T>(path: string): Promise<T> {
-  const authorization = sessionHeaders();
-  const response = await fetch(`${EDGE_URL}${path}`, { headers: { "content-type": "application/json", ...authorization } });
-  const parsed = (await response.json().catch(() => ({}))) as Record<string, unknown>;
-  if (!response.ok) {
-    if (response.status === 401 && authorization.authorization) void clearSession();
-    throw new AuthError(response.status, String(parsed.error ?? "unknown"), String(parsed.message ?? response.statusText), parsed);
-  }
-  return parsed as T;
-}
-
 export interface FaceEnrollResponse {
   participantId: string;
   enrolled: boolean;
@@ -286,8 +303,8 @@ export interface FaceEnrollResponse {
 }
 
 /**
- * Async hybrid enrollment answers 202 with a job handle; the vendor verdict
- * arrives via GET /auth/face/job/:jobId. Routine verify and recovery stay
+ * Async hybrid enrollment answers 202 with a job handle; the participant-bound
+ * proof authorizes POST /auth/face/job polling. Routine verify and recovery stay
  * synchronous, private liveness + participant 1:1 with no vendor job.
  */
 export interface FaceJobPending {
@@ -309,10 +326,10 @@ export function isFaceJobPending(body: unknown): body is FaceJobPending {
 }
 
 /**
- * Enroll the participant's face right after KYC passes (the internal seam —
- * in dev it's open). `image` is base64 jpeg, camera-only per doctrine. In
- * async mode this resolves to the 202 job handle; the caller polls
- * awaitFaceJob for the verdict.
+ * Start proof-bound hybrid enrollment while the participant is pending or
+ * already verified. `image` is base64 jpeg, camera-only per doctrine. Async
+ * mode resolves to a 202 job handle; the caller polls awaitFaceJob with the
+ * same participant-bound proof.
  */
 export const BIOMETRIC_CONSENT_VERSION = "biometric-capture-v2";
 export function freshBiometricConsent() {
@@ -364,8 +381,14 @@ export interface FaceJobComplete {
   verifiedLegalName?: string;
 }
 
-export async function pollFaceJob(jobId: string): Promise<FaceJobPollPending | FaceJobComplete> {
-  return authGet<FaceJobPollPending | FaceJobComplete>(`/auth/face/job/${encodeURIComponent(jobId)}`);
+export interface FaceJobPollInput {
+  jobId: string;
+  participantId: string;
+  enrollmentProof?: string;
+}
+
+export async function pollFaceJob(input: FaceJobPollInput): Promise<FaceJobPollPending | FaceJobComplete> {
+  return authRequest<FaceJobPollPending | FaceJobComplete>("/auth/face/job", input);
 }
 
 const FACE_JOB_INTERVAL_MS = 2_000;
@@ -378,10 +401,10 @@ const FACE_JOB_TIMEOUT_MS = 60_000;
  * screens reuse one error handler. Timeout throws AuthError(408,
  * "face-job-timeout") — honest "still verifying" never spins forever.
  */
-export async function awaitFaceJob(jobId: string): Promise<FaceJobComplete> {
+export async function awaitFaceJob(input: FaceJobPollInput): Promise<FaceJobComplete> {
   const deadline = Date.now() + FACE_JOB_TIMEOUT_MS;
   for (;;) {
-    const status = await pollFaceJob(jobId);
+    const status = await pollFaceJob(input);
     if (status.status === "complete") {
       if (status.session) await setSessionCache(status.session);
       return status;

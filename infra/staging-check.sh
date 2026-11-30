@@ -168,6 +168,7 @@ for pair in "${SECRET_MATRIX[@]}"; do
   check "$worker secret $secret" secret_present "$worker" "$secret"
 done
 
+# The checker compares the full local journal and current ADR/expired-mode/referral schema; no staging contact occurs in its unit tests.
 if node infra/staging-db-check.mjs; then :; else FAILURES=$((FAILURES + 1)); fi
 
 http_ok() {
@@ -217,6 +218,11 @@ if [[ "$SKIP_LIVE" -eq 0 ]]; then
   check "archive rejects invalid internal auth" http_status_is 401 "$ARCHIVE_PUBLIC_URL/admin/future-read" --header "x-archive-internal: definitely-invalid-staging-token"
   check "archive service auth reaches routing" http_status_is 404 "$ARCHIVE_PUBLIC_URL/admin/future-read" --header "x-archive-internal: $ARCHIVE_INTERNAL_TOKEN"
   check "identity HTTPS health" http_ok "$IDENTITY_PUBLIC_URL/healthz"
+  check "edge identity profile rejects anonymous synthetic participant" http_status_is 401 \
+    "$EDGE_PUBLIC_URL/auth/identity/staging-check-nonexistent-participant"
+  check "edge identity job poll rejects anonymous synthetic job" http_status_is 401 \
+    "$EDGE_PUBLIC_URL/auth/face/job" --request POST --header "content-type: application/json" \
+    --data '{"jobId":"00000000-0000-0000-0000-000000000000","participantId":"staging-check-nonexistent-participant"}'
   check "payments HTTPS health" http_ok "$PAYMENTS_PUBLIC_URL/healthz"
   check "payments active dispatcher" payments_dispatcher_ok
   check "payments rejects anonymous bank directory" http_status_is 401 "$PAYMENTS_PUBLIC_URL/payments/banks"

@@ -257,6 +257,25 @@ describe("payout-account participant authorization", () => {
     expect(body.accountNumber).not.toContain("0690000031");
   });
 
+  it("returns a full recipient only on the trusted service route while participant reads stay masked", async () => {
+    const accounts = new InMemoryPayoutAccountStore();
+    await seedAccount(accounts, "runner:gig");
+    const worker = secureAppWith(accounts);
+    const path = "http://payments/payments/payout-accounts/runner:gig/recipient";
+
+    expect((await worker.fetch(new Request(path))).status).toBe(401);
+    const response = await worker.fetch(new Request(path, { headers: { "x-payments-internal": INTERNAL_TOKEN } }));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      kind: "participant", runnerKind: "gig", runnerId: "runner:gig",
+      payoutAccount: { bankCode: "044", accountNumber: "0690000031", accountName: "Amina Yusuf" },
+    });
+    const participantRead = await worker.fetch(new Request("http://payments/payments/payout-accounts/runner:gig", {
+      headers: internalHeaders("runner:gig", "runner"),
+    }));
+    expect(((await participantRead.json()) as { accountNumber: string }).accountNumber).toBe("******0031");
+  });
+
   it("allows a runner to manage only their own payout account", async () => {
     const accounts = new InMemoryPayoutAccountStore();
     const worker = secureAppWith(accounts);

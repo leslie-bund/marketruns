@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { router } from "expo-router";
-import { Alert, Pressable, Text, View } from "react-native";
+import { Alert, Text, View } from "react-native";
 import type { CartQuote, Delivery } from "@market-runs/proto";
 import {
   ApiError,
@@ -20,9 +20,10 @@ import {
   type PaymentAttempt,
 } from "../../src/api";
 import { checkoutRecoveryRunId } from "../../src/features/buyer/checkout-recovery";
+import { rememberAuctionCart } from "../../src/features/buyer/auction-cart";
 import { FlutterwavePayButton } from "../../src/features/buyer/payment";
 import { receiverSelection } from "../../src/features/run";
-import { Button, Card, Field, Label, Page, Pill, Section, colors, money, s } from "../../src/ui";
+import { Button, Card, ComboBox, Field, KeyValue, Label, OptionGroup, Page, Pill, Section, colors, money, s } from "../../src/ui";
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -42,6 +43,7 @@ export default function Checkout() {
   const { payment, loading: paymentLoading, saveAttempt, clear: clearPayment } = useCheckoutPayment(cartId);
   const [kind, setKind] = useState<"plus-code" | "muster-point">("plus-code");
   const [code, setCode] = useState("");
+  const [proposedPrice, setProposedPrice] = useState("");
   const [muster, setMuster] = useState("");
   const [receiverKind, setReceiverKind] = useState<"buyer" | "designated">("buyer");
   const [receiverName, setReceiverName] = useState("");
@@ -54,13 +56,22 @@ export default function Checkout() {
   const [checkoutProblem, setCheckoutProblem] = useState<string | null>(null);
   const recoveryStarted = useRef(new Set<string>());
 
+  useEffect(() => {
+    if (accepted && cartId) void rememberAuctionCart(accepted.runId, cartId);
+  }, [accepted?.runId, cartId]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const buyerId = getActiveParticipant()?.id ?? "";
   const attempts = useMemo(() => payment?.attempts ?? [], [payment]);
   const heldAttempts = attempts.filter((attempt) => attempt.stage === "held");
   const heldRefs = heldAttempts.map((attempt) => attempt.txRef);
   const heldKobo = heldAttempts.reduce((sum, attempt) => sum + (attempt.holdAmountKobo ?? attempt.amountKobo), 0);
   const activeAttempt = attempts.find((attempt) => attempt.stage !== "held") ?? null;
-  const outstandingKobo = quote ? Math.max(0, quote.totalKobo - heldKobo) : 0;
+  const proposedDeliveryPriceKobo = kind === "plus-code" && /^\d+(\.\d{0,2})?$/.test(proposedPrice.trim())
+    ? Math.round(Number(proposedPrice.trim()) * 100)
+    : undefined;
+  const collectionDeliveryKobo = kind === "plus-code" ? proposedDeliveryPriceKobo ?? quote?.deliveryKobo ?? 0 : quote?.deliveryKobo ?? 0;
+  const collectionTotalKobo = quote ? quote.goodsKobo + collectionDeliveryKobo : 0;
+  const outstandingKobo = quote ? Math.max(0, collectionTotalKobo - heldKobo) : 0;
   const musterPoints = options.data?.musterPoints ?? [];
 
   const delivery = (): Delivery => kind === "plus-code"
@@ -76,6 +87,10 @@ export default function Checkout() {
   const deliveryValid = (): boolean => {
     if (kind === "plus-code" && (!code.trim() || !code.includes("+"))) {
       Alert.alert("Enter a Plus Code", "Delivery requires an explicit Open Location Code.");
+      return false;
+    }
+    if (kind === "plus-code" && proposedPrice.trim() && (proposedDeliveryPriceKobo === undefined || !Number.isSafeInteger(proposedDeliveryPriceKobo))) {
+      Alert.alert("Check the delivery price", "Enter a non-negative Naira amount with at most two decimal places.");
       return false;
     }
     if (kind === "muster-point" && (!muster || !musterPoints.includes(muster))) {
@@ -97,6 +112,7 @@ export default function Checkout() {
     try {
       const result = await quoteCart(delivery());
       if (!validQuote(result, cartId)) throw new Error("The server returned an invalid quote; no payment was started.");
+      if (kind === "plus-code" && !proposedPrice.trim()) setProposedPrice((result.deliveryKobo / 100).toFixed(2));
       setQuote(result);
       return result;
     } catch (error) {
@@ -166,6 +182,7 @@ export default function Checkout() {
   const recoverCheckout = async (error: unknown, beforeNavigate?: () => Promise<void>): Promise<boolean> => {
     const runId = checkoutRecoveryRunId(error);
     if (!runId) return false;
+    if (cartId) await rememberAuctionCart(runId, cartId);
     await recordRunId(getActiveMarket(), runId);
     if (beforeNavigate) await beforeNavigate();
     router.replace({ pathname: "/buyer/run", params: { runId } });
@@ -181,6 +198,7 @@ export default function Checkout() {
       const result = await checkout(delivery(), refs[0], receiverSelection(receiverKind, receiverName), {
         quoteId: quote.quoteId,
         paymentRefs: refs.slice(1),
+        ...(kind === "plus-code" && proposedDeliveryPriceKobo !== undefined ? { proposedDeliveryPriceKobo } : {}),
       });
       await clearPayment();
       setAccepted({
@@ -225,45 +243,43 @@ export default function Checkout() {
   };
 
   if (cart.error) {
-    return <Page eyebrow="ONE RUNNER · ONE MARKET" title="Checkout"><Card><Text style={s.body}>Could not load your cart: {cart.error}</Text><Button title="Retry" onPress={cart.refresh} /></Card></Page>;
+    return <Page title="Checkout"><Card><Text style={s.body}>Could not load your cart: {cart.error}</Text><Button title="Retry" onPress={cart.refresh} /></Card></Page>;
   }
 
   return (
-    <Page eyebrow="ONE RUNNER · ONE MARKET" title="Checkout">
+    <Page title="Checkout">
       <Section title="Delivery">
-        <View style={{ flexDirection: "row", gap: 10 }}>
-          <Pressable disabled={busy} onPress={() => setKind("plus-code")} style={{ flex: 1 }}>
-            <Card style={{ borderColor: kind === "plus-code" ? colors.green : colors.line }}>
-              <Text style={{ color: colors.ink, fontWeight: "800" }}>My location</Text><Text style={s.muted}>Plus Code</Text>
-            </Card>
-          </Pressable>
-          <Pressable disabled={busy} onPress={() => setKind("muster-point")} style={{ flex: 1 }}>
-            <Card style={{ borderColor: kind === "muster-point" ? colors.green : colors.line }}>
-              <Text style={{ color: colors.ink, fontWeight: "800" }}>Muster Point</Text>
-            </Card>
-          </Pressable>
-        </View>
+        <OptionGroup
+          value={kind}
+          options={[{ value: "plus-code", label: "My location" }, { value: "muster-point", label: "Muster Point" }]}
+          onChange={setKind}
+          disabled={busy}
+        />
         {kind === "plus-code" ? (
-          <><Label>Delivery location · Plus Code only</Label><Field value={code} onChangeText={setCode} autoCapitalize="characters" placeholder="Enter your Plus Code" editable={!busy} /></>
+          <>
+            <Label>Plus Code</Label><Field value={code} onChangeText={setCode} autoCapitalize="characters" placeholder="Delivery Plus Code" editable={!busy} />
+            <Label>Proposed delivery price (₦)</Label><Field value={proposedPrice} onChangeText={setProposedPrice} keyboardType="decimal-pad" placeholder="Use routed Floor Rate" editable={!busy} />
+            {quote ? <KeyValue label="Floor Rate advice" value={money(quote.deliveryKobo)} /> : null}
+          </>
         ) : (
           <>
-            <Label>Choose a registered Muster Point</Label>
+            <Label>Muster Point</Label>
             {options.error ? <Card><Text style={s.body}>Could not load Muster Points: {options.error}</Text><Button title="Retry" secondary onPress={options.refresh} /></Card> : null}
-            {!options.error && musterPoints.length === 0 ? <Text style={s.muted}>{options.data ? "No registered Muster Points are available." : "Loading registered Muster Points…"}</Text> : null}
-            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-              {musterPoints.map((point) => <Pressable key={point} disabled={busy} onPress={() => setMuster(point)}><Pill active={muster === point}>{point}</Pill></Pressable>)}
-            </View>
+            {!options.error && musterPoints.length === 0 ? <Text style={s.muted}>{options.data ? "No Muster Points available." : "Loading Muster Points…"}</Text> : null}
+            {musterPoints.length > 0 ? <ComboBox value={muster} options={musterPoints.map((point) => ({ value: point, label: point }))} placeholder="Choose a Muster Point" onChange={setMuster} disabled={busy} /> : null}
           </>
         )}
       </Section>
 
       <Section title="Receiver">
-        <View style={{ flexDirection: "row", gap: 10 }}>
-          <Pressable disabled={busy} onPress={() => setReceiverKind("buyer")} style={{ flex: 1 }}><Card style={{ borderColor: receiverKind === "buyer" ? colors.green : colors.line }}><Text style={{ color: colors.ink, fontWeight: "800" }}>Me</Text></Card></Pressable>
-          <Pressable disabled={busy} onPress={() => setReceiverKind("designated")} style={{ flex: 1 }}><Card style={{ borderColor: receiverKind === "designated" ? colors.green : colors.line }}><Text style={{ color: colors.ink, fontWeight: "800" }}>Someone else</Text></Card></Pressable>
-        </View>
-        {receiverKind === "designated" ? <><Label>Designated receiver's name</Label><Field value={receiverName} onChangeText={setReceiverName} placeholder="Receiver's name" editable={!busy} /></> : null}
-        <Text style={s.muted}>Share the 6-digit code only with the person receiving the order.</Text>
+        <OptionGroup
+          value={receiverKind}
+          options={[{ value: "buyer", label: "Me" }, { value: "designated", label: "Someone else" }]}
+          onChange={setReceiverKind}
+          disabled={busy}
+        />
+        {receiverKind === "designated" ? <><Label>Receiver name</Label><Field value={receiverName} onChangeText={setReceiverName} placeholder="Full name" editable={!busy} /></> : null}
+        <Text style={s.muted}>Only the receiver should use the 6-digit delivery code.</Text>
       </Section>
 
       {paymentProblem ? <Card style={{ borderColor: colors.orange }}><Text style={s.body}>{paymentProblem}</Text>{activeAttempt?.stage === "confirmation-unknown" ? <Button title={busy ? "Confirming…" : "Retry payment confirmation"} disabled={busy} onPress={() => void confirmAttempt(activeAttempt)} /> : null}</Card> : null}
@@ -272,29 +288,27 @@ export default function Checkout() {
 
       {accepted ? (
         <Card style={{ backgroundColor: "#EAF1E7" }}>
-          <Pill active>{accepted.runnerId ? "RUNNER CLAIMED" : "AWAITING RUNNER"} · FLOOR RATE {money(accepted.floorRateKobo)}</Pill>
+          <Pill active>{accepted.runnerId ? "RUNNER ASSIGNED" : "AWAITING RUNNER"}</Pill>
           <Text style={{ color: colors.ink, fontWeight: "800", fontSize: 17 }}>Run confirmed</Text>
-          <Text style={s.body}>{accepted.runnerId ? "A runner has claimed this Run." : "Your Run is waiting for an internal runner to claim it."}</Text>
-          {accepted.deliveryCode ? <Text style={{ color: colors.ink, fontWeight: "900", fontSize: 28, letterSpacing: 6 }}>Delivery code · {accepted.deliveryCode}</Text> : null}
-          <Button title="Track your Run" onPress={() => router.replace({ pathname: "/buyer/run", params: { runId: accepted.runId } })} />
-          <Button title="Back to start" secondary onPress={() => router.replace("/")} />
+          <KeyValue label="Floor Rate" value={money(accepted.floorRateKobo)} />
+          {accepted.deliveryCode ? <KeyValue label="Delivery code" value={accepted.deliveryCode} strong /> : null}
+          <Button title="Track Run" onPress={() => router.replace({ pathname: "/buyer/run", params: { runId: accepted.runId } })} />
         </Card>
       ) : (
         <>
-          <Card style={{ backgroundColor: "#EAF1E7" }}>
-            <Text style={{ color: colors.ink, fontWeight: "800" }}>Order summary</Text>
-            {quote ? <>
-              <View style={s.divider} />
-              <View style={s.row}><Text style={s.body}>Products</Text><Text style={{ color: colors.ink, fontWeight: "800" }}>{money(quote.goodsKobo)}</Text></View>
-              <View style={s.row}><Text style={s.body}>Delivery (server quote)</Text><Text style={{ color: colors.ink, fontWeight: "800" }}>{money(quote.deliveryKobo)}</Text></View>
-              <View style={s.row}><Text style={{ color: colors.ink, fontWeight: "800" }}>Quoted total</Text><Text style={{ color: colors.green, fontWeight: "900", fontSize: 17 }}>{money(quote.totalKobo)}</Text></View>
-              {heldKobo > 0 ? <View style={s.row}><Text style={s.body}>Confirmed holds</Text><Text style={{ color: colors.ink, fontWeight: "800" }}>{money(heldKobo)}</Text></View> : null}
-            </> : null}
-          </Card>
+          {quote ? <Card>
+            <Text style={{ color: colors.ink, fontWeight: "800" }}>Cart summary</Text>
+            <View style={s.divider} />
+            <KeyValue label="Products" value={money(quote.goodsKobo)} />
+            <KeyValue label={kind === "plus-code" ? "Proposed delivery" : "Delivery"} value={money(collectionDeliveryKobo)} />
+            {kind === "muster-point" && quote.deliveryPricing?.platformDeliveryFundingKobo ? <KeyValue label="Platform-funded delivery" value={money(quote.deliveryPricing.platformDeliveryFundingKobo)} /> : null}
+            <KeyValue label="Total" value={money(collectionTotalKobo)} strong />
+            {heldKobo > 0 ? <KeyValue label="Confirmed holds" value={money(heldKobo)} /> : null}
+          </Card> : null}
 
-          {!cartId || !cart.data ? <Card><Text style={s.body}>{cartId ? "Loading cart…" : "Your cart is empty — accept a product before checkout."}</Text>{cartId ? <Button title="Retry" secondary onPress={cart.refresh} /> : null}</Card> : null}
+          {!cartId || !cart.data ? <Card><Text style={s.body}>{cartId ? "Loading Cart…" : "Cart empty"}</Text>{cartId ? <Button title="Retry" secondary onPress={cart.refresh} /> : null}</Card> : null}
 
-          {paymentsConfigured && cartId && !quote ? <Button title={quoteBusy ? "Getting routed quote…" : heldRefs.length > 0 ? "Refresh quote (payment confirmed)" : "Get secure payment quote"} disabled={quoteBusy || busy || paymentLoading} onPress={() => void requestQuote()} /> : null}
+          {paymentsConfigured && cartId && !quote ? <Button title={quoteBusy ? "Getting quote…" : heldRefs.length > 0 ? "Refresh quote" : "Get payment quote"} disabled={quoteBusy || busy || paymentLoading} onPress={() => void requestQuote()} /> : null}
 
           {paymentsConfigured && quote && outstandingKobo > 0 && activeAttempt ? (
             <FlutterwavePayButton
@@ -314,7 +328,7 @@ export default function Checkout() {
             />
           ) : null}
 
-          {paymentsConfigured && quote && outstandingKobo === 0 && heldRefs.length > 0 ? <Button title={busy ? "Confirming…" : "Complete checkout (payment confirmed)"} disabled={busy || quoteBusy} onPress={() => void finishCheckout()} /> : null}
+          {paymentsConfigured && quote && outstandingKobo === 0 && heldRefs.length > 0 ? <Button title={busy ? "Confirming…" : "Complete checkout"} disabled={busy || quoteBusy} onPress={() => void finishCheckout()} /> : null}
           {!paymentsConfigured ? <Button title={busy ? "Confirming…" : "Confirm checkout"} disabled={busy || !cartId || !cart.data} onPress={() => void finishUnpaid()} /> : null}
         </>
       )}
@@ -326,7 +340,7 @@ export default function Checkout() {
     setBusy(true);
     setCheckoutProblem(null);
     try {
-      const result = await checkout(delivery(), undefined, receiverSelection(receiverKind, receiverName));
+      const result = await checkout(delivery(), undefined, receiverSelection(receiverKind, receiverName), kind === "plus-code" && proposedDeliveryPriceKobo !== undefined ? { proposedDeliveryPriceKobo } : {});
       setAccepted({ runId: result.runId, floorRateKobo: result.floorRateKobo, runnerId: result.runnerId, ...(result.deliveryCode ? { deliveryCode: result.deliveryCode } : {}) });
     } catch (error) {
       if (await recoverCheckout(error)) return;

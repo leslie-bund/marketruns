@@ -17,7 +17,8 @@ const roleGate = read("src/features/transaction-role.tsx");
 
 test("pending KYC persists and polls the same participant instead of minting another id", () => {
   assert.match(kyc, /participantId: pending\.id/);
-  assert.match(kyc, /await setActiveParticipant\(participant\);[\s\S]*kycStatus === "pending"/);
+  assert.match(kyc, /await setActiveParticipant\(participant\);[\s\S]*participant\.kycStatus !== "verified"[\s\S]*participant\.kycStatus !== "pending"/);
+  assert.match(kyc, /setPendingEnrollment\(/);
   assert.match(kyc, /setInterval\(\(\) => \{ void resumeRef\.current\(true\); \}/);
   assert.match(client, /participantId: input\.participantId \?\? newId\("participant"\)/);
   assert.doesNotMatch(kyc, /kycStatus === "pending"[\s\S]{0,250}kycStatus = "verified"/);
@@ -33,7 +34,7 @@ test("local expiry and every authenticated 401 clear the cached session", () => 
 });
 
 test("identity changes clear sessions and stores are participant+market scoped", () => {
-  assert.match(participant, /cache\?\.id !== participant\?\.id\) await clearSession\(\)/);
+  assert.match(participant, /cache\?\.id !== minimized\?\.id\) await clearSession\(\)/);
   assert.match(store, /storageKey = \(owner: string, market: string\)/);
   assert.match(store, /store\.sellerParticipantId === owner/);
   assert.doesNotMatch(store, /DEMO_OWNER|LEGACY_STORAGE_KEY/);

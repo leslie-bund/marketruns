@@ -9,7 +9,13 @@ function view(row: Notification): Notification {
 /** Deterministic in-memory store for unit/sandbox tests; production uses Drizzle/Postgres. */
 export class MemoryNotificationStore implements NotificationStore {
   readonly notifications = new Map<string, Notification>();
-  readonly outbox = new Map<string, OutboxRow & { lastError?: string; providerRef?: string; availableAt?: Date }>();
+  readonly outbox = new Map<string, OutboxRow & { lastError?: string; providerRef?: string }>();
+
+  constructor(private readonly opsRecipientIds: string[] = []) {}
+
+  async activeOpsRecipientIds(): Promise<string[]> {
+    return [...new Set(this.opsRecipientIds)];
+  }
 
   async ingest(drafts: NotificationDraft[]): Promise<Notification[]> {
     const result: Notification[] = [];
@@ -36,7 +42,7 @@ export class MemoryNotificationStore implements NotificationStore {
       for (const channel of channels) {
         const id = `outbox:${row.id}:${channel}`;
         if (!this.outbox.has(id)) {
-          this.outbox.set(id, { id, notificationId: row.id, channel, status: "pending", attempts: 0 });
+          this.outbox.set(id, { id, notificationId: row.id, channel, status: "pending", attempts: 0, availableAt: new Date(draft.occurredAt) });
         }
       }
       result.push(view(row));
@@ -69,7 +75,7 @@ export class MemoryNotificationStore implements NotificationStore {
   }
 
   async pendingOutbox(notificationId: string): Promise<OutboxRow[]> {
-    return [...this.outbox.values()].filter((row) => row.notificationId === notificationId && row.status === "pending");
+    return [...this.outbox.values()].filter((row) => row.notificationId === notificationId && row.status === "pending").map((row) => ({ ...row, availableAt: new Date(row.availableAt) }));
   }
 
   async recordOutbox(id: string, result: OutboxResult): Promise<void> {
@@ -82,6 +88,5 @@ export class MemoryNotificationStore implements NotificationStore {
     if (result.providerRef !== undefined) row.providerRef = result.providerRef;
     else delete row.providerRef;
     if (result.availableAt !== undefined) row.availableAt = result.availableAt;
-    else delete row.availableAt;
   }
 }

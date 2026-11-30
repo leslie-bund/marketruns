@@ -1,4 +1,4 @@
-/** Shared formatting helpers for the run/trip surfaces. */
+/** Shared formatting helpers for Run surfaces. */
 
 export function formatDuration(seconds: number): string {
   return seconds < 90 ? `${Math.round(seconds)}s` : `${Math.round(seconds / 60)} min`;

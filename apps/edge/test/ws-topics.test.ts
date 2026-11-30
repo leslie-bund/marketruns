@@ -124,6 +124,11 @@ describe("topic-filtered broadcast on the market scope", () => {
     await waitFor(legacy, "store.recorded");
     await expectSilent(seller, "store.recorded");
 
+    await registerStore("topic-store-1", market);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(configWatcher.events.filter((event) => event.type === "store.recorded")).toHaveLength(1);
+    expect(legacy.events.filter((event) => event.type === "store.recorded")).toHaveLength(1);
+
     seller.ws.close();
     configWatcher.ws.close();
     legacy.ws.close();

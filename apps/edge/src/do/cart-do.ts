@@ -1,8 +1,8 @@
 import { DurableObject } from "cloudflare:workers";
 import { TelemetryReporter } from "./telemetry.js";
 import { cartDeadline, floorRate, plusCodeToLocation } from "@market-runs/domain";
-import type { Cart, CartQuoteRequest, CheckoutRequested, Delivery, GeoPointValue, PaymentHoldView, Product, ServerEvent } from "@market-runs/proto";
-import { CartQuoteRequestSchema, PaymentHoldViewSchema } from "@market-runs/proto";
+import type { Cart, CartQuoteRequest, CheckoutRequested, Delivery, GeoPointValue, MusterPointSnapshot, PaymentHoldView, Product, RunDeliveryPricing, ServerEvent } from "@market-runs/proto";
+import { CartQuoteRequestSchema, PaymentHoldViewSchema, TRIP_AUCTION_EXPIRY_MS } from "@market-runs/proto";
 import type { Env } from "../config/env.js";
 import {
   acceptHibernatedWebSocket,
@@ -30,6 +30,7 @@ import { routeTrip } from "./routing.js";
 import type { TripRoute } from "./routing.js";
 import { cartIdForBuyer, runIdForCart } from "../config/ids.js";
 import { paymentsAuthConfigured, paymentsServiceHeaders } from "../config/payments-auth.js";
+import { coreRegistry } from "../registry/index.js";
 
 /** Dev default for the payments worker; override with PAYMENTS_URL. */
 const PAYMENTS_URL_DEFAULT = "http://localhost:8790";
@@ -66,7 +67,14 @@ interface CartEntry {
   market: string;
 }
 
+function checkoutStopKey(product: Product): string {
+  return product.storeId !== undefined
+    ? `store:${product.storeId}`
+    : `legacy:${JSON.stringify([product.sellerName, product.exchangePoint])}`;
+}
+
 interface StopOrderEntry {
+  key: string;
   sellerName: string;
   exchangePoint: string;
   storeId?: string;
@@ -86,6 +94,8 @@ interface CartPricing {
   trip: TripRoute | null;
   goodsKobo: number;
   floorRateKobo: number;
+  deliveryPricing?: RunDeliveryPricing;
+  musterPoint?: MusterPointSnapshot;
 }
 
 interface StoredCartQuote extends CartPricing {
@@ -230,8 +240,10 @@ export class CartDO extends DurableObject<Env> {
       cartId: state.cartId,
       delivery: input.delivery,
       goodsKobo: pricing.goodsKobo,
-      deliveryKobo: pricing.floorRateKobo,
-      totalKobo: pricing.goodsKobo + pricing.floorRateKobo,
+      deliveryKobo: pricing.deliveryPricing?.buyerDeliveryChargeKobo ?? pricing.floorRateKobo,
+      totalKobo: pricing.goodsKobo + (pricing.deliveryPricing?.buyerDeliveryChargeKobo ?? pricing.floorRateKobo),
+      ...(pricing.deliveryPricing ? { deliveryPricing: pricing.deliveryPricing } : {}),
+      ...(pricing.musterPoint ? { musterPoint: pricing.musterPoint } : {}),
       expiresAt,
     });
   }
@@ -242,6 +254,9 @@ export class CartDO extends DurableObject<Env> {
     const marketStub = this.env.MARKET_DO.get(this.env.MARKET_DO.idFromName(this.state.market));
     const config = await this.marketConfig(marketStub);
     if (config instanceof Response) return config;
+    const registered = await coreRegistry(this.env).listMusterPoints(this.state.market);
+    const names = registered.filter((point) => point.active).map((point) => point.name);
+    if (names.length > 0 || this.env.ALLOW_HEADER_AUTH !== "true") return jsonResponse({ musterPoints: names });
     return jsonResponse({ musterPoints: config.geo?.musterPoints.map((point) => point.name) ?? [] });
   }
 
@@ -256,8 +271,10 @@ export class CartDO extends DurableObject<Env> {
     const stopOrder: StopOrderEntry[] = [];
     for (const entry of state.entries) {
       const product = entry.product;
-      if (!stopOrder.some((stop) => stop.sellerName === product.sellerName && stop.exchangePoint === product.exchangePoint)) {
+      const key = checkoutStopKey(product);
+      if (!stopOrder.some((stop) => stop.key === key)) {
         stopOrder.push({
+          key,
           sellerName: product.sellerName,
           exchangePoint: product.exchangePoint,
           ...(product.storeId ? { storeId: product.storeId } : {}),
@@ -266,7 +283,42 @@ export class CartDO extends DurableObject<Env> {
       }
     }
 
-    const geography = this.resolveGeography(stopOrder, delivery, config);
+    let musterPoint: MusterPointSnapshot | undefined;
+    if (delivery.kind === "muster-point") {
+      const registry = coreRegistry(this.env);
+      const registered = delivery.musterPointId
+        ? await registry.musterPoint(delivery.musterPointId)
+        : (await registry.listMusterPoints(state.market)).find((point) => point.name.toLowerCase() === delivery.name.toLowerCase());
+      if (registered && (!registered.active || registered.marketId !== state.market)) {
+        return refusal("muster-point-unavailable", "the selected Muster Point is not active in this Market");
+      }
+      if (registered) {
+        const policy = await registry.marketMusterPolicy(state.market);
+        musterPoint = {
+          pointId: registered.id,
+          marketId: registered.marketId,
+          name: registered.name,
+          location: registered.location,
+          chargePolicy: registered.chargePolicyOverride ?? policy?.defaultChargePolicy ?? "buyer",
+          collectionInstructions: registered.collectionInstructions,
+        };
+      } else if (this.env.ALLOW_HEADER_AUTH === "true") {
+        const legacy = config.geo?.musterPoints.find((point) => point.name.toLowerCase() === delivery.name.toLowerCase());
+        if (legacy) {
+          musterPoint = {
+            pointId: delivery.musterPointId ?? `legacy:${state.market}:${legacy.name}`,
+            marketId: state.market,
+            name: legacy.name,
+            location: legacy,
+            chargePolicy: "buyer",
+            collectionInstructions: "Present the buyer collection challenge to point staff.",
+          };
+        }
+      }
+      if (!musterPoint) return refusal("muster-point-unresolved", "Checkout requires an active registered Muster Point and its charge policy");
+    }
+
+    const geography = await this.resolveGeography(stopOrder, delivery, config, musterPoint);
     if (!geography && this.env.ALLOW_HEADER_AUTH !== "true") {
       return refusal("location-unresolved", "Checkout geography is unresolved. Ops must configure the market center, every exchange point, and this buyer destination; the market center is never a fallback.");
     }
@@ -275,6 +327,14 @@ export class CartDO extends DurableObject<Env> {
       ...config.floorRate,
       ...(trip ? { distanceMeters: trip.distanceMeters, estimatedDurationMs: trip.durationSeconds * 1000 } : {}),
     });
+    const deliveryMarginKobo = Math.min(config.settlement.deliveryMarginKobo, floorRateKobo);
+    const deliveryPricing: RunDeliveryPricing | undefined = musterPoint === undefined ? undefined : {
+      runnerDeliveryBasisKobo: floorRateKobo,
+      buyerDeliveryChargeKobo: musterPoint.chargePolicy === "buyer" ? floorRateKobo : 0,
+      platformDeliveryFundingKobo: musterPoint.chargePolicy === "platform" ? floorRateKobo : 0,
+      deliveryMarginKobo,
+      netRunnerPayableKobo: floorRateKobo - deliveryMarginKobo,
+    };
     return {
       config,
       stopOrder,
@@ -282,6 +342,8 @@ export class CartDO extends DurableObject<Env> {
       trip,
       goodsKobo: state.entries.reduce((sum, entry) => sum + entry.product.priceKobo, 0),
       floorRateKobo,
+      ...(deliveryPricing ? { deliveryPricing } : {}),
+      ...(musterPoint ? { musterPoint } : {}),
     };
   }
 
@@ -329,6 +391,9 @@ export class CartDO extends DurableObject<Env> {
     if (state.buyerId !== undefined && state.buyerId !== "buyer:anonymous" && command.buyerId !== undefined && command.buyerId !== state.buyerId) {
       return conflict(`cart ${state.cartId} belongs to ${state.buyerId}; ${command.buyerId} cannot check it out`);
     }
+    if (command.delivery.kind === "muster-point" && command.proposedDeliveryPriceKobo !== undefined) {
+      return conflict("Muster Point Runs use their routed Floor Rate, not a buyer-proposed auction price");
+    }
     const now = this.now();
     if (state.firstAcceptedAt === undefined || state.deadline === undefined) {
       return conflict("cart has no acceptance clock");
@@ -370,7 +435,7 @@ export class CartDO extends DurableObject<Env> {
       if (calculated instanceof Response) return calculated;
       pricing = calculated;
     }
-    const { config, stopOrder, geography, trip, floorRateKobo } = pricing;
+    const { config, stopOrder, geography, trip, floorRateKobo, deliveryPricing, musterPoint } = pricing;
 
     const stops = stopOrder.map((stop, index) => ({
       sellerName: stop.sellerName,
@@ -378,7 +443,7 @@ export class CartDO extends DurableObject<Env> {
       ...(stop.sellerParticipantId ? { sellerParticipantId: stop.sellerParticipantId } : {}),
       exchangePoint: stop.exchangePoint,
       shopItems: state.entries
-        .filter((entry) => entry.product.sellerName === stop.sellerName && entry.product.exchangePoint === stop.exchangePoint)
+        .filter((entry) => checkoutStopKey(entry.product) === stop.key)
         .map((entry) => entry.product.shopItem),
       status: (index === 0 ? "next" : "upcoming") as "next" | "upcoming",
       ...(trip?.legs[index]
@@ -387,13 +452,15 @@ export class CartDO extends DurableObject<Env> {
       ...(geography ? { location: geography.stopLocations[index]! } : {}),
     }));
 
-    // Seller participant ids resolve payout accounts; display names remain legacy dev fallbacks.
-    const legs: Array<{ sellerId: string; amountKobo: number }> = [];
+    // Seller participant ids resolve payout accounts; Store ids independently
+    // key stop completion. Display names remain the legacy fallback for both.
+    const legs: Array<{ sellerId: string; amountKobo: number; storeId?: string }> = [];
     for (const entry of state.entries) {
       const sellerId = entry.product.sellerParticipantId ?? entry.product.sellerName;
-      const leg = legs.find((candidate) => candidate.sellerId === sellerId);
+      const storeId = entry.product.storeId;
+      const leg = legs.find((candidate) => candidate.sellerId === sellerId && candidate.storeId === storeId);
       if (leg) leg.amountKobo += entry.product.priceKobo;
-      else legs.push({ sellerId, amountKobo: entry.product.priceKobo });
+      else legs.push({ sellerId, amountKobo: entry.product.priceKobo, ...(storeId !== undefined ? { storeId } : {}) });
     }
 
     // The buyer is the checkout caller, falling back to the cart's recorded owner.
@@ -404,6 +471,8 @@ export class CartDO extends DurableObject<Env> {
     // references are exact top-ups after a reroute/shortfall, never re-charges
     // of an existing hold. The gate only reads and binds verified holds.
     const paymentRefs = [...new Set([...(command.paymentRef ? [command.paymentRef] : []), ...(command.paymentRefs ?? [])])];
+    const verifiedHolds = new Map<string, PaymentHoldView>();
+    let heldKobo: number | undefined;
     if (paymentsRequired(this.env.PAYMENTS_REQUIRED)) {
       if (paymentRefs.length === 0) {
         return refusal(
@@ -411,11 +480,15 @@ export class CartDO extends DurableObject<Env> {
           "checkout requires a confirmed payment hold — confirm the charge and pass its txRef as paymentRef",
         );
       }
-      const checkoutTotalKobo = legs.reduce((sum, leg) => sum + leg.amountKobo, 0) + floorRateKobo;
-      let heldKobo = 0;
+      const checkoutDeliveryKobo = command.delivery.kind === "plus-code"
+        ? command.proposedDeliveryPriceKobo ?? floorRateKobo
+        : deliveryPricing?.buyerDeliveryChargeKobo ?? floorRateKobo;
+      const checkoutTotalKobo = legs.reduce((sum, leg) => sum + leg.amountKobo, 0) + checkoutDeliveryKobo;
+      heldKobo = 0;
       for (const paymentRef of paymentRefs) {
         const hold = await this.verifyCheckoutHold(paymentRef, { cartId: state.cartId, buyerId });
         if (hold instanceof Response) return hold;
+        verifiedHolds.set(paymentRef, hold);
         heldKobo += hold.amountKobo;
       }
       if (heldKobo < checkoutTotalKobo) {
@@ -430,11 +503,19 @@ export class CartDO extends DurableObject<Env> {
     }
 
     const runId = runIdForCart(state.cartId);
+    const runKind = command.delivery.kind === "muster-point" ? "muster-point" as const : "buyer-location" as const;
+    const legacyAssigned = runKind === "buyer-location" && this.env.ALLOW_HEADER_AUTH === "true";
     const run = {
       id: runId,
       market: state.market,
-      status: (this.env.ALLOW_HEADER_AUTH === "true" ? "assigned" : "unassigned") as "assigned" | "unassigned",
+      status: (legacyAssigned ? "assigned" : "unassigned") as "assigned" | "unassigned",
+      kind: runKind,
       floorRateKobo,
+      ...(deliveryPricing ? { deliveryPricing } : {}),
+      ...(musterPoint ? { musterPoint } : {}),
+      ...(runKind === "buyer-location" && !legacyAssigned
+        ? { auctionExpiresAt: Math.min(now + TRIP_AUCTION_EXPIRY_MS, config.closeAt) }
+        : {}),
       delivery: command.delivery,
       receiver: command.receiver,
       delegatedByParticipantId: buyerId,
@@ -448,11 +529,22 @@ export class CartDO extends DurableObject<Env> {
       },
     };
 
-    // Production runs wait for an atomic pool claim. The explicit header-auth
-    // demo posture retains its seeded internal runner so existing rehearsals
-    // can drive the complete trip without casting a separate pool member.
-    const runnerId = this.env.ALLOW_HEADER_AUTH === "true" ? "runner:internal" : null;
+    // Buyer-location demos retain their seeded runner. Production buyer-location
+    // Runs await explicit auction selection; every Muster Run awaits acceptance.
+    const runnerId = legacyAssigned ? "runner:internal" : null;
     const sellerParticipantIds = [...new Set(state.entries.flatMap((entry) => entry.product.sellerParticipantId ? [entry.product.sellerParticipantId] : []))];
+    // Bind verified holds before exposing a live Run. Expiry and refunds can then
+    // discover only real bound buyer funds; a bind failure leaves checkout retryable.
+    if (paymentsRequired(this.env.PAYMENTS_REQUIRED)) {
+      for (const paymentRef of paymentRefs) {
+        const verified = verifiedHolds.get(paymentRef)!;
+        if (verified.runId === runId) continue;
+        if (verified.runId !== null) return refusal("payment-hold-mismatch", "the hold is bound to a different Run");
+        const bindFailure = await this.bindHoldToRun(paymentRef, runId);
+        if (bindFailure) return bindFailure;
+      }
+    }
+
     const runStub = this.env.RUN_DO.get(this.env.RUN_DO.idFromName(runId));
     const seeded = await runStub.fetch(
       internalPost(
@@ -464,6 +556,9 @@ export class CartDO extends DurableObject<Env> {
           buyerId,
           runnerId,
           ...(sellerParticipantIds.length > 0 ? { sellerParticipantIds } : {}),
+          ...(heldKobo !== undefined ? { buyerHoldKobo: heldKobo } : {}),
+          ...(command.proposedDeliveryPriceKobo !== undefined ? { proposedDeliveryPriceKobo: command.proposedDeliveryPriceKobo } : {}),
+          paymentRefs,
         },
         correlation.headers !== undefined ? new Headers(correlation.headers) : undefined,
       ),
@@ -476,25 +571,23 @@ export class CartDO extends DurableObject<Env> {
       return errorResponse(502, "bad-run-response", "run did not issue a delivery code");
     }
 
-    // Bind every contributing hold to the run (gated checkouts only). A missed
-    // bind is recoverable by txRef and never changes the checkout outcome.
-    if (paymentsRequired(this.env.PAYMENTS_REQUIRED)) {
-      for (const paymentRef of paymentRefs) await this.bindHoldToRun(paymentRef, runId);
-    }
-
     // Announce the live Run so the archive consumer can maintain the
     // live_runs index (admin ops dashboard). Fire-and-forget: a queue
-    // failure never blocks checkout — the index heals on run.retired.
-    // storeIds: the cart's distinct store references (Products carry the
-    // store's trading identity as sellerName — stops are per-store) so a
-    // seller can discover runs containing their products.
+    // failure never blocks checkout — the seeded RunDO re-emits it on retry
+    // and before auction/Muster assignment work.
+    // storeIds: canonical Store ids, with sellerName retained only for
+    // legacy Products, so a seller can discover runs containing their products.
     const storeIds = [...new Set(state.entries.map((entry) => entry.product.storeId ?? entry.product.sellerName))];
     const runStarted: ServerEvent = {
       type: "run.started",
       runId,
       market: state.market,
       status: run.status,
+      runKind,
       runnerId,
+      ...(deliveryPricing ? { deliveryPricing } : {}),
+      ...(musterPoint ? { musterPoint } : {}),
+      ...(run.auctionExpiresAt !== undefined ? { auctionExpiresAt: run.auctionExpiresAt } : {}),
       buyerId,
       startedAt: now,
       stopCount: stops.length,
@@ -512,6 +605,9 @@ export class CartDO extends DurableObject<Env> {
       cartId: state.cartId,
       runId,
       floorRateKobo,
+      ...(command.proposedDeliveryPriceKobo !== undefined ? { proposedDeliveryPriceKobo: command.proposedDeliveryPriceKobo } : {}),
+      ...(deliveryPricing ? { deliveryPricing } : {}),
+      ...(musterPoint ? { musterPoint } : {}),
       delivery: command.delivery,
       receiver: command.receiver,
       buyerId,
@@ -623,11 +719,10 @@ export class CartDO extends DurableObject<Env> {
     return hold.data;
   }
 
-  /** Bind a verified hold to its run (post-seed). Failures are logged, never checkout-blocking. */
-  private async bindHoldToRun(paymentRef: string, runId: string): Promise<void> {
+  /** Bind a verified hold before the Run becomes live; failures refuse a retryable checkout. */
+  private async bindHoldToRun(paymentRef: string, runId: string): Promise<Response | null> {
     if (!paymentsAuthConfigured(this.env)) {
-      console.error(JSON.stringify({ event: "payment.hold_bind_failed", paymentRef, runId, error: "payments-auth-unconfigured" }));
-      return;
+      return errorResponse(502, "payments-auth-unconfigured", "PAYMENTS_INTERNAL_TOKEN is required; checkout is not completed");
     }
     try {
       const bound = await fetch(`${this.paymentsBaseUrl()}/payments/holds/${encodeURIComponent(paymentRef)}/bind`, {
@@ -636,12 +731,13 @@ export class CartDO extends DurableObject<Env> {
         body: JSON.stringify({ runId }),
       });
       if (!bound.ok) {
-        console.error(
-          JSON.stringify({ event: "payment.hold_bind_failed", paymentRef, runId, status: bound.status }),
-        );
+        console.error(JSON.stringify({ event: "payment.hold_bind_failed", paymentRef, runId, status: bound.status }));
+        return errorResponse(502, "payment-hold-bind-failed", "the verified hold could not be bound; retry checkout");
       }
+      return null;
     } catch (error) {
       console.error(JSON.stringify({ event: "payment.hold_bind_failed", paymentRef, runId, error: String(error) }));
+      return errorResponse(502, "payment-hold-bind-failed", "the verified hold could not be bound; retry checkout");
     }
   }
 
@@ -650,11 +746,12 @@ export class CartDO extends DurableObject<Env> {
    * center) → seller stops in order → delivery. Unknown names/codes fail closed:
    * the center is a short-Plus-Code reference, never an enforcement fallback.
    */
-  private resolveGeography(
-    stopOrder: Array<{ sellerName: string; exchangePoint: string }>,
+  private async resolveGeography(
+    stopOrder: StopOrderEntry[],
     delivery: Delivery,
     config: MarketConfig,
-  ): CartGeography | null {
+    musterPoint?: MusterPointSnapshot,
+  ): Promise<CartGeography | null> {
     const geo = config.geo;
     if (!geo) return null;
     const center: GeoPointValue = geo.center;
@@ -663,11 +760,15 @@ export class CartDO extends DurableObject<Env> {
       points.find((point) => point.name === name) ??
       points.find((point) => point.name.toLowerCase() === name.toLowerCase());
 
-    const stopLocations = stopOrder.map((stop) => findPoint(geo.exchangePoints, stop.exchangePoint));
+    const registry = stopOrder.some((stop) => stop.storeId !== undefined) ? coreRegistry(this.env) : null;
+    const stopLocations = await Promise.all(stopOrder.map(async (stop) => {
+      const store = stop.storeId === undefined || registry === null ? null : await registry.store(stop.storeId);
+      return store?.pickupLocation?.location ?? findPoint(geo.exchangePoints, stop.exchangePoint);
+    }));
     if (stopLocations.some((point) => point === undefined)) return null;
 
     const deliveryLocation = delivery.kind === "muster-point"
-      ? findPoint(geo.musterPoints, delivery.name)
+      ? musterPoint?.location ?? findPoint(geo.musterPoints, delivery.name)
       : plusCodeToLocation(delivery.plusCode, center);
     if (!deliveryLocation) return null;
 

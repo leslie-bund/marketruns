@@ -10,7 +10,7 @@ import { productCaptureUrl } from "../../src/api";
 export default function SellerNegotiation() {
   const { productId } = useLocalSearchParams<{ productId: string }>();
   const thread = usePoll(() => getProduct(productId), 15000);
-  const live = useLiveEvents(`/products/${encodeURIComponent(productId)}`, () => thread.refresh(), () => thread.refresh());
+  useLiveEvents(`/products/${encodeURIComponent(productId)}`, () => thread.refresh(), () => thread.refresh());
   const [offer, setOffer] = useState("");
   const [busy, setBusy] = useState(false);
   const current = thread.data?.product ?? null;
@@ -33,10 +33,10 @@ export default function SellerNegotiation() {
   };
 
   return (
-    <Page eyebrow={`PRIVATE · 1:1 · ${live ? "LIVE" : "POLLING"}`} title={current?.shopItem ?? "Negotiation"}>
+    <Page title={current?.shopItem ?? "Negotiation"}>
       {lastMove?.by === "buyer" && current?.status !== "accepted" ? (
         <Card style={{ backgroundColor: colors.green, borderColor: colors.green }}>
-          <Text style={{ color: "white", fontWeight: "700" }}>Buyer updated the price — your turn.</Text>
+          <Text style={{ color: "white", fontWeight: "700" }}>Buyer updated the price.</Text>
         </Card>
       ) : null}
 

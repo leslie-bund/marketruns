@@ -47,7 +47,7 @@ function BuyerTabs() {
       <Tabs.Screen
         name="cart"
         options={{
-          title: "Your Cart",
+          title: "Cart",
           tabBarLabel: "Cart",
           ...badge(badges.cart),
           tabBarIcon: ({ color, size }) => <Ionicons name="cart-outline" color={color} size={size} />,

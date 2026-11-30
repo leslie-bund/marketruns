@@ -143,6 +143,54 @@ describe("profile and production secrets", () => {
     expect(store.participants.get("p-1")?.verifiedLegalName).toBe("Amina Legal Yusuf");
     expect((await call("/auth/identity/p-1/display-name", { displayName: "Attacker" }, {}, "PATCH")).status).toBe(401);
   });
+  it("issues a narrow production enrollment proof to pending, but never preverified, participants", async () => {
+    const production = makeApp({
+      IDENTITY_ENV: "production",
+      IDENTITY_INTERNAL_TOKEN: "i".repeat(32),
+      IDENTITY_SESSION_SECRET: "s".repeat(32),
+      IDENTITY_ENCRYPTION_KEY: Buffer.alloc(32).toString("base64"),
+    });
+    const pending = await production.call("/auth/enrollment-proof", {
+      participantId: "p-pending-production", role: "buyer", displayName: "Pending", kycStatus: "pending",
+    });
+    expect(pending.status).toBe(200);
+    expect((await pending.json()).kycStatus).toBe("pending");
+    expect((await production.call("/auth/enrollment-proof", {
+      participantId: "p-preverified-production", role: "buyer", displayName: "Preverified", kycStatus: "preverified",
+    })).status).toBe(403);
+  });
+
+  it("reconciles an edited display name to the core participant profile", async () => {
+    const originalFetch = globalThis.fetch;
+    const calls: Array<{ url: string; init: RequestInit | undefined }> = [];
+    globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
+      calls.push({ url: String(input), init });
+      return Response.json({ type: "participant.recorded", participant: {
+        id: "p-1", role: "buyer", displayName: "Mina", kycStatus: "verified",
+        idDocumentType: "bvn", idDocumentHash: "ab".repeat(32), markets: ["Balogun"], createdAt: Date.now(),
+      } });
+    }) as typeof fetch;
+    try {
+      const { call } = makeApp({ EDGE_URL: "https://edge.marketruns.test", IDENTITY_INTERNAL_TOKEN: "internal-token" });
+      const { res } = await enroll(call); const { session } = await res.json();
+      const changed = await call("/auth/identity/p-1/display-name", { displayName: "Mina" }, { authorization: `Bearer ${session.token}` }, "PATCH");
+      expect(changed.status).toBe(200);
+      expect(calls.map((entry) => entry.url)).toEqual(["https://edge.marketruns.test/internal/identity/profile"]);
+      expect(JSON.parse(String(calls[0]?.init?.body))).toEqual({ participantId: "p-1", displayName: "Mina" });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("refuses oversized capture bodies before biometric processing", async () => {
+    const { call } = makeApp(); const enrollmentProof = await proof(call);
+    const response = await call("/auth/face/enroll", {
+      participantId: "p-1", enrollmentProof, image: "a".repeat(16 * 1024 * 1024 + 1), livenessImages: FRAMES, consent: consent(),
+    });
+    expect(response.status).toBe(413);
+    expect((await response.json()).error).toBe("capture-too-large");
+  });
+
   it("has no production public secret fallback", async () => {
     const { call } = makeApp({ IDENTITY_ENV: "production", IDENTITY_INTERNAL_TOKEN: "token" });
     const res = await call("/auth/session/validate", { token: "anything" });

@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import type { Context } from "hono";
 import { z } from "zod";
 import { validateLocationWithinFence } from "@market-runs/domain";
-import { CONSUMER_POLICY_VERSION, ConsumerPolicyAcceptanceRequestSchema, LocationFixSchema, ProductOfferedSchema, type ProductOffered } from "@market-runs/proto";
+import { CONSUMER_POLICY_VERSION, ConsumerPolicyAcceptanceRequestSchema, KoboSchema, LocationFixSchema, ParticipantSelfResponseSchema, ParticipantSelfSchema, ProductOfferedSchema, RunSchema, type ProductOffered, type Run } from "@market-runs/proto";
 import type { Env } from "../../config/env.js";
 import { errorResponse, expectCommand, parseClientCommand, refusal } from "../../do/runtime/index.js";
 import { LEGACY_REGISTRY_NAME, participantObjectName } from "../../do/participant-do.js";
@@ -16,9 +16,10 @@ import { internalPost } from "../../do/transport.js";
 import { forwardTo } from "./markets.js";
 import { correlationHeaders } from "../middleware/request-id.js";
 import { coreRegistry } from "../../registry/index.js";
-import { requireTransactionRole } from "../middleware/participant.js";
-import { runForParticipant } from "../run-access.js";
+import { requireRunnerEligibility, requireTransactionRole } from "../middleware/participant.js";
+import { preAssignmentRunProjection, retiredRunIncludesParticipant, runForParticipant, runnerMayReadUnassignedRun } from "../run-access.js";
 import { captureObjectKey } from "../../media.js";
+import { participantInternalRunnerApplicationRoutes } from "./command.js";
 
 /**
  * The per-object scopes: /products/:productId, /carts/:cartId, /runs/:runId.
@@ -51,6 +52,48 @@ function cartStub(c: Context<{ Bindings: Env }>): DurableObjectStub {
 }
 function runStub(c: Context<{ Bindings: Env }>): DurableObjectStub {
   return c.env.RUN_DO.get(c.env.RUN_DO.idFromName(decodeURIComponent(c.req.param("runId") ?? "")));
+}
+
+type EdgeContext = Context<{ Bindings: Env }>;
+
+const AuctionOfferInput = z.object({
+  offerId: z.string().min(1),
+  runnerId: z.string().min(1).optional(),
+  deliveryPriceKobo: KoboSchema,
+}).strict();
+const AuctionSelectionInput = z.object({
+  offerId: z.string().min(1),
+  buyerId: z.string().min(1).optional(),
+  paymentRefs: z.array(z.string().min(1)).max(20).default([]),
+}).strict();
+const MusterAcceptInput = z.object({ runnerId: z.string().min(1).optional() }).strict();
+
+async function liveRun(c: EdgeContext): Promise<Run | Response> {
+  const response = await runStub(c).fetch(new Request("http://do/", { headers: correlationHeaders(c) }));
+  if (!response.ok) return response;
+  const parsed = RunSchema.safeParse((await response.json() as { run?: unknown }).run);
+  return parsed.success ? parsed.data : errorResponse(502, "bad-run-response", "run read returned an invalid projection");
+}
+
+async function musterParticipantRead(c: EdgeContext, path: "/muster" | "/muster/measurements"): Promise<Response> {
+  const who = c.get("participant");
+  if (who.role !== "buyer" && who.role !== "runner") return errorResponse(403, "forbidden", "Muster custody reads are limited to the Buyer and Runner");
+  if (who.source === "session" || who.source === "unauthenticated") {
+    const denied = await requireTransactionRole(c, who.role);
+    if (denied) return denied;
+  }
+  const runId = decodeURIComponent(c.req.param("runId") ?? "");
+  const access = await runForParticipant(c.env, runId, who);
+  if ("denied" in access) {
+    if (access.denied.status !== 404 || !(await retiredRunIncludesParticipant(c.env, runId, who, correlationHeaders(c)))) return access.denied;
+  }
+  const target = new URL(`http://do${path}`);
+  target.searchParams.set("runId", runId);
+  return runStub(c).fetch(new Request(target, { headers: correlationHeaders(c, { "x-run-id": runId, ...resolvedHeaders(c) }) }));
+}
+
+function participantRouteNotFound(c: EdgeContext): Response {
+  return errorResponse(404, "not-found", `no route: ${c.req.method} ${new URL(c.req.url).pathname}`);
 }
 
 type ProductAccess = { body: ProductOffered } | { denied: Response };
@@ -101,9 +144,17 @@ export function productsRoute(): Hono<{ Bindings: Env }> {
   return app;
 }
 
-/** /participants/:participantId — the participant registry read path. */
+async function minimizedParticipantResponse(c: Context<{ Bindings: Env }>, response: Response): Promise<Response> {
+  if (!response.ok) return response;
+  const parsed = ParticipantSelfResponseSchema.safeParse(await response.json());
+  if (!parsed.success) return errorResponse(502, "bad-participant-response", "participant read returned an invalid self-profile");
+  return c.json(parsed.data);
+}
+
+/** /participants/:participantId — self-only minimized participant registry reads. */
 export function participantsRoute(): Hono<{ Bindings: Env }> {
   const app = new Hono<{ Bindings: Env }>();
+  app.route("/:participantId/internal-runner-applications", participantInternalRunnerApplicationRoutes());
   app.post("/:participantId/consumer-policy-acceptance", async (c) => {
     const participantId = decodeURIComponent(c.req.param("participantId") ?? "");
     const who = c.get("participant");
@@ -120,22 +171,26 @@ export function participantsRoute(): Hono<{ Bindings: Env }> {
     const acceptance = await registry.acceptConsumerPolicy(participantId, parsed.data.policyVersion);
     if (!acceptance) return errorResponse(404, "not-found", "participant is unknown");
     const durable = await registry.participant(participantId);
-    return c.json({ acceptance, participant: durable });
+    if (!durable) return errorResponse(404, "not-found", "participant is unknown");
+    return c.json({ acceptance, participant: ParticipantSelfSchema.parse(durable) });
   });
-  app.all("/:participantId", async (c) => {
+  app.get("/:participantId", async (c) => {
     const participantId = decodeURIComponent(c.req.param("participantId") ?? "");
     const who = c.get("participant");
-    if (who.source === "session" && who.id !== participantId) {
+    if (who.source === "unauthenticated" || who.source === "anonymous") {
+      return errorResponse(401, "unauthorized", "a participant identity is required to read a self-profile");
+    }
+    if (who.id !== participantId) {
       return errorResponse(403, "forbidden", "participants may read only their own durable profile");
     }
     const durable = await coreRegistry(c.env).participant(participantId);
-    if (durable) return c.json({ participant: durable });
+    if (durable) return c.json({ participant: ParticipantSelfSchema.parse(durable) });
     const target = `http://do/participant/${encodeURIComponent(participantId)}`;
     const stub = c.env.PARTICIPANT_DO.get(c.env.PARTICIPANT_DO.idFromName(participantObjectName(participantId)));
     const response = await stub.fetch(new Request(target, { headers: correlationHeaders(c) }));
-    if (response.status !== 404) return response;
+    if (response.status !== 404) return minimizedParticipantResponse(c, response);
     const legacy = c.env.PARTICIPANT_DO.get(c.env.PARTICIPANT_DO.idFromName(LEGACY_REGISTRY_NAME));
-    return legacy.fetch(new Request(target, { headers: correlationHeaders(c) }));
+    return minimizedParticipantResponse(c, await legacy.fetch(new Request(target, { headers: correlationHeaders(c) })));
   });
   return app;
 }
@@ -149,6 +204,87 @@ export function cartsRoute(): Hono<{ Bindings: Env }> {
 
 export function runsRoute(): Hono<{ Bindings: Env }> {
   const app = new Hono<{ Bindings: Env }>();
+
+  app.get("/:runId/auction", async (c) => {
+    const who = c.get("participant");
+    if (who.role !== "buyer" && who.role !== "runner") return errorResponse(403, "forbidden", "Trip Auctions are limited to buyers and Runners");
+    const denied = await requireTransactionRole(c, who.role);
+    if (denied) return denied;
+    if (who.role === "buyer") {
+      const access = await runForParticipant(c.env, decodeURIComponent(c.req.param("runId")), who);
+      if ("denied" in access) return access.denied;
+    }
+    return forwardTo(c, runStub(c), "/auction");
+  });
+  const offerAuction = async (c: EdgeContext): Promise<Response> => {
+    const denied = await requireTransactionRole(c, "runner");
+    if (denied) return denied;
+    const run = await liveRun(c);
+    if (run instanceof Response) return run;
+    const ineligible = await requireRunnerEligibility(c, run.market);
+    if (ineligible) return ineligible;
+    const parsed = AuctionOfferInput.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return errorResponse(400, "invalid-body", "auction offer failed validation", { issues: parsed.error.issues });
+    const runnerId = c.get("participant").id;
+    if (parsed.data.runnerId !== undefined && parsed.data.runnerId !== runnerId) {
+      return errorResponse(403, "forbidden", "a Runner may offer only for themselves");
+    }
+    return runStub(c).fetch(internalPost("/auction/offer", {
+      offerId: parsed.data.offerId,
+      runnerId,
+      deliveryPriceKobo: parsed.data.deliveryPriceKobo,
+    }, correlationHeaders(c, resolvedHeaders(c))));
+  };
+  app.post("/:runId/auction/offer", offerAuction);
+  app.post("/:runId/auction/offers", offerAuction);
+  app.post("/:runId/auction/select", async (c) => {
+    const denied = await requireTransactionRole(c, "buyer");
+    if (denied) return denied;
+    const access = await runForParticipant(c.env, decodeURIComponent(c.req.param("runId")), c.get("participant"));
+    if ("denied" in access) return access.denied;
+    const parsed = AuctionSelectionInput.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return errorResponse(400, "invalid-body", "auction selection failed validation", { issues: parsed.error.issues });
+    const buyerId = c.get("participant").id;
+    if (parsed.data.buyerId !== undefined && parsed.data.buyerId !== buyerId) {
+      return errorResponse(403, "forbidden", "only this Run's buyer may select an offer");
+    }
+    return runStub(c).fetch(internalPost("/auction/select", {
+      offerId: parsed.data.offerId,
+      buyerId,
+      paymentRefs: parsed.data.paymentRefs,
+    }, correlationHeaders(c, resolvedHeaders(c))));
+  });
+  app.post("/:runId/muster/accept", async (c) => {
+    const denied = await requireTransactionRole(c, "runner");
+    if (denied) return denied;
+    const run = await liveRun(c);
+    if (run instanceof Response) return run;
+    const ineligible = await requireRunnerEligibility(c, run.market);
+    if (ineligible) return ineligible;
+    const parsed = MusterAcceptInput.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return errorResponse(400, "invalid-body", "Muster acceptance failed validation", { issues: parsed.error.issues });
+    const runnerId = c.get("participant").id;
+    if (parsed.data.runnerId !== undefined && parsed.data.runnerId !== runnerId) {
+      return errorResponse(403, "forbidden", "a Runner may accept only for themselves");
+    }
+    return runStub(c).fetch(internalPost("/muster/accept", { runnerId }, correlationHeaders(c, resolvedHeaders(c))));
+  });
+  app.get("/:runId/risks", async (c) => {
+    const denied = await requireTransactionRole(c, "runner");
+    if (denied) return denied;
+    const access = await runForParticipant(c.env, decodeURIComponent(c.req.param("runId")), c.get("participant"));
+    if ("denied" in access) return access.denied;
+    return forwardTo(c, runStub(c), "/risks");
+  });
+  app.get("/:runId/muster", (c) => musterParticipantRead(c, "/muster"));
+  app.get("/:runId/muster/measurements", (c) => musterParticipantRead(c, "/muster/measurements"));
+
+  app.all("/:runId/muster/receipt", participantRouteNotFound);
+  app.all("/:runId/muster/receipt/challenge", participantRouteNotFound);
+  app.all("/:runId/muster/collection", participantRouteNotFound);
+  app.all("/:runId/muster/collection/challenge", participantRouteNotFound);
+  app.all("/:runId/muster/measurements", participantRouteNotFound);
+  app.all("/:runId/telemetry", participantRouteNotFound);
 
   app.post("/:runId/claim", async (c) => {
     const denied = await requireTransactionRole(c, "runner");
@@ -197,6 +333,12 @@ export function runsRoute(): Hono<{ Bindings: Env }> {
     const handoffId = decodeURIComponent(c.req.param("handoffId"));
     const handoff = access.run.handoffs.find((candidate) => candidate.id === handoffId && candidate.type === "pickup");
     if (!handoff || who.role !== "seller") return errorResponse(403, "forbidden", "only the pickup seller may read this QR challenge");
+    const stop = handoff.storeId !== undefined
+      ? access.run.stops.find((candidate) => candidate.storeId === handoff.storeId)
+      : access.run.stops.find((candidate) => candidate.exchangePoint === handoff.exchangePoint && candidate.sellerName === handoff.counterparty);
+    if (stop?.sellerParticipantId !== who.id) {
+      return errorResponse(403, "forbidden", "only the seller who owns this pickup stop may read its QR challenge");
+    }
     const target = new URL("http://do/handoff/challenge");
     target.searchParams.set("handoffId", handoffId);
     return runStub(c).fetch(new Request(target, { headers: correlationHeaders(c) }));
@@ -268,6 +410,25 @@ export function runsRoute(): Hono<{ Bindings: Env }> {
   app.all("/:runId/ops", (c) => errorResponse(404, "not-found", `no route: ${c.req.method} ${new URL(c.req.url).pathname}`));
   app.all("/:runId/ops/*", (c) => errorResponse(404, "not-found", `no route: ${c.req.method} ${new URL(c.req.url).pathname}`));
 
+  app.get("/:runId", async (c) => {
+    const who = c.get("participant");
+    if (who.role === "runner") {
+      const denied = await requireTransactionRole(c, "runner");
+      if (denied) return denied;
+      const run = await liveRun(c);
+      if (run instanceof Response) return run;
+      if (run.runnerId === who.id) {
+        if (c.req.header("upgrade")?.toLowerCase() === "websocket") return forwardTo(c, runStub(c), "/");
+        return c.json({ run });
+      }
+      const ineligible = await runnerMayReadUnassignedRun(c.env, run, who);
+      if (ineligible) return ineligible;
+      return c.json({ run: preAssignmentRunProjection(run) });
+    }
+    const access = await runForParticipant(c.env, decodeURIComponent(c.req.param("runId")), who);
+    if ("denied" in access) return access.denied;
+    return forwardTo(c, runStub(c), "/");
+  });
   app.all("/:runId", async (c) => {
     const access = await runForParticipant(c.env, decodeURIComponent(c.req.param("runId")), c.get("participant"));
     if ("denied" in access) return access.denied;

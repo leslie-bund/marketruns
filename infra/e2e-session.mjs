@@ -187,7 +187,7 @@ const BPS = 10_000n;
  * arithmetic is exact bigint, independently of the domain implementation.
  */
 function expectedOutcome(inputs) {
-  const delivery = BigInt(inputs.deliveryPriceKobo);
+  const delivery = BigInt(inputs.runnerDeliveryBasisKobo ?? inputs.deliveryPriceKobo);
   const marginCap = BigInt(inputs.deliveryMarginKobo);
   const completed = inputs.sellers.filter((s) => s.stopCompleted);
   const goodsTotal = inputs.sellers.reduce((sum, s) => sum + BigInt(s.amountKobo), 0n);
@@ -244,7 +244,7 @@ function sameSellers(actual, expected) {
 
 /** The buyer capture is goods + delivery; both platform deductions come out of participant proceeds. */
 function capturedTotalKobo(inputs) {
-  return Number(inputs.sellers.reduce((sum, s) => sum + BigInt(s.amountKobo), 0n) + BigInt(inputs.deliveryPriceKobo));
+  return Number(inputs.sellers.reduce((sum, s) => sum + BigInt(s.amountKobo), 0n) + BigInt(inputs.buyerDeliveryChargeKobo ?? inputs.deliveryPriceKobo));
 }
 
 /** Mirrors apps/archive/src/settlement-legs.ts: the ledger identity every settlement must write. */
@@ -612,6 +612,15 @@ async function playS4(edge, tag) {
   const buyerId = `buyer:e2e-s4-${tag}`;
   const { runId } = await playToCheckout(label, edge, buyerId, S4_STORE, { kind: "muster-point", name: "Balogun Market Partner" }, { withDiscovery: false });
 
+  const accepted = await req("POST", `${edge}/runs/${encodeURIComponent(runId)}/muster/accept`, {
+    headers: { "content-type": "application/json", ...who(RUNNER_ID, "runner") },
+    body: "{}",
+  });
+  check(
+    `${label}: legacy demo Runner accepted the Muster Run`,
+    accepted.status === 200 && accepted.json?.run?.runnerId === RUNNER_ID && accepted.json?.run?.status === "assigned",
+    `HTTP ${accepted.status}: ${accepted.text}`,
+  );
   const run = await req("GET", `${edge}/runs/${encodeURIComponent(runId)}`, { headers: who(RUNNER_ID, "runner") });
   const stop = run.json?.run?.stops?.[0];
   check(`${label}: run live with its seller stop`, run.status === 200 && stop?.exchangePoint === S4_STORE.exchangePoint, `HTTP ${run.status}: ${run.text}`);

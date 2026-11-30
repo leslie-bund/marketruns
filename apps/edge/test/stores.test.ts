@@ -1,6 +1,6 @@
 import { SELF } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import { internalPost, marketStub, postIntent, readJson } from "./helpers.js";
+import { internalPost, marketStub, postIntent, productStub, readJson } from "./helpers.js";
 
 /**
  * The store registry and the market vocabulary it grows (GLOSSARY: Store,
@@ -45,6 +45,53 @@ describe("MarketDO store registry and vocabulary scoping", () => {
 
     const vocabulary = await marketStub("sr").fetch(new Request("http://do/vocabulary"));
     expect((await readJson(vocabulary)).shopItems).toEqual(["Peppers", "Rice", "Tomatoes"]);
+  });
+
+  it("binds an offer's Shop Item to the live Intent rather than the submitted offer field", async () => {
+    await postIntent("intent-shop-item-binding", "shop-item-binding");
+    const response = await productStub("product-shop-item-binding").fetch(internalPost("/offer", {
+      productId: "product-shop-item-binding",
+      intentId: "intent-shop-item-binding",
+      market: "shop-item-binding",
+      shopItem: "Rice",
+      quantity: 1,
+      unit: "kg",
+      priceKobo: 100_000,
+      sellerName: "Bound Store",
+      storeId: "store:bound",
+      sellerParticipantId: "seller:bound",
+      exchangePoint: "Bound Point",
+    }));
+    expect(response.status).toBe(200);
+    expect((await readJson(response)).product).toMatchObject({ shopItem: "Tomatoes", storeId: "store:bound" });
+  });
+
+  it("keeps Ops owner and market immutable during Store synchronization", async () => {
+    const store = {
+      id: "store:immutable",
+      market: "store-immutable",
+      name: "Immutable Store",
+      sellerParticipantId: "seller:original",
+      exchangePoint: "Original Point",
+      shopItems: ["Tomatoes"],
+    };
+    expect((await marketStub(store.market).fetch(internalPost("/ops/store", { store }))).status).toBe(200);
+    const changedOwner = await marketStub(store.market).fetch(internalPost("/ops/store", {
+      store: { ...store, sellerParticipantId: "seller:other" },
+    }));
+    expect(changedOwner.status).toBe(409);
+    const changedMarket = await marketStub(store.market).fetch(internalPost("/ops/store", {
+      store: { ...store, market: "other-market" },
+    }));
+    expect(changedMarket.status).toBe(409);
+    const renamed = await marketStub(store.market).fetch(internalPost("/ops/store", {
+      store: { ...store, name: "Renamed Store" },
+    }));
+    expect(renamed.status).toBe(200);
+    const stores = await marketStub(store.market).fetch(new Request("http://do/stores"));
+    expect((await readJson(stores)).stores).toEqual([
+      expect.objectContaining({ id: store.id, market: store.market, sellerParticipantId: store.sellerParticipantId, name: "Renamed Store" }),
+    ]);
   });
 
   it("scopes open intents to a store's shop items; unscoped reads stay global", async () => {
