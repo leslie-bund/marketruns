@@ -81,6 +81,8 @@ One market (TBD — the founder names it; update ADR-0013). Buyer-location Runs 
 
 Dev-stage test rig: `pnpm dev:all` brings up the whole stack with a demo seed, and `-- --tunnel` plus `npx expo start --tunnel` is the two-tunnel friends demo (infra/README.md) — the pre-launch way to put real phones on real markets.
 
+**Automated tests and rehearsals always use the local Postgres database or an isolated local rehearsal database** (`market_runs_test` / `market_runs_rehearsal_*`). Never point test or rehearsal commands at staging or production. Staging database access is limited to explicit provisioning/migrations, read-only go/no-go and reconciliation checks, and separately authorized live staging rehearsals; it is never a substitute for local verification.
+
 ## Open inputs (ask the human, do not guess)
 
 - Launch market name
