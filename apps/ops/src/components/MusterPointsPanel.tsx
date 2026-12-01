@@ -12,7 +12,7 @@ import type { CalibratedScale, MarketMusterPolicy, MusterPoint, MusterPointStaff
 
 export default function MusterPointsPanel({ market, canManage, isAdmin }: { market: OpsMarket; canManage: boolean; isAdmin: boolean }) {
   const points = useResource<{ items: MusterPoint[] }>(`/ops/api/admin/muster/points?marketId=${encodeURIComponent(market.id)}`);
-  const policy = useResource<{ policy: MarketMusterPolicy }>(`/ops/api/admin/muster/markets/${encodeURIComponent(market.id)}/policy`);
+  const policy = useResource<{ policy: MarketMusterPolicy | null }>(`/ops/api/admin/muster/markets/${encodeURIComponent(market.id)}/policy`);
   const [selectedState, setSelectedId] = useState("");
   const [editing, setEditing] = useState<MusterPoint | null>(null);
   const [creating, setCreating] = useState(false);
@@ -27,6 +27,9 @@ export default function MusterPointsPanel({ market, canManage, isAdmin }: { mark
   const [policyBusy, setPolicyBusy] = useState(false);
   const [now] = useState(Date.now);
   const items = points.data?.items ?? [];
+  const musterPolicy = policy.data?.policy ?? null;
+  const defaultChargePolicy = musterPolicy?.defaultChargePolicy ?? "buyer";
+  const gigRunnersEligible = musterPolicy?.gigRunnersEligible ?? false;
   const selectedId = items.some((point) => point.id === selectedState) ? selectedState : items[0]?.id ?? "";
   const selected = items.find((point) => point.id === selectedId) ?? null;
   const staff = useResource<{ items: MusterPointStaffScope[] }>(selected ? `/ops/api/admin/muster/points/${encodeURIComponent(selected.id)}/staff` : null);
@@ -64,8 +67,8 @@ export default function MusterPointsPanel({ market, canManage, isAdmin }: { mark
     <div className="panel-heading"><div><h2>Muster Points</h2><span>{items.length} points</span></div><div className="inline-actions">{canManage && <button className="primary-button compact-button" type="button" onClick={() => setCreating(true)}><Plus size={15} />Add point</button>}<RefreshButton loading={points.loading || policy.loading} onClick={() => { points.refresh(); policy.refresh(); staff.refresh(); scales.refresh(); }} /></div></div>
     <ActionNotice message={notice} /><ActionNotice message={error} error />{policy.error && <ErrorState title="Muster policy unavailable" error={policy.error} onRetry={policy.refresh} />}
     <div className="muster-policy">
-      <DetailGrid><DetailRow label="Delivery charge">{titleCase(policy.data?.policy.defaultChargePolicy ?? "buyer")} pays</DetailRow><DetailRow label="Gig Muster"><StatusBadge status={policy.data?.policy.gigRunnersEligible ?? false} label={policy.data?.policy.gigRunnersEligible ? "Eligible" : "Off"} /></DetailRow><DetailRow label="Updated">{dateTime(policy.data?.policy.updatedAt)}</DetailRow></DetailGrid>
-      {isAdmin && policy.data && <div className="form-grid two"><SelectField label="Charge default" value={policy.data.policy.defaultChargePolicy} onChange={(defaultChargePolicy) => void changePolicy({ defaultChargePolicy: defaultChargePolicy as "buyer" | "platform", gigRunnersEligible: policy.data!.policy.gigRunnersEligible })}><option value="buyer">Buyer</option><option value="platform">Platform</option></SelectField><label className="checkbox-field"><input type="checkbox" checked={policy.data.policy.gigRunnersEligible} disabled={policyBusy} onChange={(event) => void changePolicy({ defaultChargePolicy: policy.data!.policy.defaultChargePolicy, gigRunnersEligible: event.target.checked })} /><span><strong>Gig Muster eligible</strong></span></label></div>}
+      <DetailGrid><DetailRow label="Delivery charge">{titleCase(defaultChargePolicy)} pays</DetailRow><DetailRow label="Gig Muster"><StatusBadge status={gigRunnersEligible} label={gigRunnersEligible ? "Eligible" : "Off"} /></DetailRow><DetailRow label="Updated">{dateTime(musterPolicy?.updatedAt)}</DetailRow></DetailGrid>
+      {isAdmin && policy.data && <div className="form-grid two"><SelectField label="Charge default" value={defaultChargePolicy} onChange={(value) => void changePolicy({ defaultChargePolicy: value as "buyer" | "platform", gigRunnersEligible })}><option value="buyer">Buyer</option><option value="platform">Platform</option></SelectField><label className="checkbox-field"><input type="checkbox" checked={gigRunnersEligible} disabled={policyBusy} onChange={(event) => void changePolicy({ defaultChargePolicy, gigRunnersEligible: event.target.checked })} /><span><strong>Gig Muster eligible</strong></span></label></div>}
     </div>
     {points.loading && <LoadingState label="Loading Muster Points…" />}
     {points.error && <ErrorState error={points.error} onRetry={points.refresh} />}
