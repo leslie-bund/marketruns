@@ -127,7 +127,7 @@ const capabilityFromRow = (row: Row) => ParticipantCapabilitySchema.parse({
 });
 const capabilityHistoryFromRow = (row: Row) => ParticipantCapabilityHistorySchema.parse({
   id: row.id, participantId: row.participant_id, capability: row.capability, action: row.action,
-  actorId: row.actor_id, reason: row.reason, occurredAt: millis(row.occurred_at),
+  actorId: row.actor_id, ...(row.reason ? { reason: row.reason } : {}), occurredAt: millis(row.occurred_at),
 });
 const associationFromRow = (row: Row) => RiderAssociationSchema.parse({
   id: row.id, legalName: row.legal_name, contractRef: row.contract_ref, status: row.status,
@@ -179,7 +179,7 @@ const revisionFromRow = (row: Row) => StoreRevisionSchema.parse({
   pickupLocation: {
     address: row.pickup_address,
     location: { latitude: Number(row.pickup_latitude), longitude: Number(row.pickup_longitude) },
-    instructions: row.pickup_instructions,
+    instructions: optional(row.pickup_instructions),
   },
   status: row.status, submittedAt: millis(row.submitted_at), eligibleAt: millis(row.eligible_at),
   reviewedBy: row.reviewed_by, reviewedAt: row.reviewed_at ? millis(row.reviewed_at) : null,
@@ -218,7 +218,7 @@ const musterPointFromRow = (row: Row) => MusterPointSchema.parse({
   id: row.id, marketId: row.market_id, name: row.name,
   location: { latitude: Number(row.latitude), longitude: Number(row.longitude) },
   partnerName: row.partner_name, partnerContactName: row.partner_contact_name,
-  partnerContactPhone: row.partner_contact_phone, partnerContactEmail: row.partner_contact_email,
+  partnerContactPhone: row.partner_contact_phone, partnerContactEmail: optional(row.partner_contact_email),
   collectionInstructions: row.collection_instructions, chargePolicyOverride: row.charge_policy_override,
   active: row.active, createdAt: millis(row.created_at), updatedAt: millis(row.updated_at),
 });
@@ -250,7 +250,7 @@ const measurementFromRow = (row: Row) => MusterPointMeasurementSchema.parse({
   id: row.id, runId: row.run_id, pointId: row.point_id, packages: row.packages,
   totalActualWeightKg: Number(row.total_actual_weight_kg), scaleId: row.scale_id,
   scaleDisplayCaptureRefs: row.scale_display_capture_refs, measuredByOperatorId: row.measured_by_operator_id,
-  measuredAt: millis(row.measured_at), notes: row.notes,
+  measuredAt: millis(row.measured_at), notes: optional(row.notes),
 });
 const evidenceFromRow = (row: Row) => MusterEvidenceRecordSchema.parse({
   id: row.id, runId: row.run_id, kind: row.kind, captureRef: row.capture_ref,

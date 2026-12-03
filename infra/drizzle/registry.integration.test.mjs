@@ -446,6 +446,36 @@ test("Postgres global-admin custody exceptions preserve staff checks and replay 
   }
 });
 
+test("Postgres Participant Capability History maps a NULL reason to undefined", { timeout: 120_000 }, async () => {
+  const participantId = `participant:capability-history:${randomUUID()}`;
+  const registry = new PostgresCoreRegistry(databaseUrl);
+  const sql = postgres(databaseUrl, { max: 1, prepare: false });
+  try {
+    await registry.saveParticipant({
+      id: participantId, role: "buyer", displayName: "History Test", kycStatus: "verified",
+      idDocumentType: "bvn", idDocumentHash: "hash:history-test", markets: ["Balogun"], createdAt: 1_800_000_000_000,
+    });
+    await registry.saveParticipantCapability({
+      participantId, capability: "buyer", admission: "admitted", createdAt: 1_800_000_000_000, updatedAt: 1_800_000_000_000,
+    });
+    const historyId = `capability-history:${participantId}:buyer:admitted:1800000000000`;
+    await registry.appendParticipantCapabilityHistory({
+      id: historyId, participantId, capability: "buyer", action: "admitted", actorId: participantId, occurredAt: 1_800_000_000_000,
+    });
+
+    const rows = await sql`SELECT reason FROM participant_capability_history WHERE id = ${historyId}`;
+    assert.equal(rows[0].reason, null);
+    const history = await registry.participantCapabilityHistory(participantId);
+    assert.equal(history.length, 1);
+    assert.equal(history[0].reason, undefined);
+  } finally {
+    await sql`DELETE FROM participant_capability_history WHERE participant_id = ${participantId}`;
+    await sql`DELETE FROM participant_capabilities WHERE participant_id = ${participantId}`;
+    await sql`DELETE FROM participant_profiles WHERE participant_id = ${participantId}`;
+    await sql.end();
+  }
+});
+
 test("Postgres Rider Associations map a NULL contact email to undefined", { timeout: 120_000 }, async () => {
   const id = `rider-association:postgres:${randomUUID()}`;
   const association = {
@@ -473,6 +503,128 @@ test("Postgres Rider Associations map a NULL contact email to undefined", { time
     assert.deepEqual(await registry.listRiderAssociations().then((entries) => entries.find((entry) => entry.id === id)), stored);
   } finally {
     await sql`DELETE FROM rider_associations WHERE id = ${id}`;
+    await sql.end();
+  }
+});
+
+
+test("Postgres Muster Points map a NULL contact email to undefined", { timeout: 120_000 }, async () => {
+  const suffix = randomUUID();
+  const marketId = `market:null-email:${suffix}`;
+  const pointId = `muster-point:null-email:${suffix}`;
+  const registry = new PostgresCoreRegistry(databaseUrl);
+  const sql = postgres(databaseUrl, { max: 1, prepare: false });
+  try {
+    await registry.upsertMarket({
+      id: marketId, name: marketId, opensAt: "08:00", closesAt: "18:00",
+      geofence: { center: { latitude: 6.4541, longitude: 3.3947 }, radiusMeters: 750 },
+    });
+    await registry.saveMusterPoint({
+      id: pointId, marketId, name: "No Email Point", location: { latitude: 6.4541, longitude: 3.3947 },
+      partnerName: "Partner", partnerContactName: "Contact", partnerContactPhone: "+2348000000000",
+      collectionInstructions: "Verify the receiver", active: true,
+      createdAt: 1_800_000_000_000, updatedAt: 1_800_000_000_000,
+    });
+
+    const rows = await sql`SELECT partner_contact_email FROM muster_points WHERE id = ${pointId}`;
+    assert.equal(rows[0].partner_contact_email, null);
+    const stored = await registry.musterPoint(pointId);
+    assert.ok(stored);
+    assert.equal(stored.partnerContactEmail, undefined);
+  } finally {
+    await sql`DELETE FROM muster_points WHERE id = ${pointId}`;
+    await sql`DELETE FROM markets WHERE id = ${marketId}`;
+    await sql.end();
+  }
+});
+
+test("Postgres Store Revisions map NULL pickup instructions to undefined", { timeout: 120_000 }, async () => {
+  const suffix = randomUUID();
+  const marketId = `market:null-instructions:${suffix}`;
+  const participantId = `participant:null-instructions:${suffix}`;
+  const storeId = `store:null-instructions:${suffix}`;
+  const revisionId = `store-revision:null-instructions:${suffix}`;
+  const submittedAt = 1_800_000_000_000;
+  const registry = new PostgresCoreRegistry(databaseUrl);
+  const sql = postgres(databaseUrl, { max: 1, prepare: false });
+  try {
+    await registry.upsertMarket({ id: marketId, name: marketId, opensAt: "08:00", closesAt: "18:00" });
+    await registry.saveParticipant({
+      id: participantId, role: "seller", displayName: "Revision Seller", kycStatus: "verified",
+      idDocumentType: "bvn", idDocumentHash: "hash:null-instructions", markets: [marketId], createdAt: submittedAt,
+    });
+    const pickupLocation = { address: "1 Market Street", location: { latitude: 6.4541, longitude: 3.3947 } };
+    await registry.saveStore({
+      id: storeId, market: marketId, name: "Revision Store", sellerParticipantId: participantId,
+      exchangePoint: "Front desk", pickupLocation, shopItems: ["Rice"], joinedAt: submittedAt,
+    });
+    await registry.saveStoreRevision({
+      id: revisionId, storeId, name: "Revised Store", pickupLocation, status: "pending",
+      submittedAt, eligibleAt: submittedAt + 120 * 60 * 60_000,
+    });
+
+    const rows = await sql`SELECT pickup_instructions FROM store_revisions WHERE id = ${revisionId}`;
+    assert.equal(rows[0].pickup_instructions, null);
+    const stored = await registry.storeRevision(revisionId);
+    assert.ok(stored);
+    assert.equal(stored.pickupLocation.instructions, undefined);
+  } finally {
+    await sql`DELETE FROM store_revisions WHERE id = ${revisionId}`;
+    await sql`DELETE FROM shop_items WHERE store_id = ${storeId}`;
+    await sql`DELETE FROM stores WHERE id = ${storeId}`;
+    await sql`DELETE FROM participant_profiles WHERE participant_id = ${participantId}`;
+    await sql`DELETE FROM markets WHERE id = ${marketId}`;
+    await sql.end();
+  }
+});
+
+test("Postgres Muster Measurements map NULL notes to undefined", { timeout: 120_000 }, async () => {
+  const suffix = randomUUID();
+  const marketId = `market:null-notes:${suffix}`;
+  const pointId = `muster-point:null-notes:${suffix}`;
+  const scaleId = `scale:null-notes:${suffix}`;
+  const runId = `run:null-notes:${suffix}`;
+  const measurementId = `measurement:null-notes:${suffix}`;
+  const receivedAt = 1_800_000_000_000;
+  const measuredAt = receivedAt + 10_000;
+  const registry = new PostgresCoreRegistry(databaseUrl);
+  const sql = postgres(databaseUrl, { max: 1, prepare: false });
+  try {
+    await registry.upsertMarket({
+      id: marketId, name: marketId, opensAt: "08:00", closesAt: "18:00",
+      geofence: { center: { latitude: 6.4541, longitude: 3.3947 }, radiusMeters: 750 },
+    });
+    await registry.saveMusterPoint({
+      id: pointId, marketId, name: "No Notes Point", location: { latitude: 6.4541, longitude: 3.3947 },
+      partnerName: "Partner", partnerContactName: "Contact", partnerContactPhone: "+2348000000000",
+      collectionInstructions: "Verify the receiver", active: true,
+      createdAt: receivedAt - 1_000, updatedAt: receivedAt - 1_000,
+    });
+    await registry.saveCalibratedScale({
+      id: scaleId, pointId, assetTag: "SCALE-1", active: true, calibrationDueAt: measuredAt + 10_000,
+      createdAt: receivedAt - 1_000, updatedAt: receivedAt - 1_000,
+    });
+    await sql`
+      INSERT INTO muster_point_receipts (run_id, cart_id, point_id, challenge_id, photo_capture_ref, received_by_operator_id, received_at)
+      VALUES (${runId}, ${`cart:null-notes:${suffix}`}, ${pointId}, ${`receipt:null-notes:${suffix}`},
+        ${`r2://archive/evidence/runs/${runId}/muster/receipt/receipt.jpg`}, ${"ops:null-notes"}, ${new Date(receivedAt)})`;
+    await registry.saveMusterPointMeasurement({
+      id: measurementId, runId, pointId, packages: [{ packageId: "package:1", actualWeightKg: 1.25 }],
+      totalActualWeightKg: 1.25, scaleId, scaleDisplayCaptureRefs: [`r2://archive/evidence/runs/${runId}/muster/scale/display.jpg`],
+      measuredByOperatorId: "ops:null-notes", measuredAt,
+    });
+
+    const rows = await sql`SELECT notes FROM muster_point_measurements WHERE id = ${measurementId}`;
+    assert.equal(rows[0].notes, null);
+    const stored = await registry.listMusterPointMeasurements(runId);
+    assert.equal(stored.length, 1);
+    assert.equal(stored[0].notes, undefined);
+  } finally {
+    await sql`DELETE FROM muster_point_measurements WHERE id = ${measurementId}`;
+    await sql`DELETE FROM muster_point_receipts WHERE run_id = ${runId}`;
+    await sql`DELETE FROM calibrated_scales WHERE id = ${scaleId}`;
+    await sql`DELETE FROM muster_points WHERE id = ${pointId}`;
+    await sql`DELETE FROM markets WHERE id = ${marketId}`;
     await sql.end();
   }
 });
