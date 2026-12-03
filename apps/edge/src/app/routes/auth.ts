@@ -16,7 +16,7 @@ import { correlationHeaders } from "../middleware/request-id.js";
  *
  * When IDENTITY_INTERNAL_TOKEN is set, the proxy injects it as
  * `x-identity-internal` on the identity worker's requireInternal routes
- * ONLY (face enrollment, the device-reset queue read, device-reset
+ * ONLY (face enrollment and its SDK capture configuration, the device-reset queue read, device-reset
  * decisions — ADR-0022): scoped, so the shared secret never rides unrelated
  * /auth/* routes. Unset is the dev posture — nothing is injected and the
  * upstream routes stay open.
@@ -73,6 +73,7 @@ function forwardableHeaders(inbound: Headers): Headers {
 function isInternalRoute(pathname: string, method: string): boolean {
   return (
     pathname === "/auth/face/enroll" ||
+    pathname === "/auth/face/capture-config" ||
     (pathname === "/auth/device-reset" && method === "GET") ||
     (pathname.startsWith("/auth/device-reset/") && pathname.endsWith("/decision"))
   );

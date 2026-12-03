@@ -66,7 +66,9 @@
 # Enrollment becomes an async vendor job; ordinary login/recovery remains
 # private local liveness + 1:1. Requires REAL sandbox keys, the private Node
 # biometrics service/model, and the IDENTITY_CAPTURES R2 binding from
-# infra/wrangler.identity.toml. No native Smile ID mobile package is used.
+# infra/wrangler.identity.toml. The native Smile ID v12 SDK owns guided
+# enrollment consent/capture; identity still submits Biometric KYC and the
+# private biometric service receives only the selected enrollment selfie.
 # FACE_VERIFIER=hybrid
 # BIOMETRICS_SERVICE_URL=http://127.0.0.1:8792
 # BIOMETRICS_SERVICE_TOKEN=replace-with-a-long-random-private-token

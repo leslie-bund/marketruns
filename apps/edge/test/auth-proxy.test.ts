@@ -7,7 +7,7 @@ import { bindings, readJson } from "./helpers.js";
 
 /**
  * The /auth/* proxy's scoped internal-token injection (ADR-0022). The
- * identity worker guards POST /auth/face/enroll, GET /auth/device-reset (the
+ * identity worker guards POST /auth/face/enroll and /capture-config, GET /auth/device-reset (the
  * ops queue read), and POST /auth/device-reset/:id/decision with
  * requireInternal: when IDENTITY_INTERNAL_TOKEN is set the edge must inject
  * it as `x-identity-internal` on those routes ONLY (the secret never rides
@@ -90,6 +90,13 @@ describe("/auth/* proxy x-identity-internal injection", () => {
     const response = await postAuth("/auth/face/enroll", withInternalToken(TOKEN));
     expect(response.status).toBe(200);
     expect(enroll.seen()?.["x-identity-internal"]).toBe(TOKEN);
+  });
+
+  it("injects the token on the proof-bound SDK capture-config route", async () => {
+    const config = interceptPost("/auth/face/capture-config");
+    const response = await postAuth("/auth/face/capture-config", withInternalToken(TOKEN));
+    expect(response.status).toBe(200);
+    expect(config.seen()?.["x-identity-internal"]).toBe(TOKEN);
   });
 
   it("injects the token on POST /auth/device-reset/:id/decision when IDENTITY_INTERNAL_TOKEN is set", async () => {

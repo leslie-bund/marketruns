@@ -83,6 +83,19 @@ export const EnrollFaceRequestSchema = z.object({
   identityDocument: IdentityDocumentSchema.optional(),
 });
 export type EnrollFaceRequest = z.infer<typeof EnrollFaceRequestSchema>;
+export const FaceCaptureConfigRequestSchema = z.object({
+  participantId: ParticipantIdSchema,
+  enrollmentProof: ProofSchema,
+}).strict();
+export type FaceCaptureConfigRequest = z.infer<typeof FaceCaptureConfigRequestSchema>;
+export const FaceCaptureConfigResponseSchema = z.object({
+  token: z.string().min(1),
+  partnerId: z.string().min(1),
+  useSandbox: z.boolean(),
+  callbackUrl: z.string().url().optional(),
+  privacyNoticeUrl: z.string().url(),
+}).strict();
+export type FaceCaptureConfigResponse = z.infer<typeof FaceCaptureConfigResponseSchema>;
 export const EnrollFaceResponseSchema = z.object({
   participantId: ParticipantIdSchema,
   enrolled: z.literal(true),

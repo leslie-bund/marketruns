@@ -7,6 +7,7 @@ export class SmileIdFaceVerifier implements AsyncFaceVerifier {
   readonly asyncJobs = true as const;
   readonly callbackProvider = "smileid";
   constructor(private readonly client: SmileIdClient) {}
+  captureConfig() { return this.client.captureConfig(); }
   async submitEnrollment(input: FaceJobSubmissionInput): Promise<{ providerJobId: string }> {
     if (!input.identityDocument) throw new Error("Biometric KYC requires BVN/NIN details");
     const accepted = await this.client.verifyIdDocument({

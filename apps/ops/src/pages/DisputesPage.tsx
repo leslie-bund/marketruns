@@ -24,7 +24,7 @@ export default function DisputesPage() {
     <section className="filter-bar"><SearchField value={query} onChange={setQuery} placeholder="Dispute, run, raiser, market, or reason" /><SelectField label="Status" value={status} onChange={setStatus}><option value="open">Open</option><option value="under_review">Under review</option><option value="resolved">Resolved</option><option value="">All disputes</option></SelectField></section>
     <ActionNotice message={notice} />
     <div className="master-detail-layout">
-      <section className="record-panel master-panel"><div className="panel-heading"><div><h2>{status ? `${status.replace("_", " ")} disputes` : "All disputes"}</h2><span>{resource.data?.total ?? 0} durable records</span></div></div>
+      <section className="record-panel master-panel"><div className="panel-heading"><div><h2>{status ? `${status.replace("_", " ")} disputes` : "All disputes"}</h2><span>{resource.data?.total ?? 0} records</span></div></div>
         {resource.loading && <LoadingState label="Loading the intervention queue…" />}{resource.error && <ErrorState error={resource.error} onRetry={resource.refresh} />}
         {!resource.loading && !resource.error && items.length === 0 && <EmptyState title={status === "open" ? "No open disputes" : "No disputes found"} icon={<Scale size={24} />} />}
         {items.length > 0 && <div className="dispute-list">{items.map((item) => <button type="button" key={item.id} className={`dispute-row${selectedId === item.id ? " selected" : ""}`} onClick={() => setSelectedId(item.id)}><div className="dispute-row-top"><StatusBadge status={item.status} /><span>{item.market}</span><time title={dateTime(item.createdAt)}>{relativeTime(item.createdAt)}</time><ArrowRight size={15} /></div><strong>{item.runId}</strong><p>{item.reason}</p><footer><span>{item.evidenceRefs.length} evidence items</span>{item.ambiguous && <StatusBadge status="ambiguous" />}<span>{money(item.absorbedLossKobo)} absorbed loss</span></footer></button>)}</div>}
@@ -36,7 +36,7 @@ export default function DisputesPage() {
           <section className="detail-section"><h3>Participant claim</h3><blockquote className="dispute-quote">{selected.reason}</blockquote></section>
           <section className="detail-section"><div className="detail-section-heading"><h3>Evidence bundle</h3><span>{selected.evidenceRefs.length} items</span></div><EvidenceList refs={selected.evidenceRefs} /></section>
           {selected.status !== "resolved" && (user.role === "admin" ? <button className="primary-button full-width" type="button" onClick={() => { setNotice(""); setSettle(true); }}><Scale size={16} />Review live run & settle</button> : <div className="safeguard-note"><LockKeyhole size={17} /><p>An administrator must review the live run and release the settlement decision.</p></div>)}
-          {selected.status === "resolved" && <div className="resolution-banner"><FileCheck2 size={18} /><div><strong>Resolution recorded</strong><p>{selected.settlementRecordId ? `Settlement ${selected.settlementRecordId}` : "The durable dispute has been resolved."}</p></div></div>}
+          {selected.status === "resolved" && <div className="resolution-banner"><FileCheck2 size={18} /><div><strong>Resolution recorded</strong><p>{selected.settlementRecordId ? `Settlement ${selected.settlementRecordId}` : "The dispute has been resolved."}</p></div></div>}
         </div>}
       </aside>
     </div>

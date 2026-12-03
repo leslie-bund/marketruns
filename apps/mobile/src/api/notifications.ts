@@ -25,7 +25,7 @@ async function notificationRequest<T>(path: string, init?: RequestInit): Promise
   return body as T;
 }
 
-/** Durable read model; realtime frames only trigger a refresh of this API. */
+/** Read model; realtime frames only trigger a refresh of this API. */
 export async function listNotifications(options: { limit?: number; offset?: number; unreadOnly?: boolean } = {}): Promise<NotificationListResponse> {
   const query = new URLSearchParams({ limit: String(options.limit ?? 50), offset: String(options.offset ?? 0) });
   if (options.unreadOnly) query.set("unread", "true");
@@ -40,7 +40,7 @@ export async function markNotificationsRead(ids: string[]): Promise<Notification
   });
 }
 
-/** Authenticated participant socket. Reconnects always reconcile against durable storage. */
+/** Authenticated participant socket. Reconnects always reconcile against server state. */
 export function useNotificationLive(onChange: () => void): boolean {
   const handler = useRef(onChange);
   handler.current = onChange;
@@ -66,7 +66,7 @@ export function useNotificationLive(onChange: () => void): boolean {
           NotificationCreatedSchema.parse(JSON.parse(String(message.data)));
           handler.current();
         } catch {
-          // Invalid frames are ignored; the durable list remains authoritative.
+          // Invalid frames are ignored; the server list remains authoritative.
         }
       };
       socket.onclose = () => {
@@ -96,7 +96,7 @@ export function useNotificationLive(onChange: () => void): boolean {
   return Boolean(token);
 }
 
-/** Navigation badge backed by the same durable centre and reconnecting live socket. */
+/** Navigation badge backed by the same read model and reconnecting live socket. */
 export function useNotificationSummary(): { unread: number; error: string | null; refresh: () => void } {
   const [unread, setUnread] = useState(0);
   const [error, setError] = useState<string | null>(null);

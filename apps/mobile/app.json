@@ -7,9 +7,13 @@
     "version": "1.0.0",
     "orientation": "portrait",
     "userInterfaceStyle": "light",
+    "newArchEnabled": true,
     "icon": "./assets/icon.png",
     "plugins": [
       "expo-router",
+      "expo-font",
+      ["@smileid/usesmileid_mlkit_face", { "kspVersion": "2.3.6" }],
+      "@smileid/usesmileid_vision_face",
       [
         "expo-camera",
         {
@@ -39,6 +43,7 @@
       "bundleIdentifier": "ng.marketruns.app",
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false,
+        "NSCameraUsageDescription": "Market Runs uses the camera for Smile ID identity verification, Handoff QR challenges, and required photo evidence.",
         "UIBackgroundModes": ["location"]
       }
     },

@@ -1,3 +1,4 @@
+import type { FaceCaptureConfigResponse } from "@market-runs/proto";
 import type { SmileIdConfig } from "./config.js";
 
 /**
@@ -114,6 +115,16 @@ export class SmileIdClient {
     if (!body.token) throw new SmileIdApiError(res.status, "token response missing `token`");
     this.tokenCache = { token: body.token, expiresAt: now + TOKEN_TTL_MS };
     return body.token;
+  }
+
+  async captureConfig(): Promise<FaceCaptureConfigResponse> {
+    return {
+      token: await this.getToken("biometric_kyc"),
+      partnerId: this.config.partnerId,
+      useSandbox: this.config.environment === "sandbox",
+      ...(this.config.callbackUrl ? { callbackUrl: this.config.callbackUrl } : {}),
+      privacyNoticeUrl: this.config.privacyNoticeUrl,
+    };
   }
 
   private async authedHeaders(product?: string): Promise<Record<string, string>> {

@@ -5,12 +5,11 @@ import { clearCheckoutPaymentState } from "./payment-state";
 
 /**
  * The device's edge-issued cart/run ids, per market. The edge is authoritative
- * for ids (carts are per buyer: `cart:<market>:<buyerId>`, the run 1:1 with its
- * cart) — the app NEVER derives them. It learns the cart id from the accept
- * response (`cart.updated.cart.id`) or from `GET /markets/:market/cart`, and
- * the run id from `checkout.accepted.runId`, then stores them here so they
- * survive restarts and so the runner/seller surfaces on this device follow
- * the same run. Follows the active-market/active-store cache pattern.
+ * for ids — the app NEVER derives them. It learns the cart id from the accept
+ * response or from `GET /markets/:market/cart`, and the run id from
+ * `checkout.accepted.runId`, then stores them here so they survive restarts and
+ * so the runner/seller surfaces on this device follow the same run. Follows the
+ * active-market/active-store cache pattern.
  */
 
 const STORAGE_KEY = "market-runs:cart-state";

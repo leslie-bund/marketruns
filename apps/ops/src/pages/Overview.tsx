@@ -48,7 +48,7 @@ export default function Overview() {
         <div className="section-heading inline"><div><h2>Market expansion gate</h2></div><SelectField label="Market" value={market} onChange={setMarket}>{(markets.data?.markets ?? []).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</SelectField></div>
         {markets.error && <ErrorState title="Could not load the market registry" error={markets.error} onRetry={markets.refresh} />}
         {!markets.error && !market && !markets.loading && <EmptyState title="No market selected" />}
-        {health.loading && <LoadingState label="Computing durable gate metrics…" />}
+        {health.loading && <LoadingState label="Computing expansion gate metrics…" />}
         {health.error && <ErrorState title="Expansion metrics unavailable" error={health.error} onRetry={health.refresh} />}
         {health.data && <div className="gate-layout">
           <div className={`gate-verdict${health.data.gate.pass ? " passing" : ""}`}>{health.data.gate.pass ? <CheckCircle2 size={26} /> : <Clock3 size={26} />}<div><span>{health.data.gate.pass ? "Ready to expand" : "Not yet ready"}</span><strong>{health.data.market}</strong><p>Computed {relativeTime(health.data.computedAt)} from archived runs.</p></div></div>

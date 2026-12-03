@@ -72,7 +72,7 @@ export function useSellerProducts(storeName: string | undefined, intervalMs = 40
  * Tab-bar badges for the seller phases: fresh demand in the store's scope,
  * negotiation threads mid-flight, and handoffs at the store's exchange point
  * waiting on the QR. The trip badge follows useSellerRun — a seller device
- * never has a stored run id, so discovery over the live_runs index is what
+ * never has a stored run id, so discovery over the live run read is what
  * finds the run carrying this store's products; the run refreshes instantly
  * over its WebSocket scope.
  */

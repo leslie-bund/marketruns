@@ -1,5 +1,5 @@
 import { FACE_EMBEDDING_DIMS, l2Normalize } from "@market-runs/domain";
-import type { FaceUserDetails, IdentityDocument } from "@market-runs/proto";
+import type { FaceCaptureConfigResponse, FaceUserDetails, IdentityDocument } from "@market-runs/proto";
 import type { Env } from "./env.js";
 import { isProduction } from "./env.js";
 import { createSmileIdFaceVerifier } from "./smileid/index.js";
@@ -14,6 +14,7 @@ export interface FaceVerifier {
 }
 export interface AsyncFaceVerifier {
   readonly modelVersion: string; readonly asyncJobs: true; readonly callbackProvider: string;
+  captureConfig(): Promise<FaceCaptureConfigResponse>;
   submitEnrollment(input: FaceJobSubmissionInput): Promise<{ providerJobId: string }>;
   pollJob(id: string): Promise<FaceJobVerdict>;
   handleCallback(request: Request): Promise<FaceCallbackVerdict | null>;

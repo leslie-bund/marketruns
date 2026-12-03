@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 /**
- * Poll a read endpoint while the screen is mounted. The Durable Objects
- * broadcast over WebSockets, while polling is the fallback — refresh errors
- * are surfaced, not swallowed.
+ * Poll a read endpoint while the screen is mounted. Live updates broadcast
+ * over WebSockets, while polling is the fallback — refresh errors are surfaced,
+ * not swallowed.
  */
 export function usePoll<T>(load: () => Promise<T>, intervalMs = 3000): {
   data: T | null;

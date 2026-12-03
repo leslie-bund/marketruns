@@ -33,7 +33,7 @@ export default function RunsPage() {
 
     <div className="master-detail-layout">
       <section className="record-panel master-panel" aria-label="Run records">
-        <div className="panel-heading"><div><h2>{kind === "archived" ? "Run history" : kind === "live" ? "Live run register" : "All runs"}</h2><span>{resource.data?.total ?? 0} durable index records</span></div></div>
+        <div className="panel-heading"><div><h2>{kind === "archived" ? "Run history" : kind === "live" ? "Live runs" : "All runs"}</h2><span>{resource.data?.total ?? 0} runs</span></div></div>
         {resource.loading && <LoadingState label="Loading the run register…" />}
         {resource.error && <ErrorState error={resource.error} onRetry={resource.refresh} />}
         {!resource.loading && !resource.error && items.length === 0 && <EmptyState title="No matching runs" icon={<Route size={24} />} />}
@@ -50,10 +50,10 @@ export default function RunsPage() {
       <aside className="record-panel detail-panel" aria-label="Selected run detail">
         <div className="panel-heading"><div><h2>Run inspector</h2></div>{selected && <CopyValue value={selected} />}</div>
         {!selected && <EmptyState title="Select a run" />}
-        {selected && detail.loading && <LoadingState label="Reading live RunDO state…" />}
+        {selected && detail.loading && <LoadingState label="Reading live run state…" />}
         {selected && detail.error && <ErrorState title="Run detail unavailable" error={detail.error} onRetry={detail.refresh} />}
         {selectedRecord && !detail.loading && !detail.error && !detail.data?.run && <ArchivedRunFacts run={selectedRecord} />}
-        {selected && !detail.loading && !detail.error && <RunDetail detail={detail.data} archivedMessage="This run has retired, so its live Durable Object is gone. The durable archive summary remains available." canManage={user.role !== "viewer"} isAdmin={user.role === "admin"} onChanged={detail.refresh} />}
+        {selected && !detail.loading && !detail.error && <RunDetail detail={detail.data} archivedMessage="This run has retired. The archive summary remains available." canManage={user.role !== "viewer"} isAdmin={user.role === "admin"} onChanged={detail.refresh} />}
         {detail.data?.dispute && <Link className="primary-button detail-action" to="/disputes">Review dispute<ArrowRight size={15} /></Link>}
       </aside>
     </div>

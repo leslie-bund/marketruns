@@ -35,7 +35,7 @@ const groups = [
     items: [
       { to: "/archive", label: "Archive", icon: Archive },
       { to: "/events", label: "Events & audit", icon: History },
-      { to: "/telemetry", label: "Object health", icon: RadioTower },
+      { to: "/telemetry", label: "Service health", icon: RadioTower },
       { to: "/access", label: "Access recovery", icon: KeyRound },
     ],
   },

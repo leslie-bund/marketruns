@@ -101,6 +101,40 @@ describe("Smile ID quarantine", () => {
   });
 });
 describe("hybrid Biometric KYC enrollment", () => {
+  it("issues proof-bound SDK configuration without exposing the API key", async () => {
+    const { fetchImpl, calls } = fakeApi(); const { call } = makeApp(fetchImpl);
+    const enrollmentProof = (await (await call("/auth/enrollment-proof", {
+      participantId: "p-1", role: "buyer", displayName: "Amina", kycStatus: "pending",
+    })).json()).enrollmentProof as string;
+    const denied = await call("/auth/face/capture-config", { participantId: "p-2", enrollmentProof });
+    expect(denied.status).toBe(401);
+    const response = await call("/auth/face/capture-config", { participantId: "p-1", enrollmentProof });
+    expect(response.status).toBe(200);
+    const config = await response.json();
+    expect(config).toMatchObject({ token: "jwt-test", partnerId: "1234", useSandbox: true,
+      privacyNoticeUrl: "https://example.com/privacy" });
+    expect(JSON.stringify(config)).not.toContain(CONFIG.apiKey);
+    const tokenRequest = calls.find((entry) => entry.url.endsWith("/v3/token"))!;
+    expect((tokenRequest.init?.body as FormData).get("product")).toBe("biometric_kyc");
+  });
+
+  it("submits the original SDK selfie to Smile ID and retains the service-normalized copy", async () => {
+    const local = new StubFaceVerifier();
+    local.prepareEnrollment = async () => ({
+      embedding: Array.from({ length: 512 }, () => 0), modelVersion: "private-normalized-v1",
+      image: new Uint8Array(Buffer.from(IMAGE_B, "base64")),
+    });
+    const { fetchImpl, calls } = fakeApi(); const { call, store, captures } = makeApp(fetchImpl, {}, undefined, local);
+    const id = await startEnrollment(call);
+    const submission = calls.find((entry) => entry.url.includes("biometric_kyc"))!;
+    const selfie = (submission.init?.body as FormData).get("selfie_image") as Blob;
+    expect(new Uint8Array(await selfie.arrayBuffer())).toEqual(new Uint8Array(Buffer.from(IMAGE_A, "base64")));
+    await callback(call, store.jobs.get(id)!.providerJobId);
+    const row = store.enrollments.get("p-1")!;
+    expect(row.modelVersion).toBe("private-normalized-v1");
+    expect(captures.objects.get(row.captureObjectKey!)).toEqual(new Uint8Array(Buffer.from(IMAGE_B, "base64")));
+  });
+
   it("polls only with the participant-bound enrollment proof and keeps job ids out of URLs", async () => {
     const { fetchImpl } = fakeApi(); const { call } = makeApp(fetchImpl);
     const enrollmentProof = (await (await call("/auth/enrollment-proof", {

@@ -243,8 +243,8 @@ export async function acceptProduct(productId: string): Promise<Cart> {
 
 /**
  * The caller's own cart in the active market, keyed off the identity headers
- * (carts are per buyer: `cart:<market>:<buyerId>`). This is the re-discovery
- * path after an app restart or market switch; 404 means no open cart.
+ * This is the re-discovery path after an app restart or market switch; 404
+ * means no open cart.
  */
 export async function getCart(): Promise<Cart | null> {
   const market = getActiveMarket();
@@ -263,7 +263,7 @@ export async function getCart(): Promise<Cart | null> {
   }
 }
 
-/** The authenticated CartDO quote used to size collection; never a client estimate. */
+/** The authenticated cart quote used to size collection; never a client estimate. */
 export async function quoteCart(delivery: Delivery): Promise<CartQuote> {
   const market = getActiveMarket();
   return request<CartQuote>(`/markets/${encodeURIComponent(market)}/cart/quote`, {
@@ -379,12 +379,11 @@ export async function sellerOffer(productId: string, priceKobo: number): Promise
 
 /**
  * Live-run discovery: the device's live runs in the active market, from the
- * edge's client-safe read of the live_runs index. This is how a device that
- * never saw the checkout finds its run. Two scopes: a runner call (no scope)
- * matches the caller's runner id; a seller call (`{ storeId }`) matches runs
- * containing that store — the store's trading identity as it appears on the
- * run's products. Session callers must pass the owned store id. Transport
- * failures stay visible so an unavailable index is never presented as "no runs".
+ * edge's client-safe read. This is how a device that never saw the checkout
+ * finds its run. Two scopes: a runner call (no scope) matches the caller's
+ * runner id; a seller call (`{ storeId }`) matches runs containing that store.
+ * Session callers must pass the owned store id. Transport failures stay visible
+ * so an unavailable read is never presented as "no runs".
  */
 export async function listActiveRuns(scope?: { storeId?: string; buyer?: boolean }): Promise<ActiveRunsResponse> {
   const storeId = scope?.storeId;
@@ -420,13 +419,11 @@ export async function getRun(runId: string): Promise<Run | null> {
 }
 
 /**
- * The run's buyer, read back out of the edge-issued run id
- * (`run:cart:<market>:<buyerId>` — the run stays 1:1 with its cart). This
- * never constructs an id; it attributes a run the edge already issued.
+ * The run's buyer, as populated by the edge when the run is issued. The app
+ * never derives identity from identifiers.
  */
 export function buyerIdForRun(run: Run): string | null {
-  const prefix = `run:cart:${run.market}:`;
-  return run.id.startsWith(prefix) ? run.id.slice(prefix.length) : null;
+  return run.buyerId ?? null;
 }
 
 export async function initiateHandoff(runId: string, input: { handoffId: string; handoffType: "pickup" | "delivery"; exchangePointId: string; storeId?: string | undefined; counterparty: string }): Promise<void> {
@@ -479,7 +476,7 @@ export async function locationTick(runId: string, latitude: number, longitude: n
  * settlement pauses for human evidence). The edge adopts the caller's
  * identity headers as raisedByParticipantId; a second dispute is a 409.
  * `evidenceRefs` are the capture references the disputant is relying on
- * (ADR-0007: evidence-first) — the RunDO merges them with every handoff
+ * (ADR-0007: evidence-first) — the server merges them with every handoff
  * photo ref the run already holds.
  */
 export async function fileDispute(

@@ -85,5 +85,5 @@ function PoolFormDialog({ markets, associations, pool, onClose, onSaved }: { mar
 
 function AddRunnerDialog({ pool, onClose, onSaved }: { pool: RunnerPool; onClose: () => void; onSaved: (runner: string) => void }) {
   const [runner, setRunner] = useState("");
-  return <ConfirmDialog title={`Add a runner to ${pool.name}`} confirmLabel="Add runner" onClose={onClose} onConfirm={async () => { if (!runner.trim()) throw new Error("Enter a runner participant ID."); await addRunner(pool.id, runner.trim()); onSaved(runner.trim()); }}><label className="dialog-field">Runner participant ID<input autoFocus value={runner} onChange={(event) => setRunner(event.target.value)} placeholder="participant:…" /></label></ConfirmDialog>;
+  return <ConfirmDialog title={`Add a runner to ${pool.name}`} confirmLabel="Add runner" onClose={onClose} onConfirm={async () => { if (!runner.trim()) throw new Error("Enter a runner participant ID."); await addRunner(pool.id, runner.trim()); onSaved(runner.trim()); }}><label className="dialog-field">Runner participant ID<input autoFocus value={runner} onChange={(event) => setRunner(event.target.value)} placeholder="Enter runner participant ID" /></label></ConfirmDialog>;
 }

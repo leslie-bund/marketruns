@@ -142,7 +142,7 @@ async function startBackgroundPresence(input: PresenceTaskConfig): Promise<void>
     },
   });
   await Location.startGeofencingAsync(GEOFENCE_TASK, [{
-    identifier: `market:${input.marketId}`,
+    identifier: `market-geofence-${input.marketId}`,
     ...geofence,
     notifyOnEnter: true,
     notifyOnExit: true,

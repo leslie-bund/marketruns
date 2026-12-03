@@ -8,7 +8,7 @@ const MIN_DISTANCE_M = 25;
 
 /**
  * The runner's live location: real device GPS (expo-location) streamed to the
- * RunDO while a run id is given (null = not sharing). Failures surface as an error string so the UI can
+ * run service while a run id is given (null = not sharing). Failures surface as an error string so the UI can
  * fall back to the manual dev tick on simulators without a location source.
  */
 export function useRunnerLocationStream(runId: string | null): { sharing: boolean; error: string | null } {

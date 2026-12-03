@@ -19,7 +19,7 @@ export default function EventsPage() {
   const selected = items.find((item) => item.id === selectedId) ?? null;
 
   return <div className="page-stack">
-    <PageHeader title="Events & audit" actions={<><Link className="secondary-button compact-button" to="/telemetry">Object events<ArrowUpRight size={15} /></Link><RefreshButton loading={resource.loading} onClick={resource.refresh} /></>} />
+    <PageHeader title="Events & audit" actions={<><Link className="secondary-button compact-button" to="/telemetry">Service events<ArrowUpRight size={15} /></Link><RefreshButton loading={resource.loading} onClick={resource.refresh} /></>} />
     <section className="filter-bar"><SearchField value={query} onChange={setQuery} placeholder="Action, target, operator, or request ID" /><SelectField label="Entity" value={entity} onChange={setEntity}><option value="">All entities</option>{entities.map((item) => <option key={item} value={item}>{titleCase(item)}</option>)}</SelectField><SelectField label="Outcome" value={outcome} onChange={setOutcome}><option value="">All outcomes</option><option value="applied">Applied</option><option value="rejected">Rejected</option></SelectField></section>
     <div className="master-detail-layout">
       <section className="record-panel master-panel"><div className="panel-heading"><div><h2>Operator event stream</h2><span>Latest {all.length} audit records · append only</span></div></div>

@@ -54,7 +54,7 @@ Our own embedding match can therefore be used in either of two architectures:
 
 ## Recommended cost-conscious flow
 
-1. **Onboard once:** run Biometric KYC in the Expo dev/release build with `skipApiSubmission=true`; send the sealed job through our backend, retain exactly one enrollment selfie in private encrypted storage, compute/version our own embedding server-side, and delete device capture files after durable receipt.
+1. **Onboard once:** run guided capture in the Expo dev/release build with `skipApiSubmission=true`. Under the current ADR-0028 implementation, create a new participant-bound backend Biometric KYC request with the original SDK selfie and full liveness sequence rather than trusting a client-sealed package for identity binding. Send only the selected selfie to the private embedding service, retain its normalized approved copy in private storage, and delete device capture files after handoff.
 2. **On the successful KYC webhook:** mark KYC approved, persist Smile ID's `userId` and our embedding/reference version. Do **not** purchase a separate SmartSelfie Enrollment job.
 3. **Routine returning sessions:** prefer ordinary session/device credentials and reserve face checks for step-up events, avoiding a vendor job on every login.
 4. **When face assurance is sufficient with our own controls:** run private liveness + 1:1 embedding matching with no Smile ID submission. Do not claim Smile ID liveness in this path.

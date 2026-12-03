@@ -28,7 +28,7 @@ export default function SettlementsPage() {
     <section className="filter-bar"><SearchField value={query} onChange={setQuery} placeholder="Settlement, run, market, or mode" /><SelectField label="Market" value={market} onChange={setMarket}><option value="">All markets</option>{markets.data?.markets.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</SelectField></section>
     <ActionNotice message={notice} />
     <div className="master-detail-layout">
-      <section className="record-panel master-panel"><div className="panel-heading"><div><h2>Released decisions</h2><span>{resource.data?.total ?? 0} durable settlement records</span></div></div>
+      <section className="record-panel master-panel"><div className="panel-heading"><div><h2>Released decisions</h2><span>{resource.data?.total ?? 0} settlement records</span></div></div>
         {resource.loading && <LoadingState label="Loading settlement records…" />}{resource.error && <ErrorState error={resource.error} onRetry={resource.refresh} />}
         {!resource.loading && !resource.error && items.length === 0 && <EmptyState title="No settlements found" icon={<Scale size={24} />} />}
         {items.length > 0 && <div className="table-scroll"><table className="data-table"><thead><tr><th>Settlement</th><th>Market</th><th>Mode</th><th>Goods</th><th>Runner</th><th>Released</th><th /></tr></thead><tbody>{items.map((item) => <tr key={item.id} className={selectedId === item.id ? "selected" : ""}><td><button className="record-link" type="button" onClick={() => setSelectedId(item.id)}>{item.id}</button><span className="cell-subtitle">Run · {item.runId}</span></td><td>{item.market}</td><td><StatusBadge status={item.mode} /></td><td className="money-cell">{money(item.goodsTotalKobo)}</td><td className="money-cell">{money(item.runnerKobo)}</td><td title={dateTime(item.releasedAt)}>{relativeTime(item.releasedAt)}</td><td><button className="icon-button" type="button" aria-label={`Inspect ${item.id}`} onClick={() => setSelectedId(item.id)}><ArrowRight size={16} /></button></td></tr>)}</tbody></table></div>}
@@ -43,6 +43,6 @@ export default function SettlementsPage() {
         </div>}
       </aside>
     </div>
-    {redrive && selected && <ConfirmDialog title="Re-drive payment execution?" description={`Re-drive the durable payment decision for settlement ${selected.id}. No amounts or legs will be changed.`} confirmLabel="Re-drive payments" onClose={() => setRedrive(false)} onConfirm={async () => { await redriveSettlement(selected.id); setRedrive(false); setNotice(`Payment execution was re-driven for ${selected.id}.`); resource.refresh(); }} />}
+    {redrive && selected && <ConfirmDialog title="Re-drive payment execution?" description={`Re-drive the payment decision for settlement ${selected.id}. No amounts or legs will be changed.`} confirmLabel="Re-drive payments" onClose={() => setRedrive(false)} onConfirm={async () => { await redriveSettlement(selected.id); setRedrive(false); setNotice(`Payment execution was re-driven for ${selected.id}.`); resource.refresh(); }} />}
   </div>;
 }

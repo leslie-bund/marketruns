@@ -7,7 +7,7 @@ import { useLiveEvents, usePoll } from "../../api";
  * The buyer's own intents, polled — the discovery read scoped by the caller's
  * identity headers (buyers only ask for what they typed), with each intent's
  * products inlined server-side. Live over the market's WebSocket on this
- * buyer's `intent:<id>` topics, so nothing market-wide reaches this device.
+ * buyer's own topics, so nothing market-wide reaches this device.
  */
 export function useMyIntents() {
   const market = useActiveMarket();

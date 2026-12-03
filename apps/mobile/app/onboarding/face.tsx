@@ -1,11 +1,13 @@
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { router, useLocalSearchParams } from "expo-router";
-import { Alert, Platform, Text, View } from "react-native";
-import { CameraView, useCameraPermissions } from "expo-camera";
+import { Alert, Platform, Text } from "react-native";
 import {
-  awaitFaceJob, captureFaceSequence, clearPendingEnrollment, confirmDisplayName, enrollFace,
+  awaitFaceJob, clearPendingEnrollment, confirmDisplayName, enrollFace, getFaceCaptureConfig,
   getParticipant, getPendingEnrollment, isFaceJobPending, registerDeviceKey, setActiveParticipant, useActiveParticipant,
+  type FaceCaptureConfig, type FaceCaptureInput,
 } from "../../src/api";
+import type { BiometricConsent } from "@market-runs/proto";
+import { SmileIdEnrollment } from "../../src/features/identity";
 import { Button, Card, Field, Label, Page, Section, s } from "../../src/ui";
 
 export default function OnboardingFace() {
@@ -13,9 +15,10 @@ export default function OnboardingFace() {
   const role = (params.role ?? "buyer") as "buyer" | "seller" | "runner";
   const { participant } = useActiveParticipant();
   const enrollment = participant ? getPendingEnrollment(participant.id) : null;
-  const [permission, requestPermission] = useCameraPermissions();
-  const camera = useRef<CameraView>(null); const [busy, setBusy] = useState(false);
-  const [consented, setConsented] = useState(false); const [enrolled, setEnrolled] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [captureConfig, setCaptureConfig] = useState<FaceCaptureConfig | null>(null);
+  const [capturing, setCapturing] = useState(false);
+  const [enrolled, setEnrolled] = useState(false);
   const [deviceRegistered, setDeviceRegistered] = useState(false);
   const [displayName, setDisplayName] = useState(participant?.displayName ?? ""); const [keyState, setKeyState] = useState("");
   const onward = () => router.replace(role === "seller" ? "/seller/join" : `/${role}`);
@@ -33,8 +36,8 @@ export default function OnboardingFace() {
       setKeyState("✓ Device key registered");
     } catch (error) { setKeyState(error instanceof Error ? error.message : "Device key registration failed"); }
   };
-  const submit = async (capture: { image: string; livenessImages: string[] }) => {
-    if (!participant || !enrollment || !consented) return; setBusy(true);
+  const submit = async (capture: FaceCaptureInput & { consent: BiometricConsent }) => {
+    if (!participant || !enrollment) return; setBusy(true);
     try {
       const result = await enrollFace({
         ...capture,
@@ -51,28 +54,42 @@ export default function OnboardingFace() {
     } catch (error) { Alert.alert("Enrollment failed", error instanceof Error ? error.message : String(error)); }
     finally { setBusy(false); }
   };
-  const capture = async () => { try { await submit(await captureFaceSequence(camera)); }
-    catch (error) { Alert.alert("Capture failed", error instanceof Error ? error.message : String(error)); } };
-  const confirmName = async () => {
-    if (!participant || !displayName.trim() || !deviceRegistered) return;
+  const start = async () => {
+    if (!participant || !enrollment?.identityDocument || busy) return;
+    if (Platform.OS === "web") {
+      Alert.alert("Native build required", "Smile ID guided capture requires the Android or iOS development build.");
+      return;
+    }
+    setBusy(true);
     try {
-      await confirmDisplayName(participant.id, displayName.trim());
-      const fresh = await getParticipant(participant.id);
-      if (!fresh) throw new Error("Your verified profile could not be refreshed. Check your connection and try again.");
-      await setActiveParticipant({ ...fresh, displayName: displayName.trim() });
-      onward();
-    } catch (error) { Alert.alert("Could not confirm name", error instanceof Error ? error.message : String(error)); }
+      setCaptureConfig(await getFaceCaptureConfig({ participantId: participant.id, enrollmentProof: enrollment.enrollmentProof }));
+      setCapturing(true);
+    } catch (error) { Alert.alert("Could not start Smile ID", error instanceof Error ? error.message : String(error)); }
+    finally { setBusy(false); }
   };
+  const refreshToken = async () => {
+    if (!participant || !enrollment) throw new Error("Missing enrollment proof");
+    const fresh = await getFaceCaptureConfig({ participantId: participant.id, enrollmentProof: enrollment.enrollmentProof });
+    return fresh.token;
+  };
+
+  if (capturing && captureConfig && enrollment?.identityDocument) {
+    return <SmileIdEnrollment
+      config={captureConfig}
+      identityDocument={enrollment.identityDocument}
+      refreshToken={refreshToken}
+      onCaptureStarted={() => setCapturing(false)}
+      onCaptured={submit}
+      onCancelled={() => setCapturing(false)}
+      onError={(message) => { setCapturing(false); Alert.alert("Smile ID capture failed", message); }}
+    />;
+  }
   if (!participant || (!enrollment && !enrolled)) return <Page eyebrow="ONBOARDING" title="Enrollment proof required"><Card><Text style={s.body}>The short-lived enrollment proof is held only in app memory. Return to document verification to continue without putting credentials or document numbers in the route.</Text></Card><Button title="Return to document verification" onPress={() => router.replace({ pathname: "/onboarding/kyc", params: { role, displayName: participant?.displayName ?? "", market: participant?.markets[0] ?? "Balogun" } })} /></Page>;
   return (
     <Page eyebrow={`${role.toUpperCase()} · SIGN-IN`} title="Set up face sign-in">
-      {!enrolled ? <Section title="Consent and seven-frame capture">
-        <Text style={s.muted}>Consent biometric-capture-v2: fresh frames are used for Biometric KYC and your encrypted 1:1 embedding. After vendor approval, one current enrollment selfie is retained privately until replacement or account deletion; it is never shown publicly. Your legal name is stored separately from this editable display name.</Text>
-        <Button title={consented ? "✓ Consent recorded for this capture" : "I consent to capture and vendor submission"} secondary onPress={() => setConsented(true)} />
-        {!permission?.granted ? <Button title="Allow camera" onPress={requestPermission} /> : <>
-          <View style={{ height: 240, overflow: "hidden", borderRadius: 18 }}><CameraView ref={camera} style={{ flex: 1 }} facing="front" /></View>
-          <Button title={busy ? "Verifying…" : "Capture 7 frames and enroll"} onPress={() => { if (consented && !busy) void capture(); }} />
-        </>}
+      {!enrolled ? <Section title="Smile ID identity verification">
+        <Text style={s.muted}>The next screen has the consent CTA. Smile ID then guides your fresh selfie and liveness capture. Only the selected selfie goes to our private biometric service for your encrypted 1:1 embedding; the original selfie and all liveness frames go to Smile ID for Biometric KYC. After approval, one current enrollment selfie is retained privately until replacement or account deletion.</Text>
+        <Button title={busy ? "Verifying…" : "Continue to consent and face scan"} disabled={busy} onPress={() => { void start(); }} />
       </Section> : <Section title="Confirm your display name">
         <Label>Vendor legal name may prefill this; your verified legal name will not change.</Label>
         <Field value={displayName} onChangeText={setDisplayName} />
@@ -82,4 +99,15 @@ export default function OnboardingFace() {
       </Section>}
     </Page>
   );
+
+  async function confirmName() {
+    if (!participant || !displayName.trim() || !deviceRegistered) return;
+    try {
+      await confirmDisplayName(participant.id, displayName.trim());
+      const fresh = await getParticipant(participant.id);
+      if (!fresh) throw new Error("Your verified profile could not be refreshed. Check your connection and try again.");
+      await setActiveParticipant({ ...fresh, displayName: displayName.trim() });
+      onward();
+    } catch (error) { Alert.alert("Could not confirm name", error instanceof Error ? error.message : String(error)); }
+  }
 }

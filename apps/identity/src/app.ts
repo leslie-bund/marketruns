@@ -4,7 +4,7 @@ import { z } from "zod";
 import {
   AuthenticateDeviceKeyRequestSchema, BIOMETRIC_CONSENT_VERSION, CAPTURE_BODY_LIMIT_BYTES, DeviceResetDecisionRequestSchema,
   DeviceResetRequestSchema, DeviceResetStatusSchema, DisplayNameRequestSchema, EnrollFaceRequestSchema,
-  EnrollmentProofRequestSchema, FaceJobPollRequestSchema, IdentityKycResponseSchema, IdentityProfileResponseSchema,
+  EnrollmentProofRequestSchema, FaceCaptureConfigRequestSchema, FaceJobPollRequestSchema, IdentityKycResponseSchema, IdentityProfileResponseSchema,
   ParticipantRoleSchema, RecoverDeviceRequestSchema, RegisterDeviceKeyRequestSchema, ValidateSessionRequestSchema, VerifyFaceRequestSchema,
   type AuthErrorCode, type BiometricConsent, type IdentityKycRequest, type IdentityProfileRequest, type Session,
 } from "@market-runs/proto";
@@ -267,6 +267,22 @@ export function createIdentityApp(deps: IdentityDeps): Hono<{ Bindings: Env }> {
       displayName: parsed.data.displayName, verifiedLegalName: existing?.verifiedLegalName ?? null, expiresAt: expiresAt.getTime() });
   });
 
+  app.post("/auth/face/capture-config", requireInternal(), async (c) => {
+    const parsed = FaceCaptureConfigRequestSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success || !isAsyncFaceVerifier(faceVerifier)) return error(c, 400, "invalid-request", "invalid capture configuration request");
+    try {
+      await validProof(store, parsed.data.enrollmentProof, parsed.data.participantId, "enrollment", now());
+      const profile = await store.getIdentityParticipant(parsed.data.participantId);
+      const eligible = profile && (profile.kycStatus === "verified" || profile.kycStatus === "pending" ||
+        (!isProduction(c.env) && profile.kycStatus === "preverified"));
+      if (!profile || !eligible) return error(c, 403, "kyc-required", "pending or verified participant proof required");
+      return c.json(await faceVerifier.captureConfig());
+    } catch (cause) {
+      if (cause instanceof ProofFailure) return error(c, cause.status, cause.code, cause.message);
+      return error(c, 502, "identity-unavailable", "capture configuration unavailable");
+    }
+  });
+
   app.post("/auth/face/enroll", requireInternal(), async (c) => {
     const body = await captureBody(c); if (body instanceof Response) return body;
     const parsed = EnrollFaceRequestSchema.safeParse(body);
@@ -290,15 +306,15 @@ export function createIdentityApp(deps: IdentityDeps): Hono<{ Bindings: Env }> {
         if (!parsed.data.identityDocument) return error(c, 400, "invalid-request", "Biometric KYC document required");
         const captures = deps.captureStore ?? (c.env.IDENTITY_CAPTURES ? createR2CaptureStore(c.env.IDENTITY_CAPTURES) : null);
         if (!captures) return error(c, 503, "identity-unavailable", "private enrollment capture storage is not configured");
-        // Smile ID owns enrollment liveness + identity match. The private service only prepares
-        // a finite embedding and a normalized copy of this same submitted device selfie.
+        // Only the selected selfie reaches the private service. Smile ID receives that
+        // original SDK image plus every liveness frame, never the normalized copy.
         const prepared = await local.prepareEnrollment(imageBytes);
         const captureSha256 = await sha256CaptureHex(prepared.image);
         const encrypted = await encryptEmbedding(prepared.embedding, encryptionKeyBase64(c.env));
         const jobId = crypto.randomUUID(); const pendingKey = pendingCaptureKey(jobId); const submittedAt = now();
         await captures.putPending(pendingKey, prepared.image, captureSha256);
         let providerJobId: string;
-        try { ({ providerJobId } = await faceVerifier.submitEnrollment({ participantId, selfie: prepared.image,
+        try { ({ providerJobId } = await faceVerifier.submitEnrollment({ participantId, selfie: imageBytes,
           livenessImages: decodeFrames(parsed.data.livenessImages), userDetails: parsed.data.userDetails,
           identityDocument: parsed.data.identityDocument, consent })); }
         catch {

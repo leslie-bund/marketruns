@@ -67,13 +67,13 @@ A platform-funded net Runner or pool amount becomes an explicitly **unpaid Platf
 
 ## 4. Face capture, liveness, and identity verification
 
-Enrollment captures multiple fresh face frames. **Smile ID** performs enrollment Biometric KYC, liveness, and identity matching and returns a provider reference and verification result.
+Enrollment uses the native **Smile ID** SDK for an explicit consent action and guided capture of multiple fresh face frames. Smile ID performs enrollment Biometric KYC, liveness, and identity matching and returns a provider reference and verification result.
 
-- Our private biometric service re-encodes the submitted device selfie without EXIF metadata and computes our own **ArcFace embedding** from that selfie. Provider-returned images cannot create or replace an embedding.
+- Only the SDK-selected enrollment selfie goes to our private biometric service, which re-encodes it without EXIF metadata and computes our own **ArcFace embedding** from that selfie. The enrollment liveness sequence does not go to that private service. The original selected selfie and full liveness sequence go unchanged to Smile ID. Provider-returned images cannot create or replace an embedding.
 - After vendor approval, we retain **one current enrollment selfie** in private Cloudflare R2 storage, associated with the participant, content hash, capture consent, and model version. It is not available through a public URL, profile, or operations view. Successful replacement deletes the previous selfie after the new enrollment commits.
 - We store **one current ArcFace embedding encrypted** in our biometric database and associate it with one participant. Comparison is **1:1**: a fresh capture is compared with that participant’s enrolled template. We do not use it for 1:N identification or population search.
 - Ordinary face login and current face-based recovery use our private liveness and 1:1 comparison. **Login and recovery frames are transit-only**: they are not retained as images or rolling templates and are not sent to Smile ID.
-- Pending enrollment captures are **promptly deleted** when a job fails, is rejected, expires, is abandoned, or otherwise reaches a terminal failure. Expiry and scheduled cleanup support deletion of abandoned pending captures. Provider-side handling follows Smile ID’s supported processes and retention obligations.
+- The SDK’s temporary device capture files are deleted after the enrollment handoff. Pending enrollment captures are **promptly deleted** when a job fails, is rejected, expires, is abandoned, or otherwise reaches a terminal failure. Expiry and scheduled cleanup support deletion of abandoned pending captures. Provider-side handling follows Smile ID’s supported processes and retention obligations.
 - Liveness and similarity outcomes support access and security decisions. They reduce risk but cannot guarantee detection of every impersonation attempt.
 
 Withdrawing biometric consent or completing an approved deletion/de-identification request may mean that face login and face-based recovery can no longer be provided.

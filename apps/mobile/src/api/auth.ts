@@ -2,6 +2,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as SecureStore from "expo-secure-store";
 import { useEffect, useState } from "react";
 import { Platform } from "react-native";
+import type { BiometricConsent, FaceCaptureConfigResponse } from "@market-runs/proto";
 import { EDGE_URL } from "./config";
 
 /**
@@ -327,20 +328,25 @@ export function isFaceJobPending(body: unknown): body is FaceJobPending {
 
 /**
  * Start proof-bound hybrid enrollment while the participant is pending or
- * already verified. `image` is base64 jpeg, camera-only per doctrine. Async
- * mode resolves to a 202 job handle; the caller polls awaitFaceJob with the
- * same participant-bound proof.
+ * already verified. `image` and `livenessImages` are the original base64 JPEG
+ * bytes returned by the Smile ID SDK, and `consent` comes from its consent CTA.
+ * Async mode resolves to a 202 job handle; the caller polls awaitFaceJob with
+ * the same participant-bound proof.
  */
 export const BIOMETRIC_CONSENT_VERSION = "biometric-capture-v2";
 export function freshBiometricConsent() {
   return { version: BIOMETRIC_CONSENT_VERSION, granted: true as const, grantedAt: Date.now() };
 }
 export interface FaceCaptureInput { image: string; livenessImages: string[] }
+export type FaceCaptureConfig = FaceCaptureConfigResponse;
+export async function getFaceCaptureConfig(input: { participantId: string; enrollmentProof: string }): Promise<FaceCaptureConfig> {
+  return authRequest<FaceCaptureConfig>("/auth/face/capture-config", input);
+}
 export async function enrollFace(input: FaceCaptureInput & {
-  participantId: string; enrollmentProof: string;
+  participantId: string; enrollmentProof: string; consent: BiometricConsent;
   identityDocument?: { country: string; idType: "BVN" | "NIN"; idNumber: string };
 }): Promise<FaceEnrollResponse | FaceJobPending> {
-  const body = await authRequest<FaceEnrollResponse | FaceJobPending>("/auth/face/enroll", { ...input, consent: freshBiometricConsent() });
+  const body = await authRequest<FaceEnrollResponse | FaceJobPending>("/auth/face/enroll", input);
   if (!isFaceJobPending(body) && body.session) await setSessionCache(body.session);
   return body;
 }

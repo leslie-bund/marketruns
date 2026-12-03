@@ -13,7 +13,7 @@ export function preferredRunnerRunId(runs: ActiveRun[]): string | null {
   return partitionRunnerRuns(runs).claimed[0]?.runId ?? null;
 }
 
-/** Client-side command gate; the RunDO remains the authoritative atomic gate. */
+/** Client-side command gate; the server remains the authoritative atomic gate. */
 export function canRunnerMutate(run: Run, participantId: string): boolean {
   if (run.status === "unassigned") return false;
   return run.runnerId === participantId;
