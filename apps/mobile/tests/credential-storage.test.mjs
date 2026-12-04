@@ -173,3 +173,35 @@ test("successful native sign-out removes device auth and bearer session state", 
   assert.equal(auth.getCachedDeviceCredential(), null);
   assert.deepEqual(new Set(removed), new Set(["market-runs:device-credential", "market-runs:auth-session"]));
 });
+
+
+test("face sign-in and recovery send one fresh image without a liveness sequence", async () => {
+  const bodies = [];
+  const session = { token: "bearer-token", tokenId: "token:one", expiresAt: Date.now() + 60_000 };
+  const { auth } = loadAuth({
+    secureStore: { getItemAsync: async () => "device-secret-at-least-32-characters" },
+    fetchImpl: async (_url, init) => {
+      bodies.push(JSON.parse(init.body));
+      return successfulFetch({ credentialId: "credential:one", recovered: true, session })();
+    },
+  });
+
+  await auth.verifyFace({ participantId: "participant:one", image: "fresh-image" });
+  await auth.recoverDevice({ participantId: "participant:one", image: "fresh-image" });
+  assert.equal(bodies.length, 2);
+  for (const body of bodies) {
+    assert.equal(body.image, "fresh-image");
+    assert.equal(body.livenessImages, undefined);
+  }
+});
+
+test("pending enrollment job handles stay in memory for resume", async () => {
+  let storageWrites = 0;
+  const { auth } = loadAuth({ asyncStorage: { setItem: async () => { storageWrites += 1; } } });
+  auth.setPendingEnrollment({ participantId: "participant:one", enrollmentProof: "proof-secret" });
+  auth.setPendingEnrollment({ ...auth.getPendingEnrollment("participant:one"), jobId: "job:one" });
+  assert.equal(auth.getPendingEnrollment("participant:one").jobId, "job:one");
+  assert.equal(auth.getPendingEnrollment("participant:two"), null);
+  assert.equal(storageWrites, 0);
+  auth.clearPendingEnrollment();
+});

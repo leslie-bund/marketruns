@@ -2,9 +2,9 @@ import { useState } from "react";
 import { router, useLocalSearchParams } from "expo-router";
 import { Alert, Platform, Text } from "react-native";
 import {
-  awaitFaceJob, clearPendingEnrollment, confirmDisplayName, enrollFace, getFaceCaptureConfig,
-  getParticipant, getPendingEnrollment, isFaceJobPending, registerDeviceKey, setActiveParticipant, useActiveParticipant,
-  type FaceCaptureConfig, type FaceCaptureInput,
+  AuthError, awaitFaceJob, clearPendingEnrollment, confirmDisplayName, enrollFace, getFaceCaptureConfig,
+  getParticipant, getPendingEnrollment, isFaceJobPending, registerDeviceKey, setActiveParticipant, setPendingEnrollment,
+  useActiveParticipant, type FaceCaptureConfig, type FaceCaptureInput,
 } from "../../src/api";
 import type { BiometricConsent } from "@market-runs/proto";
 import { SmileIdEnrollment } from "../../src/features/identity";
@@ -36,6 +36,17 @@ export default function OnboardingFace() {
       setKeyState("✓ Device key registered");
     } catch (error) { setKeyState(error instanceof Error ? error.message : "Device key registration failed"); }
   };
+  const handleEnrollmentError = (error: unknown) => {
+    if (participant && enrollment && error instanceof AuthError && (error.code === "face-mismatch" || error.code === "job-expired")) {
+      setPendingEnrollment({ ...enrollment, jobId: undefined });
+    }
+    Alert.alert("Enrollment failed", error instanceof Error ? error.message : String(error));
+  };
+  const collect = async (jobId: string) => {
+    if (!participant || !enrollment) return;
+    const complete = await awaitFaceJob({ jobId, participantId: participant.id, enrollmentProof: enrollment.enrollmentProof });
+    await finish(complete.suggestedDisplayName);
+  };
   const submit = async (capture: FaceCaptureInput & { consent: BiometricConsent }) => {
     if (!participant || !enrollment) return; setBusy(true);
     try {
@@ -46,25 +57,27 @@ export default function OnboardingFace() {
         ...(enrollment.identityDocument ? { identityDocument: enrollment.identityDocument } : {}),
       });
       if (isFaceJobPending(result)) {
-        const complete = await awaitFaceJob({
-          jobId: result.jobId, participantId: participant.id, enrollmentProof: enrollment.enrollmentProof,
-        });
-        await finish(complete.suggestedDisplayName);
+        setPendingEnrollment({ ...enrollment, jobId: result.jobId });
+        await collect(result.jobId);
       } else await finish();
-    } catch (error) { Alert.alert("Enrollment failed", error instanceof Error ? error.message : String(error)); }
+    } catch (error) { handleEnrollmentError(error); }
     finally { setBusy(false); }
   };
   const start = async () => {
     if (!participant || !enrollment?.identityDocument || busy) return;
-    if (Platform.OS === "web") {
-      Alert.alert("Native build required", "Smile ID guided capture requires the Android or iOS development build.");
-      return;
-    }
     setBusy(true);
     try {
+      if (enrollment.jobId) {
+        await collect(enrollment.jobId);
+        return;
+      }
+      if (Platform.OS === "web") {
+        Alert.alert("Native build required", "Smile ID guided capture requires the Android or iOS development build.");
+        return;
+      }
       setCaptureConfig(await getFaceCaptureConfig({ participantId: participant.id, enrollmentProof: enrollment.enrollmentProof }));
       setCapturing(true);
-    } catch (error) { Alert.alert("Could not start Smile ID", error instanceof Error ? error.message : String(error)); }
+    } catch (error) { handleEnrollmentError(error); }
     finally { setBusy(false); }
   };
   const refreshToken = async () => {
@@ -88,8 +101,10 @@ export default function OnboardingFace() {
   return (
     <Page eyebrow={`${role.toUpperCase()} · SIGN-IN`} title="Set up face sign-in">
       {!enrolled ? <Section title="Smile ID identity verification">
-        <Text style={s.muted}>The next screen has the consent CTA. Smile ID then guides your fresh selfie and liveness capture. Only the selected selfie goes to our private biometric service for your encrypted 1:1 embedding; the original selfie and all liveness frames go to Smile ID for Biometric KYC. After approval, one current enrollment selfie is retained privately until replacement or account deletion.</Text>
-        <Button title={busy ? "Verifying…" : "Continue to consent and face scan"} disabled={busy} onPress={() => { void start(); }} />
+        <Text style={s.muted}>{enrollment?.jobId
+          ? "Your identity verification is already in progress. Resume to check the existing job without capturing another selfie."
+          : "The next screen has the consent CTA. Smile ID then guides your fresh selfie and liveness capture. Only the selected selfie goes to our private biometric service for your encrypted 1:1 embedding; the original selfie and all liveness frames go to Smile ID for Biometric KYC. After approval, one current enrollment selfie is retained privately until replacement or account deletion."}</Text>
+        <Button title={busy ? "Verifying…" : enrollment?.jobId ? "Resume identity verification" : "Continue to consent and face scan"} disabled={busy} onPress={() => { void start(); }} />
       </Section> : <Section title="Confirm your display name">
         <Label>Vendor legal name may prefill this; your verified legal name will not change.</Label>
         <Field value={displayName} onChangeText={setDisplayName} />

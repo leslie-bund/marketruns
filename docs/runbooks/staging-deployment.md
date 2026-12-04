@@ -133,7 +133,7 @@ Required service posture:
 - `BIOMETRICS_INTERNAL_TOKEN` exactly matches identity `BIOMETRICS_SERVICE_TOKEN` and has at least 32 characters.
 - Identity can reach the non-local HTTPS origin. Do not add a mobile route, admin route, identification endpoint, or persistent capture store to this service.
 
-`GET /healthz` is intentionally unauthenticated and reports the service and model version. `POST /v1/face/embed` and `/v1/face/analyze` require bearer auth. The wizard and strict checker require healthy service/model-version output; the checker also confirms an invalid bearer token receives `401`.
+`GET /healthz` is intentionally unauthenticated, loads every configured ONNX model, and returns `200` with the service and model version only after loading succeeds; loading failure returns `503`. Identity preflights this route to activate and warm the service before inference. `POST /v1/face/embed` and `/v1/face/analyze` require bearer auth. The wizard and strict checker require healthy service/model-version output; the checker also confirms an invalid bearer token receives `401`.
 
 ### 5.2 Smile ID sandbox, privacy, and captures
 

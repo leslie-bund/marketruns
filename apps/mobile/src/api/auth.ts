@@ -57,6 +57,7 @@ export interface PendingEnrollment {
   participantId: string;
   enrollmentProof: string;
   identityDocument?: { country: "NG"; idType: "BVN" | "NIN"; idNumber: string };
+  jobId?: string | undefined;
 }
 
 let pendingEnrollment: PendingEnrollment | null = null;
@@ -357,8 +358,8 @@ export interface FaceVerifyResponse {
   session: AuthSession;
 }
 
-/** Face sign-in: verify against the enrolled template and adopt the session. */
-export async function verifyFace(input: FaceCaptureInput & { participantId: string }): Promise<FaceVerifyResponse | FaceJobPending> {
+/** Face sign-in: verify one fresh frame against the enrolled template and adopt the session. */
+export async function verifyFace(input: { image: string; participantId: string }): Promise<FaceVerifyResponse | FaceJobPending> {
   const body = await authRequest<FaceVerifyResponse | FaceJobPending>("/auth/face/verify", { ...input, consent: freshBiometricConsent() });
   // Routine verification is local and synchronous; the union keeps compatibility
   // with older dev deployments while async enrollment uses awaitFaceJob.
@@ -398,14 +399,14 @@ export async function pollFaceJob(input: FaceJobPollInput): Promise<FaceJobPollP
 }
 
 const FACE_JOB_INTERVAL_MS = 2_000;
-const FACE_JOB_TIMEOUT_MS = 60_000;
+const FACE_JOB_TIMEOUT_MS = 10 * 60_000;
 
 /**
- * Poll an async face job to its verdict (~2s cadence, ~60s cap). A completed
+ * Poll an async face job to its verdict at the server's ten-minute expiry. A completed
  * authentication job's session is cached here — screens just await. Failure
  * throws AuthError(401, "face-mismatch"), exactly like the sync path, so
  * screens reuse one error handler. Timeout throws AuthError(408,
- * "face-job-timeout") — honest "still verifying" never spins forever.
+ * "face-job-timeout") and retains the in-memory job handle for an explicit resume.
  */
 export async function awaitFaceJob(input: FaceJobPollInput): Promise<FaceJobComplete> {
   const deadline = Date.now() + FACE_JOB_TIMEOUT_MS;
@@ -475,8 +476,8 @@ export async function authenticateDeviceKey(participantId: string): Promise<Devi
 }
 
 export interface DeviceRecoveryResponse { participantId: string; recovered: true; credentialId: string; session: AuthSession }
-/** Lost-device recovery requires fresh liveness and a participant-specific 1:1 match. */
-export async function recoverDevice(input: FaceCaptureInput & { participantId: string; deviceLabel?: string }): Promise<DeviceRecoveryResponse> {
+/** Lost-device recovery requires one fresh frame and a participant-specific 1:1 match. */
+export async function recoverDevice(input: { image: string; participantId: string; deviceLabel?: string }): Promise<DeviceRecoveryResponse> {
   const secret = await getOrCreateDeviceSecret();
   const body = await authRequest<DeviceRecoveryResponse>("/auth/recovery", {
     ...input, consent: freshBiometricConsent(), credentialType: "device-key", secret,

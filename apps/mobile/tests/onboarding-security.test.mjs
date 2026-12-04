@@ -25,7 +25,7 @@ test("onboarding KYC never uploads or publicly reads biometric captures", () => 
 test("every participant role gets the Smile ID consent CTA and guided selfie capture", () => {
   assert.match(face, /"buyer" \| "seller" \| "runner"/);
   assert.match(face, /SmileIdEnrollment/);
-  assert.doesNotMatch(face, /CameraView|captureFaceSequence|useCameraPermissions/);
+  assert.doesNotMatch(face, /CameraView|captureFaceImage|useCameraPermissions/);
   assert.match(smileId, /screens\.consent/);
   assert.match(smileId, /onConsentGranted/);
   assert.match(smileId, /partnerPrivacyPolicyUrl/);
@@ -50,10 +50,10 @@ test("Smile ID native providers are configured without media-library permission 
 test("repeat authentication and recovery stay on the private local capture path", () => {
   const signin = readFileSync(new URL("../app/signin.tsx", import.meta.url), "utf8");
   const recovery = readFileSync(new URL("../app/device-reset.tsx", import.meta.url), "utf8");
-  assert.match(signin, /captureFaceSequence/);
+  assert.match(signin, /captureFaceImage/);
   assert.match(signin, /verifyFace\(/);
   assert.doesNotMatch(signin, /UseSmileIDBuilder|SmileIdEnrollment/);
-  assert.match(recovery, /captureFaceSequence/);
+  assert.match(recovery, /captureFaceImage/);
   assert.match(recovery, /recoverDevice\(/);
   assert.doesNotMatch(recovery, /UseSmileIDBuilder|SmileIdEnrollment/);
 });

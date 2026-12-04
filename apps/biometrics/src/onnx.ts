@@ -26,19 +26,25 @@ function softmax(logits: Float32Array): number[] {
 export interface OnnxConfig { faceModelPath: string; livenessModelPath?: string; livenessThreshold: number }
 export class OnnxBiometricModel implements BiometricModel {
   readonly modelVersion = "arcface-w600k-r50+minifasnet-v2";
-  private faceSession: import("onnxruntime-node").InferenceSession | null = null;
-  private liveSession: import("onnxruntime-node").InferenceSession | null = null;
+  private faceSession: Promise<import("onnxruntime-node").InferenceSession> | null = null;
+  private liveSession: Promise<import("onnxruntime-node").InferenceSession> | null = null;
   constructor(private readonly config: OnnxConfig) {}
   private async face() {
     const ort = await import("onnxruntime-node");
-    this.faceSession ??= await ort.InferenceSession.create(this.config.faceModelPath, { executionProviders: ["cpu"], graphOptimizationLevel: "all" });
-    return { ort, face: this.faceSession };
+    this.faceSession ??= ort.InferenceSession.create(this.config.faceModelPath, { executionProviders: ["cpu"], graphOptimizationLevel: "all" });
+    try { return { ort, face: await this.faceSession }; }
+    catch (cause) { this.faceSession = null; throw cause; }
   }
   private async livenessSession() {
     if (!this.config.livenessModelPath) throw new Error("LIVENESS_MODEL_PATH is required for local liveness");
     const ort = await import("onnxruntime-node");
-    this.liveSession ??= await ort.InferenceSession.create(this.config.livenessModelPath, { executionProviders: ["cpu"], graphOptimizationLevel: "all" });
-    return { ort, live: this.liveSession };
+    this.liveSession ??= ort.InferenceSession.create(this.config.livenessModelPath, { executionProviders: ["cpu"], graphOptimizationLevel: "all" });
+    try { return { ort, live: await this.liveSession }; }
+    catch (cause) { this.liveSession = null; throw cause; }
+  }
+  async warm(): Promise<void> {
+    await this.face();
+    if (this.config.livenessModelPath) await this.livenessSession();
   }
   async embed(image: Buffer): Promise<Float32Array> {
     const { ort, face } = await this.face();
@@ -54,7 +60,7 @@ export class OnnxBiometricModel implements BiometricModel {
       const input = new ort.Tensor("float32", await pixels(frame, 80, true), [1, 3, 80, 80]);
       const result = await live.run({ [live.inputNames[0]!]: input });
       const probs = softmax(result[live.outputNames[0]!]!.data as Float32Array);
-      scores.push(probs[1] ?? 0); // MiniFASNet class 1 = live
+      scores.push(probs[1] ?? 0);
     }
     const mean = scores.reduce((a, b) => a + b, 0) / scores.length;
     return { live: mean >= this.config.livenessThreshold, confidence: mean, reason: mean >= this.config.livenessThreshold ? null : "anti-spoof-threshold" };

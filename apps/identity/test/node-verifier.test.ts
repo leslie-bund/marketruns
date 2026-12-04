@@ -3,35 +3,53 @@ import { BiometricServiceError, NodeBiometricFaceVerifier, createLocalFaceVerifi
 import type { Env } from "../src/env.js";
 
 const embedding: number[] = Array.from({ length: 512 }, (_, i) => i === 0 ? 1 : 0);
+function mockBiometrics(handler: (input: string | URL | Request, init?: RequestInit) => Promise<Response>) {
+  return (async (input: string | URL | Request, init?: RequestInit) => {
+    if (String(input).endsWith("/healthz")) return Response.json({ ok: true, service: "market-runs-biometrics" });
+    return handler(input, init);
+  }) as typeof fetch;
+}
 describe("NodeBiometricFaceVerifier", () => {
-  it("calls only the private service with bearer auth and validates real response shape", async () => {
+  it("uses bearer auth for single-frame liveness and deterministic embedding", async () => {
     const calls: { url: string; init: RequestInit | undefined }[] = [];
-    const fetchImpl = async (input: string | URL | Request, init?: RequestInit) => {
+    const fetchImpl = mockBiometrics(async (input, init) => {
       calls.push({ url: String(input), init }); return Response.json({ embedding, liveness: { live: true, confidence: 0.9 }, modelVersion: "fake-onnx-v1" });
-    };
-    const verifier = new NodeBiometricFaceVerifier("http://biometrics:8791", "private-token", 1000, fetchImpl as typeof fetch);
-    const result = await verifier.analyze(new Uint8Array([1]), Array.from({ length: 7 }, (_, i) => new Uint8Array([i + 1])));
+    });
+    const verifier = new NodeBiometricFaceVerifier("http://biometrics:8791", "private-token", 1000, fetchImpl);
+    const result = await verifier.analyze(new Uint8Array([1]));
     expect(result.modelVersion).toBe("fake-onnx-v1"); expect(calls[0]?.url).toBe("http://biometrics:8791/v1/face/analyze");
     expect((calls[0]?.init?.headers as Record<string, string>).authorization).toBe("Bearer private-token");
-    expect(JSON.parse(String(calls[0]?.init?.body)).frames).toHaveLength(7);
+    expect(JSON.parse(String(calls[0]?.init?.body))).toEqual({ image: "AQ==" });
+  });
+  it("does not send captures for inference while the service is unavailable", async () => {
+    let inferenceCalls = 0;
+    const fetchImpl = (async () => Response.json({ ok: false, service: "market-runs-biometrics" }, { status: 503 })) as typeof fetch;
+    const verifier = new NodeBiometricFaceVerifier("http://private", "token", 1000, async (input, init) => {
+      if (String(input).endsWith("/healthz")) return fetchImpl(input, init);
+      inferenceCalls += 1; return Response.json({});
+    });
+    await expect(verifier.analyze(new Uint8Array([1]))).rejects.toMatchObject({ status: 503, code: "identity-unavailable" });
+    expect(inferenceCalls).toBe(0);
   });
   it("fails closed on liveness rejection and invalid model output", async () => {
-    const rejecting = new NodeBiometricFaceVerifier("http://private", "token", 1000, (async () => Response.json({ error: "liveness-failed" }, { status: 422 })) as typeof fetch);
-    await expect(rejecting.analyze(new Uint8Array([1]), [])).rejects.toBeInstanceOf(BiometricServiceError);
-    const malformed = new NodeBiometricFaceVerifier("http://private", "token", 1000, (async () => Response.json({ embedding: [1], liveness: { live: true } })) as typeof fetch);
-    await expect(malformed.analyze(new Uint8Array([1]), [])).rejects.toMatchObject({ code: "bad-identity-response" });
+    const rejecting = new NodeBiometricFaceVerifier("http://private", "token", 1000,
+      mockBiometrics(async () => Response.json({ error: "liveness-failed" }, { status: 422 })));
+    await expect(rejecting.analyze(new Uint8Array([1]))).rejects.toBeInstanceOf(BiometricServiceError);
+    const malformed = new NodeBiometricFaceVerifier("http://private", "token", 1000,
+      mockBiometrics(async () => Response.json({ embedding: [1], liveness: { live: true } })));
+    await expect(malformed.analyze(new Uint8Array([1]))).rejects.toMatchObject({ code: "bad-identity-response" });
   });
   it("prepares enrollment from one normalized image and rejects non-finite embeddings", async () => {
     const normalized = new Uint8Array([1, 2, 3]);
-    const valid = new NodeBiometricFaceVerifier("http://private", "token", 1000, (async () => Response.json({
+    const valid = new NodeBiometricFaceVerifier("http://private", "token", 1000, mockBiometrics(async () => Response.json({
       embedding, modelVersion: "fake-onnx-v1", image: Buffer.from(normalized).toString("base64"),
-    })) as typeof fetch);
+    })));
     const prepared = await valid.prepareEnrollment(new Uint8Array([9]));
     expect(prepared.image).toEqual(normalized); expect(prepared.embedding).toEqual(embedding);
     const invalidValues = [...embedding]; invalidValues[4] = Number.POSITIVE_INFINITY;
-    const invalid = new NodeBiometricFaceVerifier("http://private", "token", 1000, (async () => Response.json({
+    const invalid = new NodeBiometricFaceVerifier("http://private", "token", 1000, mockBiometrics(async () => Response.json({
       embedding: invalidValues, modelVersion: "fake-onnx-v1", image: Buffer.from(normalized).toString("base64"),
-    })) as typeof fetch);
+    })));
     await expect(invalid.prepareEnrollment(new Uint8Array([9]))).rejects.toMatchObject({ code: "bad-identity-response" });
   });
   it("requires explicit service configuration outside the dev stub", () => {

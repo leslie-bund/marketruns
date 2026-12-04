@@ -107,7 +107,6 @@ export type EnrollFaceResponse = z.infer<typeof EnrollFaceResponseSchema>;
 export const VerifyFaceRequestSchema = z.object({
   participantId: ParticipantIdSchema,
   image: ImagePayloadSchema,
-  livenessImages: CaptureFramesSchema,
   consent: BiometricConsentSchema,
 });
 export type VerifyFaceRequest = z.infer<typeof VerifyFaceRequestSchema>;
@@ -187,11 +186,10 @@ export const AuthenticateDeviceKeyResponseSchema = z.object({
 });
 export type AuthenticateDeviceKeyResponse = z.infer<typeof AuthenticateDeviceKeyResponseSchema>;
 
-/** Self-service recovery: participant id + fresh liveness + 1:1 match. No email or 1:N search. */
+/** Self-service recovery: participant id + one fresh face capture + 1:1 match. No email or 1:N search. */
 export const RecoverDeviceRequestSchema = z.object({
   participantId: ParticipantIdSchema,
   image: ImagePayloadSchema,
-  livenessImages: CaptureFramesSchema,
   consent: BiometricConsentSchema,
   credentialType: z.literal("device-key"),
   secret: z.string().min(32),

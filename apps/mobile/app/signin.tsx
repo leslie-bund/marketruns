@@ -3,7 +3,7 @@ import { router } from "expo-router";
 import { Alert, Text, View } from "react-native";
 import { CameraView, useCameraPermissions } from "expo-camera";
 import {
-  AuthError, authenticateDeviceKey, captureFaceSequence,
+  AuthError, authenticateDeviceKey, captureFaceImage,
   useActiveParticipant, useDeviceCredential, verifyFace,
 } from "../src/api";
 import { Button, Card, Page, Section, colors, s } from "../src/ui";
@@ -15,7 +15,7 @@ export default function SignIn() {
   const [consented, setConsented] = useState(false);
   const hasDeviceKey = participant !== null && credential?.participantId === participant.id;
 
-  const submit = async (capture: { image: string; livenessImages: string[] }) => {
+  const submit = async (capture: { image: string }) => {
     if (!participant || !consented) return; setBusy(true); setProblem(null);
     try { await verifyFace({ ...capture, participantId: participant.id }); router.replace("/"); }
     catch (error) {
@@ -24,7 +24,7 @@ export default function SignIn() {
       else Alert.alert("Sign-in failed", error instanceof Error ? error.message : String(error));
     } finally { setBusy(false); }
   };
-  const capture = async () => { try { await submit(await captureFaceSequence(camera)); }
+  const capture = async () => { try { await submit(await captureFaceImage(camera)); }
     catch (error) { Alert.alert("Capture failed", error instanceof Error ? error.message : String(error)); } };
   const deviceKeySignIn = async () => {
     if (!participant) return; setBusy(true);
@@ -37,11 +37,11 @@ export default function SignIn() {
     <Page title="Sign in">
       {problem ? <Card style={{ borderColor: colors.orange }}><Text style={s.body}>{problem}</Text></Card> : null}
       <Section title="Face sign-in">
-        <Text style={s.muted}>biometric-capture-v2 · Seven fresh frames are used only for private liveness and 1:1 sign-in. Images are transit-only, never sent to Smile ID, and never used for 1:N search.</Text>
+        <Text style={s.muted}>biometric-capture-v2 · One fresh frame is used only for private liveness and 1:1 sign-in. The image is transit-only, never sent to Smile ID, and never used for 1:N search.</Text>
         <Button title={consented ? "✓ Consent recorded for this capture" : "I consent to biometric sign-in"} secondary onPress={() => setConsented(true)} />
         {!permission?.granted ? <Button title="Allow camera" onPress={requestPermission} /> : <>
           <View style={{ height: 240, overflow: "hidden", borderRadius: 18 }}><CameraView ref={camera} style={{ flex: 1 }} facing="front" /></View>
-          <Button title={busy ? "Verifying…" : "Capture 7 frames and sign in"} onPress={() => { if (consented && !busy) void capture(); }} />
+          <Button title={busy ? "Verifying…" : "Capture photo and sign in"} onPress={() => { if (consented && !busy) void capture(); }} />
         </>}
       </Section>
       {hasDeviceKey ? <Button title="Use this device’s key instead" secondary onPress={deviceKeySignIn} /> : null}

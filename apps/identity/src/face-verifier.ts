@@ -10,7 +10,7 @@ export interface FaceVerifier {
   readonly modelVersion: string;
   embed(image: Uint8Array): Promise<number[]>;
   prepareEnrollment(image: Uint8Array): Promise<EnrollmentPreparation>;
-  analyze(image: Uint8Array, frames: Uint8Array[]): Promise<FaceAnalysis>;
+  analyze(image: Uint8Array): Promise<FaceAnalysis>;
 }
 export interface AsyncFaceVerifier {
   readonly modelVersion: string; readonly asyncJobs: true; readonly callbackProvider: string;
@@ -42,7 +42,7 @@ export class StubFaceVerifier implements FaceVerifier {
   async embed(image: Uint8Array): Promise<number[]> {
     if (!image.length) throw new RangeError("empty image");
     const seed = await crypto.subtle.digest("SHA-512", image as BufferSource); const dims: number[] = [];
-    for (let round = 0; round < FACE_EMBEDDING_DIMS / 64; round++) {
+    for (let round = 0; round < FACE_EMBEDDING_DIMS / 64; round += 1) {
       const input = new Uint8Array(seed.byteLength + 1); input.set(new Uint8Array(seed)); input[seed.byteLength] = round;
       for (const byte of new Uint8Array(await crypto.subtle.digest("SHA-512", input))) dims.push(byte / 127.5 - 1);
     }
@@ -51,8 +51,7 @@ export class StubFaceVerifier implements FaceVerifier {
   async prepareEnrollment(image: Uint8Array): Promise<EnrollmentPreparation> {
     return { embedding: await this.embed(image), modelVersion: this.modelVersion, image };
   }
-  async analyze(image: Uint8Array, frames: Uint8Array[]): Promise<FaceAnalysis> {
-    if (frames.length < 6 || frames.length > 8) throw new Error("6-8 frames required");
+  async analyze(image: Uint8Array): Promise<FaceAnalysis> {
     return { embedding: await this.embed(image), liveness: { live: true, confidence: 1 }, modelVersion: this.modelVersion };
   }
 }
@@ -61,7 +60,7 @@ export class StubFaceVerifier implements FaceVerifier {
 export class NodeBiometricFaceVerifier implements FaceVerifier {
   readonly modelVersion = "node-onnx";
   constructor(private readonly baseUrl: string, private readonly token: string, private readonly timeoutMs = 15_000,
-    private readonly fetchImpl: typeof fetch = (input, init) => fetch(input, init)) {}
+    private readonly fetchImpl: typeof fetch = (input, init) => fetch(input, init), private readonly warmupTimeoutMs = 60_000) {}
   async embed(image: Uint8Array): Promise<number[]> {
     const res = await this.fetchImpl(`${this.baseUrl.replace(/\/$/, "")}/v1/face/embed`, {
       method: "POST", headers: { authorization: `Bearer ${this.token}`, "content-type": "application/json" },
@@ -72,6 +71,7 @@ export class NodeBiometricFaceVerifier implements FaceVerifier {
     return body.embedding;
   }
   async prepareEnrollment(image: Uint8Array): Promise<EnrollmentPreparation> {
+    await this.ready();
     const controller = new AbortController(); const timer = setTimeout(() => controller.abort(), this.timeoutMs);
     try {
       const res = await this.fetchImpl(`${this.baseUrl.replace(/\/$/, "")}/v1/face/embed`, {
@@ -86,13 +86,26 @@ export class NodeBiometricFaceVerifier implements FaceVerifier {
       return { embedding: body.embedding, modelVersion: body.modelVersion, image: normalized };
     } finally { clearTimeout(timer); }
   }
-  async analyze(image: Uint8Array, frames: Uint8Array[]): Promise<FaceAnalysis> { return this.request(image, frames); }
-  private async request(image: Uint8Array, frames: Uint8Array[]): Promise<FaceAnalysis> {
+  async analyze(image: Uint8Array): Promise<FaceAnalysis> { await this.ready(); return this.request(image); }
+  private async ready(): Promise<void> {
+    const controller = new AbortController(); const timer = setTimeout(() => controller.abort(), this.warmupTimeoutMs);
+    try {
+      const res = await this.fetchImpl(`${this.baseUrl.replace(/\/$/, "")}/healthz`, { signal: controller.signal });
+      const body = await res.json().catch(() => ({})) as { ok?: boolean; service?: string };
+      if (!res.ok || body.ok !== true || body.service !== "market-runs-biometrics") {
+        throw new BiometricServiceError(503, "identity-unavailable", "biometric service is not ready");
+      }
+    } catch (cause) {
+      if (cause instanceof BiometricServiceError) throw cause;
+      throw new BiometricServiceError(503, "identity-unavailable", "biometric service is not ready");
+    } finally { clearTimeout(timer); }
+  }
+  private async request(image: Uint8Array): Promise<FaceAnalysis> {
     const controller = new AbortController(); const timer = setTimeout(() => controller.abort(), this.timeoutMs);
     try {
       const res = await this.fetchImpl(`${this.baseUrl.replace(/\/$/, "")}/v1/face/analyze`, {
         method: "POST", headers: { authorization: `Bearer ${this.token}`, "content-type": "application/json" },
-        body: JSON.stringify({ image: bytesToBase64(image), frames: frames.map(bytesToBase64) }), signal: controller.signal,
+        body: JSON.stringify({ image: bytesToBase64(image) }), signal: controller.signal,
       });
       const body = await res.json().catch(() => ({})) as Partial<FaceAnalysis> & { error?: string; reason?: string };
       if (!res.ok) throw new BiometricServiceError(res.status, body.error ?? "identity-unavailable", body.reason);
@@ -129,5 +142,6 @@ export function createLocalFaceVerifier(env: Env): FaceVerifier {
   if (env.FACE_VERIFIER === "stub" || (!env.FACE_VERIFIER && !isProduction(env))) return new StubFaceVerifier();
   const url = env.BIOMETRICS_SERVICE_URL; const token = env.BIOMETRICS_SERVICE_TOKEN;
   if (!url || !token) throw new Error("BIOMETRICS_SERVICE_URL and BIOMETRICS_SERVICE_TOKEN are required for hybrid/node mode");
-  return new NodeBiometricFaceVerifier(url, token, Number(env.BIOMETRICS_TIMEOUT_MS ?? "15000"));
+  return new NodeBiometricFaceVerifier(url, token, Number(env.BIOMETRICS_TIMEOUT_MS ?? "15000"), undefined,
+    Number(env.BIOMETRICS_WARMUP_TIMEOUT_MS ?? "60000"));
 }

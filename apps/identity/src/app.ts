@@ -151,8 +151,8 @@ async function recordConsent(store: IdentityStore, participantId: string, purpos
   await store.insertBiometricConsent({ id: crypto.randomUUID(), participantId, purpose, version: consent.version,
     grantedAt: new Date(consent.grantedAt), createdAt: now });
 }
-async function analyze(local: FaceVerifier, image: Uint8Array, frames: Uint8Array[]) {
-  try { return await local.analyze(image, frames); }
+async function analyze(local: FaceVerifier, image: Uint8Array) {
+  try { return await local.analyze(image); }
   catch (cause) {
     if (cause instanceof BiometricServiceError && cause.status === 422) throw new ProofFailure("liveness-failed", 422);
     throw cause;
@@ -328,7 +328,7 @@ export function createIdentityApp(deps: IdentityDeps): Hono<{ Bindings: Env }> {
         return c.json({ participantId, kind: "enrollment", status: "pending", jobId: job.id,
           submittedAt: job.createdAt.getTime(), expiresAt: job.expiresAt.getTime() }, 202);
       }
-      const analysis = await analyze(local, imageBytes, decodeFrames(parsed.data.livenessImages));
+      const analysis = await analyze(local, imageBytes);
       const at = now(); const encrypted = await encryptEmbedding(analysis.embedding, encryptionKeyBase64(c.env));
       await store.upsertFaceEnrollment({ participantId, role: profile.role,
         embeddingEncrypted: encrypted.ciphertext, iv: encrypted.iv, authTag: encrypted.authTag,
@@ -356,7 +356,7 @@ export function createIdentityApp(deps: IdentityDeps): Hono<{ Bindings: Env }> {
       if (!profile) return error(c, 401, "no-credential", "participant identity is unavailable");
       if (!enrollment.embeddingEncrypted || !enrollment.iv || !enrollment.authTag) return error(c, 409, "enrollment-provider-mismatch", "local embedding required");
       const imageBytes = base64ToBytes(image); if (!imageBytes?.length) return error(c, 400, "invalid-request", "invalid image");
-      const analysis = await analyze(local, imageBytes, decodeFrames(parsed.data.livenessImages));
+      const analysis = await analyze(local, imageBytes);
       const stored = await decryptEmbedding({ ciphertext: enrollment.embeddingEncrypted, iv: enrollment.iv, authTag: enrollment.authTag }, encryptionKeyBase64(c.env));
       const similarity = cosineSimilarity(analysis.embedding, stored); const threshold = faceMatchThreshold(c.env) ?? DEFAULT_FACE_MATCH_THRESHOLD;
       const bucket = similarityBucket(similarity, threshold); const passed = faceMatchPasses(similarity, threshold);
@@ -483,7 +483,7 @@ export function createIdentityApp(deps: IdentityDeps): Hono<{ Bindings: Env }> {
       if (!enrollment?.embeddingEncrypted || !enrollment.iv || !enrollment.authTag) return error(c, 404, "face-not-enrolled", "recoverable enrollment not found");
       if (!profile) return error(c, 404, "face-not-enrolled", "recoverable participant identity not found");
       const imageBytes = base64ToBytes(image); if (!imageBytes?.length) return error(c, 400, "invalid-request", "invalid image");
-      const analysis = await analyze(local, imageBytes, decodeFrames(parsed.data.livenessImages));
+      const analysis = await analyze(local, imageBytes);
       const stored = await decryptEmbedding({ ciphertext: enrollment.embeddingEncrypted, iv: enrollment.iv, authTag: enrollment.authTag }, encryptionKeyBase64(c.env));
       const similarity = cosineSimilarity(analysis.embedding, stored); const threshold = faceMatchThreshold(c.env) ?? DEFAULT_FACE_MATCH_THRESHOLD;
       const passed = faceMatchPasses(similarity, threshold); await audit(store, participantId, passed, similarityBucket(similarity, threshold), at);

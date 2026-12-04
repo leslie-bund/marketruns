@@ -57,19 +57,19 @@ describe("proof-bound enrollment and login", () => {
     const stale = await call("/auth/face/enroll", { participantId: "p-1", enrollmentProof, image: IMAGE_A, livenessImages: FRAMES,
       consent: { ...consent(), grantedAt: Date.now() - 20 * 60_000 } }); expect(stale.status).toBe(400);
   });
-  it("verifies only 1:1, issues a valid session, and never exposes a raw score", async () => {
+  it("verifies one fresh frame with 1:1 matching, issues a valid session, and never exposes a raw score", async () => {
     const { call, store } = makeApp(); await enroll(call);
-    const ok = await call("/auth/face/verify", { participantId: "p-1", image: IMAGE_A, livenessImages: FRAMES, consent: consent() });
+    const ok = await call("/auth/face/verify", { participantId: "p-1", image: IMAGE_A, consent: consent() });
     expect(ok.status).toBe(200); const { session } = await ok.json();
     const parsed = await verifySessionToken(session.token, DEV_SESSION_SECRET); expect(parsed.ok && parsed.payload.participantId).toBe("p-1");
-    const bad = await call("/auth/face/verify", { participantId: "p-1", image: IMAGE_B, livenessImages: FRAMES, consent: consent() });
+    const bad = await call("/auth/face/verify", { participantId: "p-1", image: IMAGE_B, consent: consent() });
     expect(bad.status).toBe(401); const body = await bad.json(); expect(body.similarity).toBeUndefined(); expect(body.similarityBucket).toBeTruthy();
     expect(store.attempts.at(-1)?.outcome).toBe("fail");
   });
   it("fails closed after five failed attempts", async () => {
     const { call } = makeApp(); await enroll(call);
-    for (let i = 0; i < 5; i++) await call("/auth/face/verify", { participantId: "p-1", image: IMAGE_B, livenessImages: FRAMES, consent: consent() });
-    const limited = await call("/auth/face/verify", { participantId: "p-1", image: IMAGE_A, livenessImages: FRAMES, consent: consent() });
+    for (let i = 0; i < 5; i++) await call("/auth/face/verify", { participantId: "p-1", image: IMAGE_B, consent: consent() });
+    const limited = await call("/auth/face/verify", { participantId: "p-1", image: IMAGE_A, consent: consent() });
     expect(limited.status).toBe(429); expect((await limited.json()).error).toBe("too-many-attempts");
   });
   it("keeps staging preverified distinct and preserves the production KYC gate", async () => {
@@ -114,11 +114,11 @@ describe("device credentials and recovery", () => {
     expect((await call("/auth/device-key/authenticate", { participantId: "p-1", credentialId, secret: "s".repeat(32) })).status).toBe(200);
     expect((await call("/auth/device-key/register", { participantId: "p-1", enrollmentProof, credentialType: "device-key", secret: "t".repeat(32) })).status).toBe(409);
   });
-  it("recovery needs fresh liveness + 1:1 and revokes old credentials and sessions", async () => {
+  it("recovery needs one fresh face capture + 1:1 and revokes old credentials and sessions", async () => {
     const { call } = makeApp(); const { res, enrollmentProof } = await enroll(call); const oldSession = (await res.json()).session;
     const { credentialId } = await (await call("/auth/device-key/register", { participantId: "p-1", enrollmentProof, credentialType: "device-key", secret: "s".repeat(32) })).json();
-    expect((await call("/auth/recovery", { participantId: "p-1", image: IMAGE_B, livenessImages: FRAMES, consent: consent(), credentialType: "device-key", secret: "n".repeat(32) })).status).toBe(401);
-    const recovered = await call("/auth/recovery", { participantId: "p-1", image: IMAGE_A, livenessImages: FRAMES, consent: consent(), credentialType: "device-key", secret: "n".repeat(32) });
+    expect((await call("/auth/recovery", { participantId: "p-1", image: IMAGE_B, consent: consent(), credentialType: "device-key", secret: "n".repeat(32) })).status).toBe(401);
+    const recovered = await call("/auth/recovery", { participantId: "p-1", image: IMAGE_A, consent: consent(), credentialType: "device-key", secret: "n".repeat(32) });
     expect(recovered.status).toBe(200); const body = await recovered.json();
     expect((await call("/auth/session/validate", { token: oldSession.token })).status).toBe(401);
     expect((await call("/auth/device-key/authenticate", { participantId: "p-1", credentialId, secret: "s".repeat(32) })).status).toBe(401);

@@ -54,7 +54,7 @@ describe("authorized capability session selection", () => {
     expect(store.participants.get("participant-capability-session")?.role).toBe("seller");
 
     const login = await call("/auth/face/verify", {
-      participantId: "participant-capability-session", image: IMAGE, livenessImages: FRAMES,
+      participantId: "participant-capability-session", image: IMAGE,
       consent: { version: BIOMETRIC_CONSENT_VERSION, granted: true, grantedAt: Date.now() },
     });
     expect(login.status).toBe(200);

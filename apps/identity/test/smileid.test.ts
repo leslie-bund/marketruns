@@ -294,7 +294,7 @@ describe("hybrid Biometric KYC enrollment", () => {
   it("login stays local 1:1 after hybrid enrollment", async () => {
     const { fetchImpl, calls } = fakeApi(); const { call, store } = makeApp(fetchImpl); const id = await startEnrollment(call);
     await callback(call, store.jobs.get(id)!.providerJobId); calls.length = 0;
-    const ok = await call("/auth/face/verify", { participantId: "p-1", image: IMAGE_A, livenessImages: FRAMES, consent });
+    const ok = await call("/auth/face/verify", { participantId: "p-1", image: IMAGE_A, consent });
     expect(ok.status).toBe(200); expect(calls).toHaveLength(0);
   });
 });
