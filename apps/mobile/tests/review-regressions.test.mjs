@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { auctionTopUpKobo, recoverPendingAuctionSelection } from "../src/features/buyer/auction-state.ts";
 import { backgroundTasksActive, batteryPercent } from "../src/features/runner/presence-rules.ts";
+import { trustedEdgeMediaUrl } from "../src/api/config.ts";
 
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
 const auction = read("src/features/buyer/TripAuctionPanel.tsx");
@@ -72,4 +73,15 @@ test("raw 49.5% and 49.9% fail the inclusive 50% battery gate", () => {
   assert.equal(batteryPercent(0.499) >= 50, false);
   assert.equal(batteryPercent(0.5) >= 50, true);
   assert.match(presence, /batteryAllowsNewWork\(batteryLevel\)/);
+});
+
+test("credentialed product video requests are restricted to the configured edge origin", () => {
+  const edge = "https://edge.example.com";
+  assert.equal(trustedEdgeMediaUrl("https://edge.example.com/products/one/capture?media=video", edge), "https://edge.example.com/products/one/capture?media=video");
+  assert.equal(trustedEdgeMediaUrl("https://attacker.example.com/video.mp4", edge), null);
+  assert.equal(trustedEdgeMediaUrl("https://edge.example.com@attacker.example.com/video.mp4", edge), null);
+  assert.equal(trustedEdgeMediaUrl("https://user:pass@edge.example.com/video.mp4", edge), null);
+  assert.equal(trustedEdgeMediaUrl("file:///private/video.mp4", edge), null);
+  assert.equal(trustedEdgeMediaUrl("not a URL", edge), null);
+  assert.match(read("src/features/product-video.tsx"), /trustedEdgeMediaUrl\(uri\)/);
 });

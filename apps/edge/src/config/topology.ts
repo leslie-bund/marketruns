@@ -13,9 +13,10 @@ const REQUIRED_SECRETS = [
 ] as const;
 
 /** Deployed workers never inherit the local proxy topology or development authentication fallbacks. */
-export function validateEdgeTopology(env: Pick<Env, "EDGE_ENV" | (typeof REQUIRED_SECRETS)[number] | (typeof SERVICE_URLS)[number]>): void {
+export function validateEdgeTopology(env: Pick<Env, "EDGE_ENV" | "ALLOW_HEADER_AUTH" | (typeof REQUIRED_SECRETS)[number] | (typeof SERVICE_URLS)[number]>): void {
   if (!env.EDGE_ENV || env.EDGE_ENV === "development" || env.EDGE_ENV === "test") return;
   if (!DEPLOYED_ENVIRONMENTS.has(env.EDGE_ENV)) throw new Error("EDGE_ENV must be development, test, staging, or production");
+  if (env.ALLOW_HEADER_AUTH === "true") throw new Error(`ALLOW_HEADER_AUTH cannot be enabled when EDGE_ENV=${env.EDGE_ENV}`);
   for (const name of REQUIRED_SECRETS) {
     if (!env[name]) throw new Error(`${name} is required when EDGE_ENV=${env.EDGE_ENV}`);
   }

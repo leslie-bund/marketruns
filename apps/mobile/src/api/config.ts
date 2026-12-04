@@ -8,6 +8,17 @@
  */
 export const EDGE_URL = (process.env.EXPO_PUBLIC_EDGE_URL ?? "http://localhost:8787").replace(/\/$/, "");
 
+export function trustedEdgeMediaUrl(uri: string, edgeUrl = EDGE_URL): string | null {
+  try {
+    const target = new URL(uri);
+    const edge = new URL(edgeUrl);
+    if (!["http:", "https:"].includes(target.protocol) || target.origin !== edge.origin || target.username || target.password) return null;
+    return target.toString();
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Flutterwave public key for buyer checkout collection (public keys are
  * embed-safe). Set EXPO_PUBLIC_FLW_PUBLIC_KEY in .env; when unset the

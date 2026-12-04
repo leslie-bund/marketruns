@@ -8,7 +8,15 @@ export type NotificationCategory = z.infer<typeof NotificationCategorySchema>;
 export const NotificationChannelSchema = z.enum(["websocket", "email"]);
 export type NotificationChannel = z.infer<typeof NotificationChannelSchema>;
 
-export const NotificationDeepLinkSchema = z.string().regex(/^\/[A-Za-z0-9_./?=&%:-]*$/).max(500);
+export const NotificationDeepLinkSchema = z.string().max(500).refine((value) => {
+  if (!value.startsWith("/") || value.startsWith("//")) return false;
+  try {
+    const path = decodeURIComponent(value).split(/[?#]/, 1)[0] ?? "";
+    return path.split("/").slice(1).every((segment) => /^[A-Za-z0-9_-]+$/.test(segment));
+  } catch {
+    return false;
+  }
+}, "Notification deep links must use internal slug paths");
 export type NotificationDeepLink = z.infer<typeof NotificationDeepLinkSchema>;
 
 export const NotificationSchema = z.object({

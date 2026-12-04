@@ -13,6 +13,7 @@ import {
   IntentRecordedSchema,
   KycVerificationResultSchema,
   NegotiationPriceAdjustedSchema,
+  NotificationDeepLinkSchema,
   PaymentHoldPlacedSchema,
   ProductAcceptedSchema,
   ProductOfferedSchema,
@@ -527,5 +528,30 @@ describe("wire unions", () => {
     expect(CartSchema.parse(cart).deadline).toBe(cart.deadline);
     expect(ProductSchema.parse(tomatoProduct).status).toBe("available");
     expect(RunSchema.parse(run).floorRateKobo).toBe(180_000);
+  });
+});
+
+describe("notification deep links", () => {
+  it("accepts internal slug routes with encoded query values", () => {
+    for (const link of [
+      "/notifications",
+      "/buyer/run?runId=run%3A1&offerId=offer%3A1",
+      "/runner/handoff?runId=run%3A1&handoffId=handoff%3A1",
+      "/participants?participantId=runner%3A1&mobilityVerification=revalidation",
+      "/payments?payableId=payable%3A1&runId=run%3A1",
+    ]) expect(NotificationDeepLinkSchema.safeParse(link).success).toBe(true);
+  });
+
+  it("rejects external and ambiguous destinations", () => {
+    for (const link of [
+      "https://attacker.example.com",
+      "//attacker.example.com",
+      "/%2F%2Fattacker.example.com",
+      "/%5c%5cattacker.example.com",
+      "/buyer/../admin",
+      "/buyer\\admin",
+      "/buyer/%",
+      "javascript:alert(1)",
+    ]) expect(NotificationDeepLinkSchema.safeParse(link).success).toBe(false);
   });
 });

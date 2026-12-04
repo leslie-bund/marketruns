@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { useRouter } from "expo-router";
-import type { NotificationListResponse } from "@market-runs/proto";
+import { NotificationDeepLinkSchema, type NotificationListResponse } from "@market-runs/proto";
 import { listNotifications, markNotificationsRead, useNotificationLive } from "../src/api";
 import { Button, Card, Page, Pill, colors, s } from "../src/ui";
 
@@ -34,8 +34,11 @@ export default function NotificationsScreen() {
     setReadError(null);
     try {
       await markNotificationsRead([id]);
-      if (deepLink) router.push(deepLink as never);
-      else void refresh();
+      if (deepLink) {
+        const destination = NotificationDeepLinkSchema.safeParse(deepLink);
+        if (destination.success) router.push(destination.data as never);
+        else setReadError("This notification does not contain a valid in-app destination.");
+      } else void refresh();
     } catch (reason) {
       setReadError(`Could not mark the notification as read: ${reason instanceof Error ? reason.message : String(reason)}`);
     }

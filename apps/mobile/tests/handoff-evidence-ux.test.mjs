@@ -51,6 +51,8 @@ test("notification centre distinguishes first load, pages results, and reports r
   assert.match(notifications, /Mark loaded as read/);
   assert.match(notifications, /Could not mark the notification as read/);
   assert.doesNotMatch(notifications, /Mark all as read/);
+  assert.match(notifications, /NotificationDeepLinkSchema\.safeParse\(deepLink\)/);
+  assert.doesNotMatch(notifications, /router\.push\(deepLink/);
 });
 
 test("accepted products navigate and seller badges clear after a scan", () => {

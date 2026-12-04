@@ -23,7 +23,7 @@ const AUTH_SECRETS = {
 describe("deployed edge topology", () => {
   it("fails fast when deployed service URLs are missing", async () => {
     const response = await createApp().fetch(new Request("http://edge/healthz"), {
-      ...bindings, ...AUTH_SECRETS, EDGE_ENV: "staging",
+      ...bindings, ALLOW_HEADER_AUTH: "false", ...AUTH_SECRETS, EDGE_ENV: "staging",
     } as Env);
     expect(response.status).toBe(503);
     expect((await readJson(response)).error).toBe("edge-topology-unconfigured");
@@ -31,7 +31,7 @@ describe("deployed edge topology", () => {
 
   it.each(["staging", "production"])("requires payments service auth in %s", async (EDGE_ENV) => {
     const response = await createApp().fetch(new Request("http://edge/healthz"), {
-      ...bindings, ...URLS, ...AUTH_SECRETS, EDGE_ENV, PAYMENTS_INTERNAL_TOKEN: undefined,
+      ...bindings, ALLOW_HEADER_AUTH: "false", ...URLS, ...AUTH_SECRETS, EDGE_ENV, PAYMENTS_INTERNAL_TOKEN: undefined,
     } as Env);
     expect(response.status).toBe(503);
     const body = await readJson(response);
@@ -42,6 +42,7 @@ describe("deployed edge topology", () => {
   it.each(Object.keys(AUTH_SECRETS))("requires %s in staging", async (secret) => {
     const response = await createApp().fetch(new Request("http://edge/healthz"), {
       ...bindings,
+      ALLOW_HEADER_AUTH: "false",
       ...URLS,
       ...AUTH_SECRETS,
       EDGE_ENV: "staging",
@@ -53,15 +54,25 @@ describe("deployed edge topology", () => {
     expect(body.message).toContain(`${secret} is required`);
   });
 
+  it.each(["staging", "production"])("rejects development header auth in %s", async (EDGE_ENV) => {
+    const response = await createApp().fetch(new Request("http://edge/healthz"), {
+      ...bindings, ...URLS, ...AUTH_SECRETS, EDGE_ENV, ALLOW_HEADER_AUTH: "true",
+    } as Env);
+    expect(response.status).toBe(503);
+    const body = await readJson(response);
+    expect(body.error).toBe("edge-topology-unconfigured");
+    expect(body.message).toContain("ALLOW_HEADER_AUTH cannot be enabled");
+  });
+
   it("rejects inherited loopback URLs and accepts an explicit HTTPS topology", async () => {
     const app = createApp();
     const loopback = await app.fetch(new Request("http://edge/healthz"), {
-      ...bindings, ...URLS, ...AUTH_SECRETS, EDGE_ENV: "production", IDENTITY_URL: "http://localhost:8789",
+      ...bindings, ALLOW_HEADER_AUTH: "false", ...URLS, ...AUTH_SECRETS, EDGE_ENV: "production", IDENTITY_URL: "http://localhost:8789",
     } as Env);
     expect(loopback.status).toBe(503);
 
     const valid = await app.fetch(new Request("http://edge/healthz"), {
-      ...bindings, ...URLS, ...AUTH_SECRETS, EDGE_ENV: "production",
+      ...bindings, ALLOW_HEADER_AUTH: "false", ...URLS, ...AUTH_SECRETS, EDGE_ENV: "production",
     } as Env);
     expect(valid.status).toBe(200);
   });

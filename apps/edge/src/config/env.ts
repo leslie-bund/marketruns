@@ -55,7 +55,7 @@ export interface Env {
    * deployed environment.
    */
   IDENTITY_SESSION_SECRET?: string;
-  /** Explicit local dev/test only. Deployed default is Bearer-only. */
+  /** Explicit local dev/test only. Deployed topology validation rejects this switch. */
   ALLOW_HEADER_AUTH?: string;
   /** Neon direct connection for CLI/dev; deployed Workers use Hyperdrive. */
   DATABASE_URL?: string;

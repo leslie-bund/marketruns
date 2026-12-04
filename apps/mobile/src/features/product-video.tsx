@@ -1,16 +1,21 @@
-import { createElement, useEffect, useMemo, useState } from "react";
-import { Platform, View } from "react-native";
+import { createElement, useEffect, useMemo, useState, type ComponentProps } from "react";
+import { Platform, Text, View } from "react-native";
 import { useVideoPlayer, VideoView } from "expo-video";
 import { participantHeaders, sessionHeaders } from "../api";
+import { trustedEdgeMediaUrl } from "../api/config";
 
 export function ProductVideo({ uri }: { uri: string }) {
-  return Platform.OS === "web" ? <WebVideo uri={uri} /> : <NativeVideo uri={uri} />;
+  const trustedUri = trustedEdgeMediaUrl(uri);
+  if (!trustedUri) {
+    return <View style={{ height: 220, borderRadius: 18, backgroundColor: "#0B0F0C", justifyContent: "center" }}><Text style={{ color: "white", padding: 16 }}>Video unavailable</Text></View>;
+  }
+  return Platform.OS === "web" ? <WebVideo uri={trustedUri} /> : <NativeVideo uri={trustedUri} />;
 }
 
 function NativeVideo({ uri }: { uri: string }) {
   const source = useMemo(() => ({ uri, headers: { ...sessionHeaders(), ...participantHeaders() }, useCaching: false }), [uri]);
   const player = useVideoPlayer(source);
-  return <View style={{ height: 220, overflow: "hidden", borderRadius: 18, backgroundColor: "#0B0F0C" }}><VideoView player={player} style={{ flex: 1 }} contentFit="contain" playsInline /></View>;
+  return <View style={{ height: 220, overflow: "hidden", borderRadius: 18, backgroundColor: "#0B0F0C" }}><VideoView player={player as NonNullable<ComponentProps<typeof VideoView>["player"]>} style={{ flex: 1 }} contentFit="contain" playsInline /></View>;
 }
 
 function WebVideo({ uri }: { uri: string }) {
