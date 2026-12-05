@@ -26,16 +26,17 @@ const currentSchema = () => ({
     constraint_name: name,
     ...(definitionIncludes ? { definition: `CHECK (mode IN ('completed', 'aborted', 'disputed', ${definitionIncludes}))` } : {}),
   })),
-  indexes: REQUIRED_UNIQUE_INDEXES.map(({ table, name, columns }) => ({
+  indexes: REQUIRED_UNIQUE_INDEXES.map(({ table, name, columns, predicateIncludes }) => ({
     table_name: table,
     index_name: name,
     is_unique: true,
     columns,
+    ...(predicateIncludes ? { predicate: `(${predicateIncludes})` } : {}),
   })),
 });
 
-test("staging schema requires the exact complete journal through runner referral codes", () => {
-  assert.equal(expected.length, 31);
+test("staging schema requires the exact complete journal through identity submission integrity", () => {
+  assert.equal(expected.length, 32);
   assert.deepEqual(expected.slice(24).map((entry) => entry.tag), [
     "0024_loose_gauntlet",
     "0025_adr_foundation",
@@ -44,6 +45,7 @@ test("staging schema requires the exact complete journal through runner referral
     "0028_assignment_integrity",
     "0029_expired_settlement_mode",
     "0030_runner_referral_codes",
+    "0031_identity_submission_integrity",
   ]);
   assert.deepEqual(migrationFailures(expected, currentRows()), []);
 });
@@ -111,6 +113,7 @@ test("0030 referral codes require the table, primary key, and exact runner uniqu
   assert.deepEqual(schemaFailures(tables, columns, constraints, []), [
     "0030 unique index public.runner_referral_codes.runner_referral_codes_pkey is missing",
     "0030 unique index public.runner_referral_codes.runner_referral_code_runner_unique is missing",
+    "0031 unique index public.face_auth_jobs.face_auth_jobs_one_pending_participant is missing",
   ]);
 
   const nonUnique = indexes.map((row) => row.index_name === "runner_referral_code_runner_unique" ? { ...row, is_unique: false } : row);
@@ -122,6 +125,23 @@ test("0030 referral codes require the table, primary key, and exact runner uniqu
   assert.deepEqual(schemaFailures(tables, columns, constraints, wrongColumns), [
     "0030 unique index public.runner_referral_codes.runner_referral_code_runner_unique must cover exactly (runner_id)",
   ]);
+});
+
+test("0031 requires provider user ids and the partial pending-job unique index", () => {
+  const { tables, columns, constraints, indexes } = currentSchema();
+  assert.deepEqual(schemaFailures(tables, columns, constraints, indexes), []);
+  assert.deepEqual(schemaFailures(
+    tables,
+    columns.filter(({ table_name, column_name }) => !(table_name === "face_auth_jobs" && column_name === "provider_user_id")),
+    constraints,
+    indexes,
+  ), ["0031 column public.face_auth_jobs.provider_user_id is missing"]);
+  assert.deepEqual(schemaFailures(tables, columns, constraints,
+    indexes.map((row) => row.index_name === "face_auth_jobs_one_pending_participant" ? { ...row, is_unique: false } : row),
+  ), ["0031 index public.face_auth_jobs.face_auth_jobs_one_pending_participant is not unique"]);
+  assert.deepEqual(schemaFailures(tables, columns, constraints,
+    indexes.map((row) => row.index_name === "face_auth_jobs_one_pending_participant" ? { ...row, predicate: null } : row),
+  ), ["0031 unique index public.face_auth_jobs.face_auth_jobs_one_pending_participant must be partial to pending jobs"]);
 });
 
 test("legacy Settlement mode checks without expired are NO-GO", () => {

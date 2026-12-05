@@ -14,7 +14,7 @@ bucket_name = "market-runs-identity-captures"
 preview_bucket_name = "market-runs-identity-captures-preview"
 
 [triggers]
-# Terminal paths delete immediately; this sweeps abandoned expired jobs too.
+# Terminal paths delete immediately; this sweeps abandoned expired jobs and resolved proofs.
 crons = ["*/5 * * * *"]
 
 # DATABASE_URL (dev) or the Hyperdrive binding (prod) is provided at deploy

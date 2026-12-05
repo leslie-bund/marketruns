@@ -125,6 +125,9 @@ importers:
       '@market-runs/proto':
         specifier: workspace:*
         version: link:../../packages/proto
+      '@market-runs/test-db':
+        specifier: workspace:*
+        version: link:../../packages/test-db
       drizzle-orm:
         specifier: ^0.45.4
         version: 0.45.4(@cloudflare/workers-types@4.20260702.1)(@types/pg@8.23.1)(kysely@0.29.7)(pg@8.23.1)(postgres@3.4.9)

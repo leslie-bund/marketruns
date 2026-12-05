@@ -1,5 +1,5 @@
 import { createServer } from "node:http";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import sharp from "sharp";
 import { createBiometricHandler, type BiometricModel } from "../src/service.js";
 
@@ -26,11 +26,33 @@ async function setup(model: BiometricModel, endpoint: "analyze" | "embed" = "ana
   const address = server.address(); if (!address || typeof address === "string") throw new Error("no port");
   const origin = `http://127.0.0.1:${address.port}`;
   const call = async (body: unknown, auth = token) => fetch(`${origin}/v1/face/${endpoint}`, {
-    method: "POST", headers: { authorization: `Bearer ${auth}`, "content-type": "application/json" }, body: JSON.stringify(body),
+    method: "POST", headers: { authorization: `Bearer ${auth}`, "content-type": "application/json", "x-request-id": "biometrics-test-request" }, body: JSON.stringify(body),
   });
   return Object.assign(call, { health: () => fetch(`${origin}/healthz`) });
 }
 describe("private biometric service", () => {
+  it("logs correlated request metadata without capture or credential content", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const model = new FakeModel(); const call = await setup(model);
+      const response = await call({ image });
+      expect(response.status).toBe(200);
+      expect(response.headers.get("x-request-id")).toBe("biometrics-test-request");
+      expect(log).toHaveBeenCalledTimes(1);
+      const entry = String(log.mock.calls[0]?.[0]);
+      expect(JSON.parse(entry)).toMatchObject({
+        event: "biometrics.request", requestId: "biometrics-test-request",
+        method: "POST", path: "/v1/face/analyze", status: 200,
+      });
+      expect(typeof JSON.parse(entry).ms).toBe("number");
+      for (const sensitive of [token, image, "fake-onnx-v1", "embedding"]) expect(entry).not.toContain(sensitive);
+      await call.health();
+      expect(log).toHaveBeenCalledTimes(1);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   it("requires the private token and runs single-frame liveness before deterministic embedding", async () => {
     const model = new FakeModel(); const call = await setup(model);
     expect((await call({ image }, "wrong")).status).toBe(401);

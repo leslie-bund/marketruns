@@ -21,6 +21,7 @@ export interface Env extends DatabaseEnv {
   SMILEID_ENV?: string;
   SMILEID_CALLBACK_URL?: string;
   SMILEID_PRIVACY_NOTICE_URL?: string;
+  SMILEID_TIMEOUT_MS?: string;
   FIDO_UPSERT_ENABLED?: string;
   FIDO_STUB_ENABLED?: string;
 }

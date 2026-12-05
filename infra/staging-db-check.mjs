@@ -7,7 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 
-const REQUIRED_MIGRATIONS = ["0024_loose_gauntlet", "0025_adr_foundation", "0029_expired_settlement_mode", "0030_runner_referral_codes"];
+const REQUIRED_MIGRATIONS = ["0024_loose_gauntlet", "0025_adr_foundation", "0029_expired_settlement_mode", "0030_runner_referral_codes", "0031_identity_submission_integrity"];
 export const REQUIRED_TABLES = [
   { migration: "0018", name: "payment_refund_resolutions" },
   { migration: "0019", name: "archive_queue_messages" },
@@ -24,6 +24,7 @@ export const REQUIRED_TABLES = [
     "store_revisions", "transport_verification_policies", "trip_auction_offers", "trip_auction_selections",
   ].map((name) => ({ migration: "0025", name })),
   { migration: "0030", name: "runner_referral_codes" },
+  { migration: "0031", name: "face_auth_jobs" },
 ];
 export const REQUIRED_COLUMNS = [
   { migration: "0020", table: "archived_products", name: "seller_participant_id" },
@@ -43,6 +44,7 @@ export const REQUIRED_COLUMNS = [
   ...["muster_policy_updated_by", "muster_policy_updated_at"].map((name) => ({ migration: "0027", table: "markets", name })),
   { migration: "0027", table: "muster_assignments", name: "market_id" },
   ...["code", "runner_id", "issued_at"].map((name) => ({ migration: "0030", table: "runner_referral_codes", name })),
+  { migration: "0031", table: "face_auth_jobs", name: "provider_user_id" },
 ];
 export const REQUIRED_CONSTRAINTS = [
   { migration: "0024", table: "identity_participants", name: "identity_participants_kyc_status_valid" },
@@ -103,6 +105,7 @@ export const REQUIRED_CONSTRAINTS = [
 export const REQUIRED_UNIQUE_INDEXES = [
   { migration: "0030", table: "runner_referral_codes", name: "runner_referral_codes_pkey", columns: ["code"] },
   { migration: "0030", table: "runner_referral_codes", name: "runner_referral_code_runner_unique", columns: ["runner_id"] },
+  { migration: "0031", table: "face_auth_jobs", name: "face_auth_jobs_one_pending_participant", columns: ["participant_id"], predicateIncludes: "status = 'pending'" },
 ];
 
 export function loadExpectedMigrations(root) {
@@ -174,6 +177,9 @@ export function schemaFailures(tables, columns, constraints, indexes = []) {
       if (actualColumns.length !== required.columns.length || actualColumns.some((name, index) => name !== required.columns[index])) {
         return [`${required.migration} unique index public.${key} must cover exactly (${required.columns.join(", ")})`];
       }
+      if (required.predicateIncludes && !String(row.predicate ?? "").includes(required.predicateIncludes)) {
+        return [`${required.migration} unique index public.${key} must be partial to pending jobs`];
+      }
       return [];
     }),
   ];
@@ -220,6 +226,7 @@ async function main() {
         relation.relname as table_name,
         index_relation.relname as index_name,
         index_metadata.indisunique as is_unique,
+        pg_get_expr(index_metadata.indpred, index_metadata.indrelid) as predicate,
         (
           select array_agg(attribute.attname order by index_key.ordinality)
           from unnest(index_metadata.indkey) with ordinality as index_key(attnum, ordinality)

@@ -38,6 +38,7 @@ describe("privacy notice", () => {
       "seven days",
       "90 days after run close",
       "one current enrollment selfie",
+      "onboarding email as provider user details",
       "promptly deleted",
       "optional background telemetry",
       "static floor-rate estimates",

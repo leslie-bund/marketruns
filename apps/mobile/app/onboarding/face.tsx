@@ -22,6 +22,15 @@ export default function OnboardingFace() {
   const [deviceRegistered, setDeviceRegistered] = useState(false);
   const [displayName, setDisplayName] = useState(participant?.displayName ?? ""); const [keyState, setKeyState] = useState("");
   const onward = () => router.replace(role === "seller" ? "/seller/join" : `/${role}`);
+  const captureBinding = () => {
+    if (!participant || !enrollment?.identityDocument) throw new Error("Missing enrollment details");
+    return {
+      participantId: participant.id,
+      enrollmentProof: enrollment.enrollmentProof,
+      userDetails: enrollment.userDetails,
+      identityDocument: enrollment.identityDocument,
+    };
+  };
 
   const finish = async (suggestedName?: string) => {
     if (suggestedName) setDisplayName(suggestedName);
@@ -54,6 +63,7 @@ export default function OnboardingFace() {
         ...capture,
         participantId: participant.id,
         enrollmentProof: enrollment.enrollmentProof,
+        userDetails: enrollment.userDetails,
         ...(enrollment.identityDocument ? { identityDocument: enrollment.identityDocument } : {}),
       });
       if (isFaceJobPending(result)) {
@@ -75,14 +85,13 @@ export default function OnboardingFace() {
         Alert.alert("Native build required", "Smile ID guided capture requires the Android or iOS development build.");
         return;
       }
-      setCaptureConfig(await getFaceCaptureConfig({ participantId: participant.id, enrollmentProof: enrollment.enrollmentProof }));
+      setCaptureConfig(await getFaceCaptureConfig(captureBinding()));
       setCapturing(true);
     } catch (error) { handleEnrollmentError(error); }
     finally { setBusy(false); }
   };
   const refreshToken = async () => {
-    if (!participant || !enrollment) throw new Error("Missing enrollment proof");
-    const fresh = await getFaceCaptureConfig({ participantId: participant.id, enrollmentProof: enrollment.enrollmentProof });
+    const fresh = await getFaceCaptureConfig(captureBinding());
     return fresh.token;
   };
 

@@ -7,7 +7,7 @@ import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 const ts = require("typescript");
 
-function loadAuth({ platform = "ios", secureStore = {}, asyncStorage = {}, fetchImpl } = {}) {
+function loadAuth({ platform = "ios", secureStore = {}, asyncStorage = {}, fetchImpl, setTimeoutImpl } = {}) {
   const source = readFileSync(new URL("../src/api/auth.ts", import.meta.url), "utf8");
   const compiled = ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
@@ -38,8 +38,9 @@ function loadAuth({ platform = "ios", secureStore = {}, asyncStorage = {}, fetch
     },
     fetch: fetchImpl ?? (async () => { throw new Error("Unexpected fetch"); }),
     queueMicrotask,
-    setTimeout,
+    setTimeout: setTimeoutImpl ?? setTimeout,
     clearTimeout,
+    AbortController,
     console,
   });
   vm.runInContext(compiled, context, { filename: "auth.ts" });
@@ -136,6 +137,20 @@ test("web development keeps the flagged AsyncStorage device-secret fallback", as
   assert.equal(registeredSecret, "web-dev-secret");
 });
 
+test("identity requests abort instead of leaving the participant stuck", async () => {
+  const { auth } = loadAuth({
+    setTimeoutImpl: (callback) => { callback(); return 0; },
+    fetchImpl: async (_url, init) => {
+      if (init.signal.aborted) throw new Error("aborted");
+      return successfulFetch()();
+    },
+  });
+  await assert.rejects(
+    auth.pollFaceJob({ jobId: "job:one", participantId: "participant:one", enrollmentProof: "proof-secret" }),
+    (error) => error?.code === "identity-timeout",
+  );
+});
+
 test("face-job polling sends its participant-bound proof in a POST body, never the URL", async () => {
   let seen;
   const { auth } = loadAuth({
@@ -195,10 +210,51 @@ test("face sign-in and recovery send one fresh image without a liveness sequence
   }
 });
 
+test("provider user details preserve the separately collected identity names", () => {
+  const { auth } = loadAuth();
+  const details = auth.providerUserDetails("  Amina Fatou  ", "  Clearwater  ", "  amina.clearwater@example.com  ");
+  assert.deepEqual(JSON.parse(JSON.stringify(details)), {
+    givenNames: "Amina Fatou", lastName: "Clearwater", email: "amina.clearwater@example.com",
+  });
+  assert.throws(() => auth.providerUserDetails("Amina Fatou", "", "amina.clearwater@example.com"), /last name/i);
+});
+
+test("hybrid enrollment sends pending provider details without persisting them", async () => {
+  let request;
+  let storageWrites = 0;
+  const userDetails = { givenNames: "Amina", lastName: "Yusuf", email: "amina@example.com" };
+  const { auth } = loadAuth({
+    asyncStorage: { setItem: async () => { storageWrites += 1; } },
+    fetchImpl: async (url, init) => {
+      request = { url, body: JSON.parse(init.body) };
+      return {
+        ok: true,
+        status: 202,
+        json: async () => ({ participantId: "participant:one", kind: "enrollment", status: "pending", jobId: "job:one", submittedAt: 1 }),
+      };
+    },
+  });
+  auth.setPendingEnrollment({
+    participantId: "participant:one", enrollmentProof: "proof-secret", userDetails,
+    identityDocument: { country: "NG", idType: "BVN", idNumber: "12345678901" },
+  });
+  const pending = auth.getPendingEnrollment("participant:one");
+  await auth.enrollFace({
+    ...pending, image: "selfie", livenessImages: ["1", "2", "3", "4", "5", "6"],
+    consent: { version: "biometric-capture-v2", granted: true, grantedAt: 1 },
+  });
+  assert.equal(request.url, "http://identity.test/auth/face/enroll");
+  assert.deepEqual(request.body.userDetails, userDetails);
+  assert.equal(storageWrites, 0);
+});
+
 test("pending enrollment job handles stay in memory for resume", async () => {
   let storageWrites = 0;
   const { auth } = loadAuth({ asyncStorage: { setItem: async () => { storageWrites += 1; } } });
-  auth.setPendingEnrollment({ participantId: "participant:one", enrollmentProof: "proof-secret" });
+  auth.setPendingEnrollment({
+    participantId: "participant:one", enrollmentProof: "proof-secret",
+    userDetails: { givenNames: "Amina", lastName: "Yusuf", email: "amina@example.com" },
+  });
   auth.setPendingEnrollment({ ...auth.getPendingEnrollment("participant:one"), jobId: "job:one" });
   assert.equal(auth.getPendingEnrollment("participant:one").jobId, "job:one");
   assert.equal(auth.getPendingEnrollment("participant:two"), null);

@@ -5,6 +5,7 @@ import test from "node:test";
 const kyc = readFileSync(new URL("../app/onboarding/kyc.tsx", import.meta.url), "utf8");
 const face = readFileSync(new URL("../app/onboarding/face.tsx", import.meta.url), "utf8");
 const client = readFileSync(new URL("../src/api/client.ts", import.meta.url), "utf8");
+const auth = readFileSync(new URL("../src/api/auth.ts", import.meta.url), "utf8");
 const smileId = readFileSync(new URL("../src/features/identity/smile-id-enrollment.tsx", import.meta.url), "utf8");
 const appJson = JSON.parse(readFileSync(new URL("../app.json", import.meta.url), "utf8"));
 
@@ -14,6 +15,13 @@ test("onboarding sends required contact and consent fields and preserves the pro
   assert.match(kyc, /consentVersion:/);
   assert.match(client, /Promise<ParticipantRecorded>/);
   assert.match(client, /return body;/);
+});
+
+test("collected contact details survive the pending enrollment into the provider request", () => {
+  assert.match(kyc, /userDetails: providerUserDetails\(givenNames, lastName, participant\.email \?\? email\.trim\(\)\)/);
+  assert.match(face, /userDetails: enrollment\.userDetails/);
+  assert.match(auth, /userDetails: FaceUserDetails/);
+  assert.match(auth, /userDetails\?: FaceUserDetails/);
 });
 
 test("onboarding KYC never uploads or publicly reads biometric captures", () => {
@@ -34,7 +42,7 @@ test("every participant role gets the Smile ID consent CTA and guided selfie cap
   assert.match(smileId, /JobType\.biometricKyc/);
   assert.match(smileId, /skipApiSubmission = true/);
   assert.match(smileId, /result\.status === "captured"/);
-  assert.match(smileId, /onCaptureStarted\(\);[\s\S]*?readAsStringAsync/);
+  assert.match(smileId, /onCaptureStarted\(\);[\s\S]*?forwardCapturedJob\(job, consent\.current, onCaptured\)/);
   assert.match(face, /onCaptureStarted=\{\(\) => setCapturing\(false\)\}/);
 });
 

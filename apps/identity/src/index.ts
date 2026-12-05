@@ -50,7 +50,7 @@ export default {
           const app = createIdentityApp({
             store: createDrizzleStore(db),
             faceVerifier: createFaceVerifier(env),
-            localFaceVerifier: createLocalFaceVerifier(env),
+            localFaceVerifier: createLocalFaceVerifier(env, requestId),
             passkeyVerifier: createPasskeyVerifier(env),
           });
           response = await app.fetch(request, env);
@@ -78,10 +78,11 @@ export default {
     }
   },
   async scheduled(_event: ScheduledEvent, env: Env): Promise<void> {
-    if (!env.IDENTITY_CAPTURES) return;
     const { db, client } = createDatabase(env);
+    const store = createDrizzleStore(db);
     try {
-      await cleanupExpiredEnrollmentCaptures(createDrizzleStore(db), createR2CaptureStore(env.IDENTITY_CAPTURES), new Date());
+      if (env.IDENTITY_CAPTURES) await cleanupExpiredEnrollmentCaptures(store, createR2CaptureStore(env.IDENTITY_CAPTURES), new Date());
+      await store.deleteResolvedAccessProofs(new Date());
     } finally {
       await client.end();
     }

@@ -1,12 +1,12 @@
 import { useRef } from "react";
 import { Image } from "react-native";
-import * as FileSystem from "expo-file-system/legacy";
 import {
   CaptureType, JobType, UseSmileIDBuilder, type CapturedJob, type ConsentInformation,
 } from "@smileid/usesmileid";
 import { BIOMETRIC_CONSENT_VERSION, type BiometricConsent, type IdentityDocument } from "@market-runs/proto";
 import type { FaceCaptureConfig, FaceCaptureInput } from "../../api";
 import { faceAnalyzer } from "./providers";
+import { forwardCapturedJob } from "./captured-job";
 
 export function SmileIdEnrollment({ config, identityDocument, onCaptureStarted, onCaptured, onCancelled, onError, refreshToken }: {
   config: FaceCaptureConfig;
@@ -22,16 +22,9 @@ export function SmileIdEnrollment({ config, identityDocument, onCaptureStarted, 
   const capture = async (job: CapturedJob) => {
     onCaptureStarted();
     try {
-      if (!consent.current) throw new Error("Consent was not recorded. Please restart verification.");
-      if (!job.selfieImage) throw new Error("Smile ID did not return a selfie. Please try again.");
-      const image = await FileSystem.readAsStringAsync(job.selfieImage, { encoding: FileSystem.EncodingType.Base64 });
-      const livenessImages = await Promise.all(job.livenessImages.map((uri) =>
-        FileSystem.readAsStringAsync(uri, { encoding: FileSystem.EncodingType.Base64 })));
-      await onCaptured({ image, livenessImages, consent: consent.current });
+      await forwardCapturedJob(job, consent.current, onCaptured);
     } catch (error) {
       onError(error instanceof Error ? error.message : "Could not submit the captured images.");
-    } finally {
-      await cleanupCapturedJob(job);
     }
   };
 
@@ -95,12 +88,4 @@ function biometricConsent(info: ConsentInformation): BiometricConsent | null {
   const grantedAt = Date.parse(info.grantedAt);
   if (!info.granted || !Number.isFinite(grantedAt)) return null;
   return { version: BIOMETRIC_CONSENT_VERSION, granted: true, grantedAt };
-}
-
-async function cleanupCapturedJob(job: CapturedJob) {
-  for (const uri of [job.selfieImage, ...job.livenessImages]) {
-    if (!uri) continue;
-    await FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => undefined);
-  }
-  if (job.sessionDirectory) await FileSystem.deleteAsync(job.sessionDirectory, { idempotent: true }).catch(() => undefined);
 }

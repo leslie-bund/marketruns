@@ -2,7 +2,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as SecureStore from "expo-secure-store";
 import { useEffect, useState } from "react";
 import { Platform } from "react-native";
-import type { BiometricConsent, FaceCaptureConfigResponse } from "@market-runs/proto";
+import type { BiometricConsent, FaceCaptureConfigResponse, FaceUserDetails, IdentityDocument, SealedFaceJob } from "@market-runs/proto";
 import { EDGE_URL } from "./config";
 
 /**
@@ -56,6 +56,7 @@ export interface DeviceCredentialRef {
 export interface PendingEnrollment {
   participantId: string;
   enrollmentProof: string;
+  userDetails: FaceUserDetails;
   identityDocument?: { country: "NG"; idType: "BVN" | "NIN"; idNumber: string };
   jobId?: string | undefined;
 }
@@ -63,11 +64,22 @@ export interface PendingEnrollment {
 let pendingEnrollment: PendingEnrollment | null = null;
 
 export function setPendingEnrollment(input: PendingEnrollment): void {
-  pendingEnrollment = { ...input, ...(input.identityDocument ? { identityDocument: { ...input.identityDocument } } : {}) };
+  pendingEnrollment = {
+    ...input,
+    userDetails: { ...input.userDetails },
+    ...(input.identityDocument ? { identityDocument: { ...input.identityDocument } } : {}),
+  };
 }
 
 export function getPendingEnrollment(participantId: string): PendingEnrollment | null {
   return pendingEnrollment?.participantId === participantId ? pendingEnrollment : null;
+}
+
+export function providerUserDetails(givenNames: string, lastName: string, email: string): FaceUserDetails {
+  if (!givenNames.trim()) throw new Error("Given names are required");
+  if (!lastName.trim()) throw new Error("Last name is required");
+  if (!email.trim()) throw new Error("Email is required");
+  return { givenNames: givenNames.trim(), lastName: lastName.trim(), email: email.trim() };
 }
 
 export function clearPendingEnrollment(): void {
@@ -281,19 +293,29 @@ async function readDeviceSecret(): Promise<string | null> {
 /* for session headers, so going through client.ts would be a cycle)   */
 /* ------------------------------------------------------------------ */
 
-async function authRequest<T>(path: string, body: unknown, method = "POST"): Promise<T> {
+async function authRequest<T>(path: string, body: unknown, method = "POST", timeoutMs = 20_000): Promise<T> {
   const authorization = sessionHeaders();
-  const response = await fetch(`${EDGE_URL}${path}`, {
-    method,
-    headers: { "content-type": "application/json", ...authorization },
-    body: JSON.stringify(body),
-  });
-  const parsed = (await response.json().catch(() => ({}))) as Record<string, unknown>;
-  if (!response.ok) {
-    if (response.status === 401 && authorization.authorization) void clearSession();
-    throw new AuthError(response.status, String(parsed.error ?? "unknown"), String(parsed.message ?? response.statusText), parsed);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(`${EDGE_URL}${path}`, {
+      method,
+      headers: { "content-type": "application/json", ...authorization },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+    const parsed = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!response.ok) {
+      if (response.status === 401 && authorization.authorization) void clearSession();
+      throw new AuthError(response.status, String(parsed.error ?? "unknown"), String(parsed.message ?? response.statusText), parsed);
+    }
+    return parsed as T;
+  } catch (cause) {
+    if (controller.signal.aborted) throw new AuthError(408, "identity-timeout", "The identity request timed out. Check your connection and retry.");
+    throw cause;
+  } finally {
+    clearTimeout(timer);
   }
-  return parsed as T;
 }
 
 export interface FaceEnrollResponse {
@@ -331,6 +353,7 @@ export function isFaceJobPending(body: unknown): body is FaceJobPending {
  * Start proof-bound hybrid enrollment while the participant is pending or
  * already verified. `image` and `livenessImages` are the original base64 JPEG
  * bytes returned by the Smile ID SDK, and `consent` comes from its consent CTA.
+ * `userDetails` carries the identity-document names and contact email collected at onboarding.
  * Async mode resolves to a 202 job handle; the caller polls awaitFaceJob with
  * the same participant-bound proof.
  */
@@ -338,16 +361,19 @@ export const BIOMETRIC_CONSENT_VERSION = "biometric-capture-v2";
 export function freshBiometricConsent() {
   return { version: BIOMETRIC_CONSENT_VERSION, granted: true as const, grantedAt: Date.now() };
 }
-export interface FaceCaptureInput { image: string; livenessImages: string[] }
+export interface FaceCaptureInput { image: string; livenessImages: string[]; sealedJob: SealedFaceJob }
 export type FaceCaptureConfig = FaceCaptureConfigResponse;
-export async function getFaceCaptureConfig(input: { participantId: string; enrollmentProof: string }): Promise<FaceCaptureConfig> {
+export async function getFaceCaptureConfig(input: {
+  participantId: string; enrollmentProof: string; userDetails: FaceUserDetails; identityDocument: IdentityDocument;
+}): Promise<FaceCaptureConfig> {
   return authRequest<FaceCaptureConfig>("/auth/face/capture-config", input);
 }
 export async function enrollFace(input: FaceCaptureInput & {
   participantId: string; enrollmentProof: string; consent: BiometricConsent;
-  identityDocument?: { country: string; idType: "BVN" | "NIN"; idNumber: string };
+  userDetails?: FaceUserDetails;
+  identityDocument?: IdentityDocument;
 }): Promise<FaceEnrollResponse | FaceJobPending> {
-  const body = await authRequest<FaceEnrollResponse | FaceJobPending>("/auth/face/enroll", input);
+  const body = await authRequest<FaceEnrollResponse | FaceJobPending>("/auth/face/enroll", input, "POST", 90_000);
   if (!isFaceJobPending(body) && body.session) await setSessionCache(body.session);
   return body;
 }
@@ -360,7 +386,7 @@ export interface FaceVerifyResponse {
 
 /** Face sign-in: verify one fresh frame against the enrolled template and adopt the session. */
 export async function verifyFace(input: { image: string; participantId: string }): Promise<FaceVerifyResponse | FaceJobPending> {
-  const body = await authRequest<FaceVerifyResponse | FaceJobPending>("/auth/face/verify", { ...input, consent: freshBiometricConsent() });
+  const body = await authRequest<FaceVerifyResponse | FaceJobPending>("/auth/face/verify", { ...input, consent: freshBiometricConsent() }, "POST", 90_000);
   // Routine verification is local and synchronous; the union keeps compatibility
   // with older dev deployments while async enrollment uses awaitFaceJob.
   if (!isFaceJobPending(body)) await setSessionCache(body.session);
@@ -481,7 +507,7 @@ export async function recoverDevice(input: { image: string; participantId: strin
   const secret = await getOrCreateDeviceSecret();
   const body = await authRequest<DeviceRecoveryResponse>("/auth/recovery", {
     ...input, consent: freshBiometricConsent(), credentialType: "device-key", secret,
-  });
+  }, "POST", 90_000);
   await setCredentialCache({ participantId: input.participantId, credentialId: body.credentialId });
   await setSessionCache(body.session);
   return body;

@@ -14,5 +14,7 @@ export { smileIdConfig, SMILEID_BASE_URLS, type SmileIdConfig } from "./config.j
 export { SmileIdFaceVerifier } from "./verifier.js";
 
 export function createSmileIdFaceVerifier(env: Env, fetchImpl?: FetchLike): SmileIdFaceVerifier {
-  return new SmileIdFaceVerifier(new SmileIdClient(smileIdConfig(env), fetchImpl));
+  const timeoutMs = Number(env.SMILEID_TIMEOUT_MS ?? "15000");
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) throw new Error("SMILEID_TIMEOUT_MS must be a positive number");
+  return new SmileIdFaceVerifier(new SmileIdClient(smileIdConfig(env), fetchImpl, timeoutMs));
 }

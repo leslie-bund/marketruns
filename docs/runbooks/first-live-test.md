@@ -1,7 +1,7 @@
 # Runbook — First Live Test (session day)
 
-The first real-human test: 2–4 untrained friends on their own phones (Expo Go,
-over tunnels), the owner playing **runner + ops** from the laptop, with the ops
+The first real-human test: 2–4 untrained friends on their own phones (native
+development builds, over tunnels), the owner playing **runner + ops** from the laptop, with the ops
 dashboard as the session console. Money-in runs through Flutterwave **test
 mode**. Enrollment KYC runs through the Smile ID **sandbox** when sandbox keys
 are available, while routine sign-in/recovery uses the private local liveness
@@ -29,7 +29,7 @@ scenarios (see §6 incident scripts for sanctioned fallbacks).
 | 4 | Buyer collection key | `apps/mobile/.env` → `EXPO_PUBLIC_FLW_PUBLIC_KEY=FLWPUBK_TEST-…` | Set; unset silently degrades checkout to unpaid dev mode |
 | 5 | Payout dispatcher | `infra/.dev.vars` → `PAYMENT_DISPATCHER=flutterwave`, `FLUTTERWAVE_SECRET_KEY=FLWSECK_TEST-…`, and `FLUTTERWAVE_TEST_MODE=true` | Payments worker starts without throwing (a missing key throws at startup). `FLUTTERWAVE_TEST_MODE` (ADR-0026) appends the provider's mock-success suffix so mock transfers complete in **~1 min instead of ~10**; reconcile strips the same suffix. The provider reference is the short deterministic alias (`mr_` + 48 hex, ADR-0024 amendment), not the 66+ character local idempotency key, so it fits Flutterwave's 64-character cap. Real test-mode payouts are expected to dispatch; confirm the Payments tab shows `queued`/`sent`/`completed`, not `failed`. |
 | 6 | Webhook hash | `infra/.dev.vars` → `FLUTTERWAVE_WEBHOOK_SECRET_HASH=<random 64-hex>`, same value pasted in Flutterwave dashboard → Settings → Webhooks → Secret hash | Unset ⇒ the webhook route 503s; wrong ⇒ 401. (Optional in dev — see §1.3 for the fallback.) |
-| 7 | Hybrid face verifier | `infra/.dev.vars` → `FACE_VERIFIER=hybrid`, `SMILEID_PARTNER_ID`, `SMILEID_API_KEY`, `SMILEID_ENV=sandbox`, `BIOMETRICS_SERVICE_URL`, `BIOMETRICS_SERVICE_TOKEN`; private biometrics has `FACE_MODEL_PATH` (+ `LIVENESS_MODEL_PATH` for local login/recovery); identity has the private `IDENTITY_CAPTURES` R2 binding; each phone has a native build containing the Smile ID SDK and platform face provider | Identity and biometrics start without throwing, migration `0015` is applied, the capture bucket has no public access, and the Smile ID consent CTA appears before guided capture. Missing Smile ID, private-service, model, R2, or native SDK configuration is a no-go for hybrid KYC. **Without these credentials/resources?** Leave `FACE_VERIFIER` unset (stub default), restart, and record "identity stubbed" — live KYC and production retention are not exercised. Expo Go cannot exercise SDK enrollment. |
+| 7 | Hybrid face verifier | `infra/.dev.vars` → `FACE_VERIFIER=hybrid`, `SMILEID_PARTNER_ID`, `SMILEID_API_KEY`, `SMILEID_ENV=sandbox`, `BIOMETRICS_SERVICE_URL`, `BIOMETRICS_SERVICE_TOKEN`; private biometrics has `FACE_MODEL_PATH` (+ `LIVENESS_MODEL_PATH` for local login/recovery); identity has the private `IDENTITY_CAPTURES` R2 binding; each phone has a native build containing the Smile ID SDK and platform face provider | Identity and biometrics start without throwing, migrations through `0031` are applied, the capture bucket has no public access, and the Smile ID consent CTA appears before guided capture. Missing Smile ID, private-service, model, R2, or native SDK configuration is a no-go for hybrid KYC. **Without these credentials/resources?** Leave `FACE_VERIFIER` unset (stub default), restart, and record "identity stubbed" — live KYC and production retention are not exercised. Expo Go cannot exercise SDK enrollment. |
 | 8 | Paid-flow gate | `infra/.dev.vars` → `PAYMENTS_REQUIRED=true` | Edge requires a confirmed payment hold at checkout. **Only set this when testing the paid flow** — with it unset, checkout is the unpaid dev posture. |
 | 9 | Tunnel decision made | See §1.2 | Quick tunnel URL is printed; **named tunnel recommended** |
 | 10 | Flutterwave dashboard webhook | Dashboard → Settings → Webhooks | Points at `https://<edge-tunnel>/webhooks/transfers` — **the main edge tunnel** (the edge proxies `/webhooks/*` to the payments worker as a dumb pipe; hash verification stays at the worker). No second tunnel needed. See §1.3. |
@@ -121,12 +121,12 @@ not a supported fallback. Do not direct testers to `/ops?token=…`.
 
 ### 1.5 Friends' phones
 
-Each friend: install **Expo Go**, join nothing, sign nothing. On your Mac run
+Each friend: install the provided **native development build**, join nothing, sign nothing. On your Mac run
 `npx expo start --tunnel` in `apps/mobile` (needs `@expo/ngrok`), and have each
 friend scan the QR code. `apps/mobile/.env` must carry
 `EXPO_PUBLIC_EDGE_URL=https://<tunnel>` (the backend tunnel) and
 `EXPO_PUBLIC_FLW_PUBLIC_KEY=FLWPUBK_TEST-…`. **One phone = one participant** —
-identity is per device (see casting, §3). Expo Go can exercise foreground Presence;
+identity is per device (see casting, §3). The native build exercises foreground Presence;
 optional Runner background GPS/geofence, heartbeat, and battery telemetry needs a
 native development or staging build and separate background permission.
 
@@ -152,9 +152,12 @@ Say this to every tester before they touch the phone:
 
 Then cover, in your own words but without skipping any:
 
-- **Never type a real BVN or NIN.** When a form asks for an ID number, type
-  **any 11 digits** (e.g. `12345678901`). The sandbox/stub verifier does not
-  check them against anything real.
+- **Never type a real BVN or NIN.** Use Smile ID's documented synthetic identity:
+  given names `Amina Fatou`, last name `Clearwater`, email
+  `amina.clearwater@example.com`, and the matching test ID number linked from
+  [Testing in Sandbox](https://docs.usesmileid.com/developer-resources/essentials/testing-in-sandbox).
+  Smile ID matches all three contact/name fields; arbitrary names or 11 digits are
+  rejected. The separate stub verifier remains deterministic and non-production.
 - **Money is fake.** Test keys, test bank accounts, test cards. Nothing can
   reach a real account.
 - **Sandbox enrollment verdicts are simulated.** A Smile ID sandbox "pass" does
@@ -320,7 +323,7 @@ confirm recovery before moving on.
 | a | Seller airplane mode during pickup | Seller goes airplane-mode while a pickup challenge is open; runner attaches the handoff photo | The three-minute pickup auto-confirm may fire **only because photo evidence is attached** and any required location is valid — seller silence = consent for pickup only | Run detail: pickup confirm lands after its deadline |
 | b | Delivery silence | Verify the delivery code and attach a fresh photo, but have the buyer/receiver wait past three minutes without tapping **Confirm I received the delivery** | Delivery stays pending. It **never auto-confirms**, regardless of elapsed time, code, or photo | Run detail: no delivery confirm until explicit receipt |
 | c | Photoless pickup confirm attempt | Runner scans a pickup QR but "forgets" the photo | Pickup stays **pending** and re-arms — no auto-confirm, ever, without a photo | Run detail: `scannedAt` set, no confirm |
-| d | App kill mid-run | Buyer force-quits Expo Go mid-run, reopens | State restored from the server (cart/run ids are edge-authoritative — the client re-reads them) | Event feed: reconnect |
+| d | App kill mid-run | Buyer force-quits the native app mid-run, reopens | State restored from the server (cart/run ids are edge-authoritative — the client re-reads them) | Event feed: reconnect |
 | e | Double-tap Pay | Buyer mashes Pay at checkout | One charge. `txRef` is unique; a confirmed hold is reusable — a retry shows "payment confirmed" instead of charging again | **Payments tab**: exactly one hold for the cart |
 | f | Wrong-face local 1:1 | On Friend B's phone choose **Recover existing account**, enter Friend A's participant id, then capture Friend B's face with fresh frames | `401 face-mismatch`; recovery fails and no replacement session/credential is issued. Smile ID sandbox is not involved in this local check. In stub mode this is only a deterministic negative test, not biometric assurance | Event feed; Friend A's existing access remains unchanged |
 | g | Current second-device recovery | Friend A chooses **Recover existing account** on a second phone, enters their participant id, consents, and takes one fresh face photo | Successful single-frame local liveness + 1:1 recovery revokes old device keys and sessions, registers the replacement device key, and signs in the new phone. No `FIDO_UPSERT_ENABLED`, Ops request, approval, or email link is part of this self-service path | Old phone's session/key no longer works; new phone can load the participant |
@@ -499,7 +502,7 @@ anything.
 
    | Field | Example |
    |-------|---------|
-   | Device | "iPhone 12, Expo Go" |
+   | Device | "Android 15, native development build" |
    | Role | buyer |
    | Task | S2 checkout |
    | Time | 4 min |
@@ -530,7 +533,7 @@ anything.
    copies only; it does not remove identity captures, external biometrics, Smile ID,
    payment-provider, hosted staging, or other remote copies. Record what was and was
    not deleted, and never claim hosted-data deletion without processor-specific
-   confirmation. Delete Expo Go sessions on friends' phones if asked.
+   confirmation. Delete native test-app sessions on friends' phones if asked.
 
 ---
 

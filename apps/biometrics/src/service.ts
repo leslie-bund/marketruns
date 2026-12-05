@@ -1,4 +1,4 @@
-import { timingSafeEqual } from "node:crypto";
+import { randomUUID, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { z } from "zod";
 import sharp from "sharp";
@@ -17,14 +17,14 @@ function authorized(header: string | undefined, token: string): boolean {
   const actual = Buffer.from(header ?? ""); const expected = Buffer.from(`Bearer ${token}`);
   return actual.length === expected.length && timingSafeEqual(actual, expected);
 }
-function response(res: ServerResponse, status: number, body: unknown): void {
+function response(res: ServerResponse, status: number, body: unknown, requestId: string): void {
   const data = JSON.stringify(body)
     .replaceAll("&", "\\u0026")
     .replaceAll("<", "\\u003c")
     .replaceAll(">", "\\u003e")
     .replaceAll("\u2028", "\\u2028")
     .replaceAll("\u2029", "\\u2029");
-  res.writeHead(status, { "content-type": "application/json", "x-content-type-options": "nosniff", "content-length": Buffer.byteLength(data) });
+  res.writeHead(status, { "content-type": "application/json", "x-content-type-options": "nosniff", "x-request-id": requestId, "content-length": Buffer.byteLength(data) });
   res.end(data);
 }
 async function body(req: IncomingMessage): Promise<unknown> {
@@ -44,38 +44,49 @@ function decode(value: string): Buffer {
 export function createBiometricHandler(model: BiometricModel, internalToken: string) {
   if (internalToken.length < 32) throw new Error("BIOMETRICS_INTERNAL_TOKEN must contain at least 32 characters");
   return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    const started = Date.now();
+    const inboundId = req.headers["x-request-id"];
+    const rawId = Array.isArray(inboundId) ? inboundId[0] : inboundId;
+    const requestId = rawId && /^[A-Za-z0-9._:-]{1,64}$/.test(rawId) ? rawId : randomUUID();
+    const capture = req.method === "POST" && (req.url === "/v1/face/analyze" || req.url === "/v1/face/embed");
+    let status = 500;
+    const respond = (code: number, body: unknown): void => { status = code; response(res, code, body, requestId); };
     try {
       if (req.method === "GET" && req.url === "/healthz") {
         try {
           await model.warm();
-          return response(res, 200, { ok: true, service: "market-runs-biometrics", modelVersion: model.modelVersion });
+          return respond(200, { ok: true, service: "market-runs-biometrics", modelVersion: model.modelVersion });
         } catch {
-          return response(res, 503, { ok: false, service: "market-runs-biometrics", modelVersion: model.modelVersion });
+          return respond(503, { ok: false, service: "market-runs-biometrics", modelVersion: model.modelVersion });
         }
       }
-      if (!authorized(req.headers.authorization, internalToken)) return response(res, 401, { error: "unauthorized" });
-      if (req.method !== "POST" || (req.url !== "/v1/face/analyze" && req.url !== "/v1/face/embed")) return response(res, 404, { error: "not-found" });
+      if (!authorized(req.headers.authorization, internalToken)) return respond(401, { error: "unauthorized" });
+      if (req.method !== "POST" || (req.url !== "/v1/face/analyze" && req.url !== "/v1/face/embed")) return respond(404, { error: "not-found" });
       const inputBody = await body(req);
       if (req.url === "/v1/face/embed") {
         const input = z.object({ image: z.string().min(1) }).safeParse(inputBody);
-        if (!input.success) return response(res, 400, { error: "invalid-request" });
+        if (!input.success) return respond(400, { error: "invalid-request" });
         // Re-encode without metadata, then embed and return those exact bytes. Identity binds
         // the returned image hash to the vendor submission and the single retained enrollment selfie.
         const normalized = await sharp(decode(input.data.image)).rotate().jpeg({ quality: 90 }).toBuffer();
         const embedding = await model.embed(normalized);
-        if (embedding.length !== 512 || [...embedding].some((v) => !Number.isFinite(v))) return response(res, 502, { error: "invalid-model-output" });
-        return response(res, 200, { embedding: Array.from(embedding), modelVersion: model.modelVersion, image: normalized.toString("base64") });
+        if (embedding.length !== 512 || [...embedding].some((v) => !Number.isFinite(v))) return respond(502, { error: "invalid-model-output" });
+        return respond(200, { embedding: Array.from(embedding), modelVersion: model.modelVersion, image: normalized.toString("base64") });
       }
       const parsed = AnalyzeSchema.safeParse(inputBody);
-      if (!parsed.success) return response(res, 400, { error: "invalid-request", issues: parsed.error.issues });
+      if (!parsed.success) return respond(400, { error: "invalid-request", issues: parsed.error.issues });
       const image = decode(parsed.data.image);
       const liveness = await model.liveness([image]);
-      if (!liveness.live) return response(res, 422, { error: "liveness-failed", reason: liveness.reason ?? "not-live" });
+      if (!liveness.live) return respond(422, { error: "liveness-failed", reason: liveness.reason ?? "not-live" });
       const embedding = await model.embed(image);
-      if (embedding.length !== 512 || [...embedding].some((v) => !Number.isFinite(v))) return response(res, 502, { error: "invalid-model-output" });
-      return response(res, 200, { embedding: Array.from(embedding), liveness, modelVersion: model.modelVersion });
+      if (embedding.length !== 512 || [...embedding].some((v) => !Number.isFinite(v))) return respond(502, { error: "invalid-model-output" });
+      return respond(200, { embedding: Array.from(embedding), liveness, modelVersion: model.modelVersion });
     } catch (error) {
-      return response(res, 400, { error: "invalid-request", message: error instanceof Error ? error.message : "invalid capture" });
+      return respond(400, { error: "invalid-request", message: error instanceof Error ? error.message : "invalid capture" });
+    } finally {
+      if (capture) console.log(JSON.stringify({
+        event: "biometrics.request", requestId, method: req.method, path: req.url, status, ms: Date.now() - started,
+      }));
     }
   };
 }

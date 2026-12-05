@@ -14,7 +14,7 @@ import {
 } from "@market-runs/domain";
 import type { Env } from "./env.js";
 import { encryptionKeyBase64, faceMatchThreshold, fidoUpsertEnabled, isDeployed, isProduction, sessionSecret } from "./env.js";
-import { BiometricServiceError, isAsyncFaceVerifier, type AsyncFaceVerifier, type FaceCallbackVerdict, type FaceVerifier } from "./face-verifier.js";
+import { BiometricServiceError, FaceProviderError, isAsyncFaceVerifier, type AsyncFaceVerifier, type FaceCallbackVerdict, type FaceVerifier } from "./face-verifier.js";
 import type { PasskeyVerifier } from "./passkey-verifier.js";
 import type { FaceAuthJobRow, IdentityAccessProofRow, IdentityStore } from "./store.js";
 import { base64ToBytes, decryptEmbedding, encryptEmbedding, sha256CaptureHex, sha256Hex } from "./crypto.js";
@@ -44,6 +44,21 @@ export interface IdentityDeps {
 }
 function error(c: Context, status: number, code: AuthErrorCode, message: string, extra: Record<string, unknown> = {}) {
   return c.json({ error: code, message, ...extra }, status as never);
+}
+function logProviderFailure(c: Context, cause: unknown): void {
+  const requestId = c.req.header("x-request-id") ?? null;
+  if (cause instanceof FaceProviderError) {
+    console.error(JSON.stringify({
+      event: "identity.provider.failure", requestId, operation: cause.operation,
+      httpStatus: cause.httpStatus, providerStatus: cause.providerStatus, providerMessage: cause.providerMessage,
+      errorType: cause.errorType, retryable: cause.retryable,
+    }));
+    return;
+  }
+  console.error(JSON.stringify({
+    event: "identity.provider.failure", requestId, operation: "unknown",
+    errorType: cause instanceof Error ? cause.name : "unknown", retryable: true,
+  }));
 }
 async function captureBody(c: Context<{ Bindings: Env }>): Promise<unknown | Response> {
   const declared = Number(c.req.header("content-length"));
@@ -169,7 +184,7 @@ async function audit(store: IdentityStore, participantId: string, pass: boolean,
 function pendingJob(id: string, participantId: string, role: string, providerJobId: string, now: Date,
   pending: { ciphertext: Uint8Array; iv: Uint8Array; authTag: Uint8Array }, modelVersion: string,
   capture: { key: string; sha256: string; consent: BiometricConsent }): FaceAuthJobRow {
-  return { id, providerJobId, participantId, role, kind: "enrollment", status: "pending",
+  return { id, providerJobId, providerUserId: null, participantId, role, kind: "enrollment", status: "pending",
     failureReason: null, sessionTokenId: null, pendingEmbeddingEncrypted: pending.ciphertext,
     pendingEmbeddingIv: pending.iv, pendingEmbeddingAuthTag: pending.authTag, pendingModelVersion: modelVersion,
     pendingCaptureObjectKey: capture.key, pendingCaptureSha256: capture.sha256,
@@ -191,14 +206,17 @@ export async function cleanupExpiredEnrollmentCaptures(store: IdentityStore, cap
 async function finalizeEnrollment(store: IdentityStore, captures: IdentityCaptureStore | null, env: Env, job: FaceAuthJobRow,
   verdict: FaceCallbackVerdict, now: Date, reconcile: CoreKycReconciler): Promise<FaceAuthJobRow> {
   if (now >= job.expiresAt || job.status !== "pending") return failEnrollment(store, captures, job, "expired", now);
-  if (!verdict.passed || verdict.userRef !== job.participantId) {
-    return failEnrollment(store, captures, job, verdict.userRef !== job.participantId ? "participant-mismatch" : verdict.reason ?? "provider-rejected", now);
+  if (!verdict.passed || verdict.userRef !== job.providerUserId) {
+    return failEnrollment(store, captures, job, verdict.userRef !== job.providerUserId ? "participant-mismatch" : verdict.reason ?? "provider-rejected", now);
   }
   const encrypted = job.pendingEmbeddingEncrypted && job.pendingEmbeddingIv && job.pendingEmbeddingAuthTag ? {
     ciphertext: job.pendingEmbeddingEncrypted, iv: job.pendingEmbeddingIv, authTag: job.pendingEmbeddingAuthTag,
   } : null;
   const modelVersion = job.pendingModelVersion;
   const pendingKey = job.pendingCaptureObjectKey;
+  if (!job.providerUserId || job.providerJobId.startsWith("internal:")) {
+    return failEnrollment(store, captures, job, "missing-provider-user-id", now);
+  }
   if (!encrypted || !modelVersion || !captures || !pendingKey || !job.pendingCaptureSha256 ||
       !job.pendingCaptureConsentVersion || !job.pendingCaptureConsentGrantedAt) {
     return failEnrollment(store, captures, job, "missing-pending-enrollment-artifact", now);
@@ -217,7 +235,7 @@ async function finalizeEnrollment(store: IdentityStore, captures: IdentityCaptur
   try {
     await store.completeIdentityKyc(job.participantId, verdict.verifiedLegalName ?? null, now);
     await store.upsertFaceEnrollment({ participantId: job.participantId, role: job.role, embeddingEncrypted: encrypted.ciphertext,
-      iv: encrypted.iv, authTag: encrypted.authTag, modelVersion, providerRef: job.participantId,
+      iv: encrypted.iv, authTag: encrypted.authTag, modelVersion, providerRef: job.providerUserId,
       captureObjectKey: retainedKey, captureSha256: job.pendingCaptureSha256,
       captureConsentVersion: job.pendingCaptureConsentVersion, captureConsentGrantedAt: job.pendingCaptureConsentGrantedAt,
       captureRetainedAt: now, createdAt: now, lastVerifiedAt: null });
@@ -276,9 +294,16 @@ export function createIdentityApp(deps: IdentityDeps): Hono<{ Bindings: Env }> {
       const eligible = profile && (profile.kycStatus === "verified" || profile.kycStatus === "pending" ||
         (!isProduction(c.env) && profile.kycStatus === "preverified"));
       if (!profile || !eligible) return error(c, 403, "kyc-required", "pending or verified participant proof required");
-      return c.json(await faceVerifier.captureConfig());
+      const existing = await store.getFaceEnrollment(parsed.data.participantId);
+      return c.json(await faceVerifier.captureConfig({
+        participantId: parsed.data.participantId,
+        userDetails: parsed.data.userDetails,
+        identityDocument: parsed.data.identityDocument,
+        allowNewEnroll: Boolean(existing?.providerRef),
+      }));
     } catch (cause) {
       if (cause instanceof ProofFailure) return error(c, cause.status, cause.code, cause.message);
+      logProviderFailure(c, cause);
       return error(c, 502, "identity-unavailable", "capture configuration unavailable");
     }
   });
@@ -303,9 +328,17 @@ export function createIdentityApp(deps: IdentityDeps): Hono<{ Bindings: Env }> {
       await recordConsent(store, participantId, "enrollment", consent, now());
       const imageBytes = base64ToBytes(image); if (!imageBytes?.length) return error(c, 400, "invalid-request", "invalid image");
       if (isAsyncFaceVerifier(faceVerifier)) {
-        if (!parsed.data.identityDocument) return error(c, 400, "invalid-request", "Biometric KYC document required");
+        if (!parsed.data.identityDocument || !parsed.data.sealedJob || !parsed.data.userDetails) {
+          return error(c, 400, "invalid-request", "sealed Biometric KYC capture, document, and contact-bearing user details required");
+        }
         const captures = deps.captureStore ?? (c.env.IDENTITY_CAPTURES ? createR2CaptureStore(c.env.IDENTITY_CAPTURES) : null);
         if (!captures) return error(c, 503, "identity-unavailable", "private enrollment capture storage is not configured");
+        const pending = await store.getPendingFaceAuthJob(participantId);
+        if (pending && now() >= pending.expiresAt) await failEnrollment(store, captures, pending, "expired", now());
+        else if (pending) {
+          return c.json({ participantId, kind: "enrollment", status: "pending", jobId: pending.id,
+            submittedAt: pending.createdAt.getTime(), expiresAt: pending.expiresAt.getTime() }, 202);
+        }
         // Only the selected selfie reaches the private service. Smile ID receives that
         // original SDK image plus every liveness frame, never the normalized copy.
         const prepared = await local.prepareEnrollment(imageBytes);
@@ -313,18 +346,42 @@ export function createIdentityApp(deps: IdentityDeps): Hono<{ Bindings: Env }> {
         const encrypted = await encryptEmbedding(prepared.embedding, encryptionKeyBase64(c.env));
         const jobId = crypto.randomUUID(); const pendingKey = pendingCaptureKey(jobId); const submittedAt = now();
         await captures.putPending(pendingKey, prepared.image, captureSha256);
-        let providerJobId: string;
-        try { ({ providerJobId } = await faceVerifier.submitEnrollment({ participantId, selfie: imageBytes,
-          livenessImages: decodeFrames(parsed.data.livenessImages), userDetails: parsed.data.userDetails,
-          identityDocument: parsed.data.identityDocument, consent })); }
-        catch {
-          await captures.delete(pendingKey).catch(() => undefined);
+        const job = pendingJob(jobId, participantId, profile.role, `internal:${jobId}`, submittedAt, encrypted, prepared.modelVersion,
+          { key: pendingKey, sha256: captureSha256, consent });
+        try {
+          if (!await store.insertFaceAuthJob(job)) {
+            await captures.delete(pendingKey).catch(() => undefined);
+            const existing = await store.getPendingFaceAuthJob(participantId);
+            if (existing) {
+              return c.json({ participantId, kind: "enrollment", status: "pending", jobId: existing.id,
+                submittedAt: existing.createdAt.getTime(), expiresAt: existing.expiresAt.getTime() }, 202);
+            }
+            throw new Error("face enrollment job conflict");
+          }
+        } catch (cause) {
+          await captures.delete(pendingKey).catch(() => undefined); throw cause;
+        }
+        try {
+          const accepted = await faceVerifier.submitEnrollment({ participantId, selfie: imageBytes,
+            livenessImages: decodeFrames(parsed.data.livenessImages), userDetails: parsed.data.userDetails,
+            identityDocument: parsed.data.identityDocument, consent, sealedJob: parsed.data.sealedJob });
+          if (!await store.setFaceAuthJobProvider(job.id, accepted.providerJobId, accepted.providerUserId)) {
+            return error(c, 410, "job-expired", "face enrollment reservation is no longer pending");
+          }
+        } catch (cause) {
+          await failEnrollment(store, captures, job, "provider-submission-failed", now());
+          logProviderFailure(c, cause);
+          if (cause instanceof FaceProviderError && cause.httpStatus === 400) {
+            return error(c, 400, "invalid-request", "The identity details were rejected. Check the document, name, and contact details, then retry.");
+          }
+          if (cause instanceof FaceProviderError && cause.httpStatus === 413) {
+            return error(c, 413, "capture-too-large", "The captured images exceed the provider size limit. Retry with the guided capture defaults.");
+          }
+          if (cause instanceof FaceProviderError && cause.retryable) {
+            return error(c, 503, "identity-unavailable", "The identity provider is temporarily unavailable. Retry shortly.");
+          }
           return error(c, 502, "identity-unavailable", "KYC provider rejected submission");
         }
-        const job = pendingJob(jobId, participantId, profile.role, providerJobId, submittedAt, encrypted, prepared.modelVersion,
-          { key: pendingKey, sha256: captureSha256, consent });
-        try { await store.insertFaceAuthJob(job); }
-        catch (cause) { await captures.delete(pendingKey).catch(() => undefined); throw cause; }
         return c.json({ participantId, kind: "enrollment", status: "pending", jobId: job.id,
           submittedAt: job.createdAt.getTime(), expiresAt: job.expiresAt.getTime() }, 202);
       }
@@ -387,15 +444,16 @@ export function createIdentityApp(deps: IdentityDeps): Hono<{ Bindings: Env }> {
         await failEnrollment(store, captures, job, "expired", now());
         return error(c, 410, "job-expired", "face job expired");
       }
-      if (job.status === "pending" && isAsyncFaceVerifier(faceVerifier) && local) {
+      if (job.status === "pending" && isAsyncFaceVerifier(faceVerifier) && local && !job.providerJobId.startsWith("internal:")) {
         try {
           const verdict = await faceVerifier.pollJob(job.providerJobId);
           if (verdict.outcome !== "pending") job = await finalizeEnrollment(store, captures, c.env, job, {
-            providerJobId: job.providerJobId, userRef: job.participantId, passed: verdict.outcome === "passed",
+            providerJobId: job.providerJobId, userRef: verdict.userRef, passed: verdict.outcome === "passed",
             reason: verdict.outcome === "failed" ? verdict.reason : null,
             verifiedLegalName: verdict.outcome === "passed" ? verdict.verifiedLegalName ?? null : null,
           }, now(), reconcile);
-        } catch {
+        } catch (cause) {
+          logProviderFailure(c, cause);
           // Provider/core outages are retryable; keep the job and capture pending.
         }
       }
@@ -447,11 +505,13 @@ export function createIdentityApp(deps: IdentityDeps): Hono<{ Bindings: Env }> {
         if (!passkeyVerifier) return error(c, 501, "fido-not-implemented", "real FIDO verification unavailable");
         storedPublicKey = (await passkeyVerifier.verifyRegistration(publicKey ?? secret ?? "")).publicKey;
       } else { if (!secret) return error(c, 400, "invalid-request", "secret required"); secretHash = await sha256Hex(secret); }
-      if (await store.getLiveCredential(participantId, credentialType) && !fidoUpsertEnabled(c.env)) return error(c, 409, "credential-exists", "credential already exists");
       const row = { id: crypto.randomUUID(), participantId, credentialType, publicKey: storedPublicKey,
         secretHash, deviceLabel: deviceLabel ?? null, createdAt: at, revokedAt: null };
-      await store.putDeviceCredential(row); if (proof && !(await store.consumeAccessProof(proof.id, at))) return error(c, 409, "proof-consumed", "proof already consumed");
-      return c.json({ credentialId: row.id, participantId, credentialType, createdAt: at.getTime() });
+      const result = await store.registerDeviceCredential(row, proof?.id ?? null, fidoUpsertEnabled(c.env), at);
+      if (result.outcome !== "registered" && result.outcome !== "existing") {
+        return error(c, 409, result.outcome, result.outcome === "credential-exists" ? "credential already exists" : "proof already consumed");
+      }
+      return c.json({ credentialId: result.credentialId, participantId, credentialType, createdAt: result.createdAt.getTime() });
     } catch (cause) { if (cause instanceof ProofFailure) return error(c, cause.status, cause.code, cause.message); throw cause; }
   });
 

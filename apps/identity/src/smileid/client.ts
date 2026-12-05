@@ -69,6 +69,15 @@ export interface SmileIdBiometricKycInput extends SmileIdFaceJobInput {
   idNumber: string;
 }
 
+export interface SmileIdCapturedKycInput {
+  selfie: Uint8Array;
+  livenessImages: Uint8Array[];
+  headers: Record<string, string>;
+  encryptedPackage: string;
+  packageNonce: string;
+  packageTag: string;
+}
+
 /** Raw, minimally-validated callback payload (only the fields we consume). */
 export interface SmileIdCallbackPayload {
   status: SmileIdJobStatus;
@@ -79,30 +88,55 @@ export interface SmileIdCallbackPayload {
   verifiedLegalName: string | null;
 }
 
-const TOKEN_TTL_MS = 15 * 60 * 1000;
-const TOKEN_REFRESH_MARGIN_MS = 60 * 1000;
+export const SMILEID_MAX_JOB_PAYLOAD_BYTES = 4_500_000;
+
+export interface SmileIdCaptureBinding {
+  participantId: string;
+  userDetails: SmileIdUserDetails;
+  identityDocument: { country: string; idType: string; idNumber: string };
+  allowNewEnroll: boolean;
+}
+export interface SmileIdTokenOptions {
+  product?: string | undefined;
+  userId?: string;
+  allowNewEnroll?: boolean;
+  payload?: Record<string, unknown>;
+}
 
 export class SmileIdClient {
-  private tokenCache: { token: string; expiresAt: number } | null = null;
-
   constructor(
     private readonly config: SmileIdConfig,
     private readonly fetchImpl: FetchLike = (input, init) => fetch(input, init),
+    private readonly timeoutMs = 15_000,
   ) {}
+
+  private async request(input: string, init: RequestInit): Promise<Response> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(new Error("provider timeout")), this.timeoutMs);
+    try {
+      return await this.fetchImpl(input, { ...init, signal: controller.signal });
+    } catch (cause) {
+      if (controller.signal.aborted) {
+        throw new SmileIdApiError(408, JSON.stringify({ status: "timeout", message: "The provider request timed out." }));
+      }
+      throw cause;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
 
   /* ------------------------------------------------------------------ */
   /* Auth: short-lived JWT                                               */
   /* ------------------------------------------------------------------ */
 
-  /** Fetch (or reuse a cached, unexpired) v3 access token. */
-  async getToken(product?: string): Promise<string> {
-    const now = Date.now();
-    if (this.tokenCache && this.tokenCache.expiresAt - TOKEN_REFRESH_MARGIN_MS > now) {
-      return this.tokenCache.token;
-    }
+  /** Mint a fresh v3 access token, optionally binding participant and identity fields. */
+  async getToken(options: SmileIdTokenOptions = {}): Promise<string> {
     const form = new FormData();
-    if (product) form.append("product", product);
-    const res = await this.fetchImpl(`${this.config.baseUrl}/v3/token`, {
+    if (options.product) form.append("product", options.product);
+    if (options.userId) form.append("user_id", options.userId);
+    if (options.allowNewEnroll) form.append("allow_new_enroll", "true");
+    if (options.payload) form.append("payload", JSON.stringify(options.payload));
+    const res = await this.request(`${this.config.baseUrl}/v3/token`, {
       method: "POST",
       headers: {
         "smileid-partner-id": this.config.partnerId,
@@ -113,13 +147,22 @@ export class SmileIdClient {
     if (!res.ok) throw new SmileIdApiError(res.status, await res.text());
     const body = (await res.json()) as { token?: string };
     if (!body.token) throw new SmileIdApiError(res.status, "token response missing `token`");
-    this.tokenCache = { token: body.token, expiresAt: now + TOKEN_TTL_MS };
     return body.token;
   }
 
-  async captureConfig(): Promise<FaceCaptureConfigResponse> {
+  async captureConfig(binding: SmileIdCaptureBinding): Promise<FaceCaptureConfigResponse> {
+    const payload: Record<string, unknown> = {
+      country: binding.identityDocument.country,
+      id_type: binding.identityDocument.idType,
+      id_number: binding.identityDocument.idNumber,
+      given_names: binding.userDetails.givenNames,
+      last_name: binding.userDetails.lastName,
+      ...(binding.userDetails.email ? { email: binding.userDetails.email } : {}),
+      ...(binding.userDetails.phone ? { phone_number: binding.userDetails.phone } : {}),
+      ...(this.config.callbackUrl ? { callback_url: this.config.callbackUrl } : {}),
+    };
     return {
-      token: await this.getToken("biometric_kyc"),
+      token: await this.getToken({ product: "biometric_kyc", userId: binding.participantId, allowNewEnroll: binding.allowNewEnroll, payload }),
       partnerId: this.config.partnerId,
       useSandbox: this.config.environment === "sandbox",
       ...(this.config.callbackUrl ? { callbackUrl: this.config.callbackUrl } : {}),
@@ -130,7 +173,7 @@ export class SmileIdClient {
   private async authedHeaders(product?: string): Promise<Record<string, string>> {
     return {
       "SmileID-Partner-ID": this.config.partnerId,
-      "SmileID-Token": await this.getToken(product),
+      "SmileID-Token": await this.getToken({ product }),
     };
   }
 
@@ -148,18 +191,30 @@ export class SmileIdClient {
     return this.submitFaceJob("/v3/authentication", "smart_selfie_authentication", input);
   }
 
-  /**
-   * Biometric KYC — POST /v3/biometric_kyc. Binds a BVN/NIN to the enrolled
-   * face via the ID authority. This is the KYC seam: the edge's
-   * IdentityVerifier (apps/edge/src/kyc/verifier.ts, dev stub today) is the
-   * integration point when KYC verification is rewired to a real vendor.
-   */
+  /** Raw server-to-server Biometric KYC. Native v12 uses the sealed method below. */
   async verifyIdDocument(input: SmileIdBiometricKycInput): Promise<SmileIdAccepted> {
     const form = this.faceJobForm(input);
     form.append("country", input.country);
     form.append("id_type", input.idType);
     form.append("id_number", input.idNumber);
     return this.post(form, "/v3/biometric_kyc", "biometric_kyc");
+  }
+
+  /** Native v12 sealed capture: the fresh token binds PII; images and package remain unchanged. */
+  async submitCapturedBiometricKyc(input: SmileIdCapturedKycInput): Promise<SmileIdAccepted> {
+    if (input.livenessImages.length < 6 || input.livenessImages.length > 8) throw new SmileIdApiError(400, "6-8 fresh liveness frames required");
+    const form = new FormData();
+    form.append("selfie_image", new Blob([input.selfie as BlobPart], { type: "image/jpeg" }), "selfie.jpg");
+    for (let i = 0; i < input.livenessImages.length; i += 1) {
+      form.append("liveness_images", new Blob([input.livenessImages[i] as BlobPart], { type: "image/jpeg" }), `liveness_${i}.jpg`);
+    }
+    form.append("encrypted_package", input.encryptedPackage);
+    form.append("package_nonce", input.packageNonce);
+    form.append("package_tag", input.packageTag);
+    return this.postWithHeaders(form, "/v3/biometric_kyc", {
+      ...input.headers,
+      "SmileID-Partner-ID": this.config.partnerId,
+    });
   }
 
   private faceJobForm(input: SmileIdFaceJobInput): FormData {
@@ -200,17 +255,18 @@ export class SmileIdClient {
   }
 
   private async post(form: FormData, path: string, product: string): Promise<SmileIdAccepted> {
-    const headers = await this.authedHeaders(product);
-    const res = await this.fetchImpl(`${this.config.baseUrl}${path}`, {
-      method: "POST",
-      headers,
-      body: form,
-    });
+    return this.postWithHeaders(form, path, await this.authedHeaders(product));
+  }
+
+  private async postWithHeaders(form: FormData, path: string, headers: Record<string, string>): Promise<SmileIdAccepted> {
+    const payloadBytes = (await new Response(form).arrayBuffer()).byteLength;
+    if (payloadBytes > SMILEID_MAX_JOB_PAYLOAD_BYTES) {
+      throw new SmileIdApiError(413, JSON.stringify({ status: "payload_too_large", message: "The request payload exceeds the maximum allowed size of 4.5MB." }));
+    }
+    const res = await this.request(`${this.config.baseUrl}${path}`, { method: "POST", headers, body: form });
     if (res.status !== 202) throw new SmileIdApiError(res.status, await res.text());
     const body = (await res.json()) as { job_id?: string; user_id?: string };
-    if (!body.job_id || !body.user_id) {
-      throw new SmileIdApiError(res.status, "accepted response missing job_id/user_id");
-    }
+    if (!body.job_id || !body.user_id) throw new SmileIdApiError(res.status, "accepted response missing job_id/user_id");
     return { jobId: body.job_id, userId: body.user_id };
   }
 
@@ -223,14 +279,15 @@ export class SmileIdClient {
    * 202 = processing, 404 = not_found (treated as still-pending upstream:
    * a just-submitted job may not be visible to the status endpoint yet).
    */
-  async getJobStatus(jobId: string): Promise<{ status: SmileIdJobStatus; message: string; verifiedLegalName: string | null }> {
-    const res = await this.fetchImpl(`${this.config.baseUrl}/v3/status/${encodeURIComponent(jobId)}`, {
+  async getJobStatus(jobId: string): Promise<{ status: SmileIdJobStatus; message: string; verifiedLegalName: string | null; userId: string | null }> {
+    const res = await this.request(`${this.config.baseUrl}/v3/status/${encodeURIComponent(jobId)}`, {
       method: "GET", headers: await this.authedHeaders(),
     });
     if (!res.ok && res.status !== 202 && res.status !== 404) throw new SmileIdApiError(res.status, await res.text());
     const body = (await res.json()) as Record<string, unknown>;
     return { status: (body.status as SmileIdJobStatus | undefined) ?? (res.status === 202 ? "processing" : "not_found"),
-      message: typeof body.message === "string" ? body.message : "", verifiedLegalName: callbackLegalName(body) };
+      message: typeof body.message === "string" ? body.message : "", verifiedLegalName: callbackLegalName(body),
+      userId: typeof body.user_id === "string" ? body.user_id : null };
   }
 
   /* ------------------------------------------------------------------ */
@@ -303,7 +360,7 @@ export class SmileIdClient {
 }
 
 function callbackLegalName(body: Record<string, unknown>): string | null {
-  const personal = (body.personal_info ?? body.PersonalInfo ?? body.user_details ?? {}) as Record<string, unknown>;
+  const personal = (body.id_fields ?? body.personal_info ?? body.PersonalInfo ?? body.user_details ?? {}) as Record<string, unknown>;
   const value = (...keys: string[]) => keys.map((key) => body[key] ?? personal[key]).find((v) => typeof v === "string" && v.trim()) as string | undefined;
   const full = value("full_name", "FullName", "fullName", "name");
   if (full) return full.trim();

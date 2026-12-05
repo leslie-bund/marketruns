@@ -23,11 +23,11 @@ export const SimilarityBucketSchema = z.enum(["low", "medium", "high"]);
 export type SimilarityBucketWire = z.infer<typeof SimilarityBucketSchema>;
 
 export const FaceUserDetailsSchema = z.object({
-  givenNames: z.string().min(1),
-  lastName: z.string().min(1),
-  email: z.string().email().optional(),
-  phone: z.string().min(1).optional(),
-});
+  givenNames: z.string().trim().min(1),
+  lastName: z.string().trim().min(1),
+  email: z.string().trim().email().optional(),
+  phone: z.string().trim().regex(/^\+[1-9]\d{7,14}$/, "phone must use E.164 format").optional(),
+}).refine((details) => Boolean(details.email || details.phone), { message: "email or phone is required" });
 export type FaceUserDetails = z.infer<typeof FaceUserDetailsSchema>;
 
 /** Edge-only initial-enrollment proof issuance. Production permits pending or verified, never preverified. */
@@ -73,6 +73,19 @@ export const IdentityDocumentSchema = z.object({
 });
 export type IdentityDocument = z.infer<typeof IdentityDocumentSchema>;
 
+export const SealedFaceJobSchema = z.object({
+  headers: z.object({
+    "smileid-token": z.string().min(1),
+    "smileid-source-sdk": z.string().min(1),
+    "smileid-source-sdk-version": z.string().min(1),
+  }).strict(),
+  encryptedPackage: z.string().min(1).max(1_000_000).regex(/^[0-9a-fA-F]+$/),
+  packageNonce: z.string().regex(/^[0-9a-fA-F]{24}$/),
+  packageTag: z.string().regex(/^[0-9a-fA-F]{32}$/),
+  capturedAt: z.string().datetime(),
+}).strict();
+export type SealedFaceJob = z.infer<typeof SealedFaceJobSchema>;
+
 export const EnrollFaceRequestSchema = z.object({
   participantId: ParticipantIdSchema,
   enrollmentProof: ProofSchema,
@@ -81,11 +94,14 @@ export const EnrollFaceRequestSchema = z.object({
   consent: BiometricConsentSchema,
   userDetails: FaceUserDetailsSchema.optional(),
   identityDocument: IdentityDocumentSchema.optional(),
+  sealedJob: SealedFaceJobSchema.optional(),
 });
 export type EnrollFaceRequest = z.infer<typeof EnrollFaceRequestSchema>;
 export const FaceCaptureConfigRequestSchema = z.object({
   participantId: ParticipantIdSchema,
   enrollmentProof: ProofSchema,
+  userDetails: FaceUserDetailsSchema,
+  identityDocument: IdentityDocumentSchema,
 }).strict();
 export type FaceCaptureConfigRequest = z.infer<typeof FaceCaptureConfigRequestSchema>;
 export const FaceCaptureConfigResponseSchema = z.object({

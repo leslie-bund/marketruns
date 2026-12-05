@@ -29,7 +29,7 @@ Phones outside your Wi-Fi need a tunnel on **both** sides:
 
 ## Using the app
 
-- **Onboarding (KYC, ADR-0004):** tap "Get started", pick a role, enter a display name and any 11-digit BVN/NIN. On a real device the facial capture uses the camera. The simulator/browser "Use dev capture" shortcut appears only in a `__DEV__` build with `EXPO_PUBLIC_DEMO_MODE=true` against an isolated dev backend. The dev verifier accepts any 11-digit document plus a capture. After KYC passes, a "Set up sign-in" step enrolls your face (seven frames, camera-only) and silently registers a device key — the secret lives in expo-secure-store, never AsyncStorage.
+- **Onboarding (KYC, ADR-0004/0028):** tap "Get started", pick a role, then enter a display name, BVN/NIN, identity-document names, and email. A native Smile ID consent and guided capture produces a sealed `CapturedJob`; the app forwards its SDK headers, encrypted package, nonce/tag, and byte-identical images through Identity without rebuilding the provider request. After signed KYC succeeds, the app registers a device key whose secret lives in expo-secure-store. Smile ID sandbox rehearsals use only the provider's documented synthetic identities and matching test document numbers, never arbitrary real BVN/NIN data. Expo Go cannot run native enrollment.
 - **Sign-in:** once onboarded, the launch screen shows a "Welcome back" card whenever there's no live session — sign in with face (`/auth/face/verify`) or with this device's key (`/auth/device-key/authenticate`). The returned session token rides every request as `Authorization: Bearer` alongside the participant headers; a 401 session-expired/session-invalid clears it and the card returns. Lost the device? "Request a device reset" files an ops-reviewed reset (`/auth/device-reset`).
 - **Buyer checkout payment (ADR-0025):** set `EXPO_PUBLIC_FLW_PUBLIC_KEY` in `.env` (see `.env.example`) and checkout collects payment first — card / bank transfer / USSD via Flutterwave Standard in a webview — then the edge confirms the charge server-side before the run is created. An authenticated CartDO quote covers goods + the current routed/floor-rate delivery without settlement margins; its id and expiry are reused at checkout to prevent repricing divergence. Cart-scoped payment references and confirmation state survive remounts, ambiguous results recover by server confirmation, and a shortfall collects only a top-up whose hold is included in settlement/refund processing. Unset key = unpaid dev checkout, matching the edge's `PAYMENTS_REQUIRED=off` default.
 - **Seller payout account (ADR-0025):** seller join ends with an optional payout-account step — pick a bank, verify the account number, confirm the returned name, save. Seller home shows the masked account with a change path; selling is never blocked without one.
@@ -58,6 +58,21 @@ npx eas-cli build --profile staging --platform ios
 # Store production build
 npx eas-cli build --profile production --platform all
 ```
+
+For the existing local internal-artifact workflow, do not start a remote EAS build. With the non-public build values available in `apps/mobile/.env`, run:
+
+```bash
+export EAS_BUILD_PROFILE=staging
+export EXPO_PUBLIC_EDGE_URL="https://market-runs-edge-staging.leslie-bund.workers.dev"
+npx expo prebuild --no-install
+export JAVA_HOME=$(/usr/libexec/java_home -v 21)
+export PATH="$JAVA_HOME/bin:$PATH"
+cd android
+./gradlew -Dorg.gradle.jvmargs="-Xmx4096m -XX:MaxMetaspaceSize=512m" :app:assembleRelease
+cp app/build/outputs/apk/release/app-release.apk ../../dist/Market-Runs-staging.apk
+```
+
+The current generated Android project uses its debug key for this internal artifact; it is not an upload/production-signed build. Use a separately secured release keystore before changing that posture.
 
 Before the first remote build, link the app to an EAS project and configure Android/iOS signing credentials when prompted. These steps require the project owner's Expo, Google Play, and Apple Developer accounts.
 

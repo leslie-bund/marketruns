@@ -1,0 +1,2 @@
+ALTER TABLE "face_auth_jobs" ADD COLUMN "provider_user_id" text;--> statement-breakpoint
+CREATE UNIQUE INDEX "face_auth_jobs_one_pending_participant" ON "face_auth_jobs" USING btree ("participant_id") WHERE "face_auth_jobs"."status" = 'pending';

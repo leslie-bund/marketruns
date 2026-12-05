@@ -939,8 +939,10 @@ export const faceAuthJobs = pgTable(
   "face_auth_jobs",
   {
     id: text("id").primaryKey(),
-    /** UNIQUE: provider callbacks/polls correlate exactly one job. */
+    /** UNIQUE: internal reservations and provider callbacks/polls correlate exactly one job. */
     providerJobId: text("provider_job_id").notNull(),
+    /** Smile ID's accepted user_id, retained for providerRef and callback/poll matching. */
+    providerUserId: text("provider_user_id"),
     participantId: text("participant_id").notNull(),
     /** Role snapshot at submission — written to the enrollment row on completion. */
     role: text("role").notNull(),
@@ -965,6 +967,7 @@ export const faceAuthJobs = pgTable(
   },
   (table) => [
     uniqueIndex("face_auth_jobs_provider_job_id_unique").on(table.providerJobId),
+    uniqueIndex("face_auth_jobs_one_pending_participant").on(table.participantId).where(sql`${table.status} = 'pending'`),
     index("face_auth_jobs_participant_id_idx").on(table.participantId),
     index("face_auth_jobs_status_idx").on(table.status),
     check("face_auth_jobs_kind_valid", sql`${table.kind} IN ('enrollment', 'authentication')`),

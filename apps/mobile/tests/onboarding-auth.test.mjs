@@ -15,11 +15,11 @@ const profile = read("app/onboarding/profile.tsx");
 const sellerJoin = read("app/seller/join.tsx");
 const roleGate = read("src/features/transaction-role.tsx");
 
-test("pending KYC persists and polls the same participant instead of minting another id", () => {
+test("pending KYC reuses the participant without a proof-generating retry loop", () => {
   assert.match(kyc, /participantId: pending\.id/);
   assert.match(kyc, /await setActiveParticipant\(participant\);[\s\S]*participant\.kycStatus !== "verified"[\s\S]*participant\.kycStatus !== "pending"/);
   assert.match(kyc, /setPendingEnrollment\(/);
-  assert.match(kyc, /setInterval\(\(\) => \{ void resumeRef\.current\(true\); \}/);
+  assert.doesNotMatch(kyc, /setInterval|resumeRef/);
   assert.match(client, /participantId: input\.participantId \?\? newId\("participant"\)/);
   assert.doesNotMatch(kyc, /kycStatus === "pending"[\s\S]{0,250}kycStatus = "verified"/);
 });

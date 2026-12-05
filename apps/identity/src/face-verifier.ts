@@ -1,5 +1,5 @@
 import { FACE_EMBEDDING_DIMS, l2Normalize } from "@market-runs/domain";
-import type { FaceCaptureConfigResponse, FaceUserDetails, IdentityDocument } from "@market-runs/proto";
+import type { FaceCaptureConfigResponse, FaceUserDetails, IdentityDocument, SealedFaceJob } from "@market-runs/proto";
 import type { Env } from "./env.js";
 import { isProduction } from "./env.js";
 import { createSmileIdFaceVerifier } from "./smileid/index.js";
@@ -12,22 +12,29 @@ export interface FaceVerifier {
   prepareEnrollment(image: Uint8Array): Promise<EnrollmentPreparation>;
   analyze(image: Uint8Array): Promise<FaceAnalysis>;
 }
+export interface FaceCaptureBinding {
+  participantId: string;
+  userDetails: FaceUserDetails;
+  identityDocument: IdentityDocument;
+  allowNewEnroll: boolean;
+}
 export interface AsyncFaceVerifier {
   readonly modelVersion: string; readonly asyncJobs: true; readonly callbackProvider: string;
-  captureConfig(): Promise<FaceCaptureConfigResponse>;
-  submitEnrollment(input: FaceJobSubmissionInput): Promise<{ providerJobId: string }>;
+  captureConfig(binding: FaceCaptureBinding): Promise<FaceCaptureConfigResponse>;
+  submitEnrollment(input: FaceJobSubmissionInput): Promise<{ providerJobId: string; providerUserId: string }>;
   pollJob(id: string): Promise<FaceJobVerdict>;
   handleCallback(request: Request): Promise<FaceCallbackVerdict | null>;
 }
 export interface FaceJobSubmissionInput {
   participantId: string; selfie: Uint8Array; livenessImages: Uint8Array[];
-  userDetails?: FaceUserDetails | undefined; identityDocument?: IdentityDocument | undefined;
+  userDetails: FaceUserDetails; identityDocument?: IdentityDocument | undefined;
   consent: { version: string; grantedAt: number };
+  sealedJob: SealedFaceJob;
 }
 export type FaceJobVerdict =
   | { outcome: "pending" }
-  | { outcome: "passed"; verifiedLegalName?: string | null }
-  | { outcome: "failed"; reason: string | null };
+  | { outcome: "passed"; userRef: string; verifiedLegalName?: string | null }
+  | { outcome: "failed"; userRef: string; reason: string | null };
 export interface FaceCallbackVerdict {
   providerJobId: string; userRef: string; passed: boolean; reason: string | null;
   verifiedLegalName?: string | null;
@@ -60,10 +67,12 @@ export class StubFaceVerifier implements FaceVerifier {
 export class NodeBiometricFaceVerifier implements FaceVerifier {
   readonly modelVersion = "node-onnx";
   constructor(private readonly baseUrl: string, private readonly token: string, private readonly timeoutMs = 15_000,
-    private readonly fetchImpl: typeof fetch = (input, init) => fetch(input, init), private readonly warmupTimeoutMs = 60_000) {}
+    private readonly fetchImpl: typeof fetch = (input, init) => fetch(input, init), private readonly warmupTimeoutMs = 60_000,
+    private readonly requestId?: string) {}
   async embed(image: Uint8Array): Promise<number[]> {
     const res = await this.fetchImpl(`${this.baseUrl.replace(/\/$/, "")}/v1/face/embed`, {
-      method: "POST", headers: { authorization: `Bearer ${this.token}`, "content-type": "application/json" },
+      method: "POST", headers: { authorization: `Bearer ${this.token}`, "content-type": "application/json",
+          ...(this.requestId ? { "x-request-id": this.requestId } : {}) },
       body: JSON.stringify({ image: bytesToBase64(image) }),
     });
     const body = await res.json().catch(() => ({})) as { embedding?: unknown };
@@ -75,7 +84,8 @@ export class NodeBiometricFaceVerifier implements FaceVerifier {
     const controller = new AbortController(); const timer = setTimeout(() => controller.abort(), this.timeoutMs);
     try {
       const res = await this.fetchImpl(`${this.baseUrl.replace(/\/$/, "")}/v1/face/embed`, {
-        method: "POST", headers: { authorization: `Bearer ${this.token}`, "content-type": "application/json" },
+        method: "POST", headers: { authorization: `Bearer ${this.token}`, "content-type": "application/json",
+          ...(this.requestId ? { "x-request-id": this.requestId } : {}) },
         body: JSON.stringify({ image: bytesToBase64(image) }), signal: controller.signal,
       });
       const body = await res.json().catch(() => ({})) as { embedding?: unknown; modelVersion?: string; image?: string };
@@ -90,7 +100,9 @@ export class NodeBiometricFaceVerifier implements FaceVerifier {
   private async ready(): Promise<void> {
     const controller = new AbortController(); const timer = setTimeout(() => controller.abort(), this.warmupTimeoutMs);
     try {
-      const res = await this.fetchImpl(`${this.baseUrl.replace(/\/$/, "")}/healthz`, { signal: controller.signal });
+      const res = await this.fetchImpl(`${this.baseUrl.replace(/\/$/, "")}/healthz`, {
+        signal: controller.signal, ...(this.requestId ? { headers: { "x-request-id": this.requestId } } : {}),
+      });
       const body = await res.json().catch(() => ({})) as { ok?: boolean; service?: string };
       if (!res.ok || body.ok !== true || body.service !== "market-runs-biometrics") {
         throw new BiometricServiceError(503, "identity-unavailable", "biometric service is not ready");
@@ -104,7 +116,8 @@ export class NodeBiometricFaceVerifier implements FaceVerifier {
     const controller = new AbortController(); const timer = setTimeout(() => controller.abort(), this.timeoutMs);
     try {
       const res = await this.fetchImpl(`${this.baseUrl.replace(/\/$/, "")}/v1/face/analyze`, {
-        method: "POST", headers: { authorization: `Bearer ${this.token}`, "content-type": "application/json" },
+        method: "POST", headers: { authorization: `Bearer ${this.token}`, "content-type": "application/json",
+          ...(this.requestId ? { "x-request-id": this.requestId } : {}) },
         body: JSON.stringify({ image: bytesToBase64(image) }), signal: controller.signal,
       });
       const body = await res.json().catch(() => ({})) as Partial<FaceAnalysis> & { error?: string; reason?: string };
@@ -118,6 +131,16 @@ export class NodeBiometricFaceVerifier implements FaceVerifier {
 }
 export class BiometricServiceError extends Error {
   constructor(readonly status: number, readonly code: string, readonly reason?: string) { super(reason ?? code); }
+}
+export class FaceProviderError extends Error {
+  constructor(
+    readonly operation: "capture-config" | "enrollment" | "status",
+    readonly httpStatus: number,
+    readonly providerStatus: string | null,
+    readonly providerMessage: string | null,
+    readonly errorType: string | null = null,
+  ) { super("face provider operation failed"); this.name = "FaceProviderError"; }
+  get retryable(): boolean { return this.httpStatus === 408 || this.httpStatus === 429 || this.httpStatus >= 500; }
 }
 function bytesToBase64(bytes: Uint8Array): string {
   let binary = ""; for (const byte of bytes) binary += String.fromCharCode(byte); return btoa(binary);
@@ -138,10 +161,10 @@ export function createFaceVerifier(env: Env): FaceVerifier | AsyncFaceVerifier {
   if (selector === "node") return createLocalFaceVerifier(env);
   throw new Error(`FACE_VERIFIER=${selector} is not implemented`);
 }
-export function createLocalFaceVerifier(env: Env): FaceVerifier {
+export function createLocalFaceVerifier(env: Env, requestId?: string): FaceVerifier {
   if (env.FACE_VERIFIER === "stub" || (!env.FACE_VERIFIER && !isProduction(env))) return new StubFaceVerifier();
   const url = env.BIOMETRICS_SERVICE_URL; const token = env.BIOMETRICS_SERVICE_TOKEN;
   if (!url || !token) throw new Error("BIOMETRICS_SERVICE_URL and BIOMETRICS_SERVICE_TOKEN are required for hybrid/node mode");
   return new NodeBiometricFaceVerifier(url, token, Number(env.BIOMETRICS_TIMEOUT_MS ?? "15000"), undefined,
-    Number(env.BIOMETRICS_WARMUP_TIMEOUT_MS ?? "60000"));
+    Number(env.BIOMETRICS_WARMUP_TIMEOUT_MS ?? "60000"), requestId);
 }

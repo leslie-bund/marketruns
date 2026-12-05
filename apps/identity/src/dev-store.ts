@@ -35,6 +35,13 @@ export function createMemoryStore(): IdentityStore & {
       const row = [...proofs.values()].find((p) => p.id === id);
       if (!row || row.consumedAt) return false; row.consumedAt = at; return true;
     },
+    async deleteResolvedAccessProofs(now) {
+      let count = 0;
+      for (const [hash, proof] of proofs) {
+        if (proof.expiresAt < now || proof.consumedAt) { proofs.delete(hash); count += 1; }
+      }
+      return count;
+    },
     async insertBiometricConsent(row) { consents.push({ ...row }); },
     async getFaceEnrollment(id) { return enrollments.get(id) ?? null; },
     async upsertFaceEnrollment(row) { enrollments.set(row.participantId, { ...row }); },
@@ -43,6 +50,18 @@ export function createMemoryStore(): IdentityStore & {
       return credentials.find((r) => r.participantId === id && r.credentialType === type && r.revokedAt === null) ?? null;
     },
     async getCredentialById(id) { return credentials.find((r) => r.id === id) ?? null; },
+    async registerDeviceCredential(row, proofId, allowUpsert, at) {
+      const existing = credentials.find((item) => item.participantId === row.participantId && item.credentialType === row.credentialType);
+      const sameCredential = existing && existing.secretHash === row.secretHash && existing.publicKey === row.publicKey;
+      if (existing?.revokedAt === null && !allowUpsert && !sameCredential) return { outcome: "credential-exists" as const };
+      if (proofId && !await this.consumeAccessProof(proofId, at)) return { outcome: "proof-consumed" as const };
+      if (existing?.revokedAt === null && !allowUpsert) {
+        return { outcome: "existing" as const, credentialId: existing.id, createdAt: existing.createdAt };
+      }
+      const i = credentials.findIndex((item) => item.participantId === row.participantId && item.credentialType === row.credentialType);
+      if (i < 0) credentials.push({ ...row }); else credentials[i] = { ...row };
+      return { outcome: "registered" as const, credentialId: row.id, createdAt: row.createdAt };
+    },
     async putDeviceCredential(row) {
       const i = credentials.findIndex((r) => r.participantId === row.participantId && r.credentialType === row.credentialType);
       if (i < 0) credentials.push({ ...row }); else credentials[i] = { ...row };
@@ -67,9 +86,21 @@ export function createMemoryStore(): IdentityStore & {
     async countRecentFaceFailures(id, since) {
       return attempts.filter((r) => r.participantId === id && r.outcome === "fail" && r.createdAt > since).length;
     },
-    async insertFaceAuthJob(row) { jobs.set(row.id, { ...row }); },
+    async insertFaceAuthJob(row) {
+      if ([...jobs.values()].some((job) => job.participantId === row.participantId && job.status === "pending")) return false;
+      jobs.set(row.id, { ...row }); return true;
+    },
+    async setFaceAuthJobProvider(id, providerJobId, providerUserId) {
+      const row = jobs.get(id);
+      if (!row || row.status !== "pending" || row.providerUserId !== null) return false;
+      Object.assign(row, { providerJobId, providerUserId }); return true;
+    },
     async getFaceAuthJob(id) { return jobs.get(id) ?? null; },
     async getFaceAuthJobByProviderId(id) { return [...jobs.values()].find((j) => j.providerJobId === id) ?? null; },
+    async getPendingFaceAuthJob(participantId) {
+      return [...jobs.values()].filter((job) => job.participantId === participantId && job.status === "pending")
+        .sort((a, b) => +a.createdAt - +b.createdAt)[0] ?? null;
+    },
     async listExpiredPendingFaceAuthJobs(now) {
       return [...jobs.values()].filter((job) => job.status === "pending" && job.expiresAt < now).sort((a, b) => +a.expiresAt - +b.expiresAt);
     },

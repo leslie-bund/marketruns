@@ -15,10 +15,11 @@ describe("NodeBiometricFaceVerifier", () => {
     const fetchImpl = mockBiometrics(async (input, init) => {
       calls.push({ url: String(input), init }); return Response.json({ embedding, liveness: { live: true, confidence: 0.9 }, modelVersion: "fake-onnx-v1" });
     });
-    const verifier = new NodeBiometricFaceVerifier("http://biometrics:8791", "private-token", 1000, fetchImpl);
+    const verifier = new NodeBiometricFaceVerifier("http://biometrics:8791", "private-token", 1000, fetchImpl, 60_000, "identity-request-test");
     const result = await verifier.analyze(new Uint8Array([1]));
     expect(result.modelVersion).toBe("fake-onnx-v1"); expect(calls[0]?.url).toBe("http://biometrics:8791/v1/face/analyze");
     expect((calls[0]?.init?.headers as Record<string, string>).authorization).toBe("Bearer private-token");
+    expect((calls[0]?.init?.headers as Record<string, string>)["x-request-id"]).toBe("identity-request-test");
     expect(JSON.parse(String(calls[0]?.init?.body))).toEqual({ image: "AQ==" });
   });
   it("does not send captures for inference while the service is unavailable", async () => {

@@ -2,11 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import { router, useLocalSearchParams } from "expo-router";
 import { Alert, Pressable, Text, View } from "react-native";
 import { CONSUMER_POLICY_VERSION } from "@market-runs/proto";
-import { onboardParticipant, setActiveParticipant, setActiveMarket, setPendingEnrollment, useActiveParticipant } from "../../src/api";
+import { onboardParticipant, providerUserDetails, setActiveParticipant, setActiveMarket, setPendingEnrollment, useActiveParticipant } from "../../src/api";
 import { Button, Card, Field, Label, Page, Pill, Section, colors, s } from "../../src/ui";
 
 const ONBOARDING_CONSENT_VERSION = "kyc-onboarding-v1";
-const KYC_RETRY_INTERVAL_MS = 5_000;
 
 /** Document-only KYC onboarding. Fresh biometric frames go directly to identity on the next step. */
 export default function OnboardingKyc() {
@@ -16,18 +15,23 @@ export default function OnboardingKyc() {
   const pending = cached?.role === role && cached.kycStatus === "pending" ? cached : null;
   const [docType, setDocType] = useState<"bvn" | "nin">(pending?.idDocumentType ?? "bvn");
   const [docNumber, setDocNumber] = useState("");
+  const [givenNames, setGivenNames] = useState("");
+  const [lastName, setLastName] = useState("");
   const [email, setEmail] = useState(pending?.email ?? "");
   const [consented, setConsented] = useState(false);
   const [policyAccepted, setPolicyAccepted] = useState(false);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<string | null>(pending ? "Document verification is ready to continue." : null);
   const retrying = useRef(false);
-  const resumeRef = useRef<(silent?: boolean) => Promise<void>>(async () => undefined);
 
   const resume = async (silent = false) => {
     if (retrying.current) return;
     if (!/^\d{11}$/.test(docNumber)) {
       if (!silent) Alert.alert("Check your document", `${docType.toUpperCase()} is 11 digits.`);
+      return;
+    }
+    if (!givenNames.trim() || !lastName.trim()) {
+      if (!silent) Alert.alert("Check your name", "Enter your given names and last name exactly as they appear on the identity document.");
       return;
     }
     if (!/^\S+@\S+\.\S+$/.test(email.trim())) {
@@ -68,6 +72,7 @@ export default function OnboardingKyc() {
       setPendingEnrollment({
         participantId: participant.id,
         enrollmentProof,
+        userDetails: providerUserDetails(givenNames, lastName, participant.email ?? email.trim()),
         identityDocument: { country: "NG", idType: docType.toUpperCase() as "BVN" | "NIN", idNumber: docNumber },
       });
       await setActiveMarket(participant.markets[0] ?? params.market ?? "Balogun");
@@ -81,7 +86,6 @@ export default function OnboardingKyc() {
       if (!silent) setBusy(false);
     }
   };
-  resumeRef.current = resume;
 
   useEffect(() => {
     if (!pending) return;
@@ -89,12 +93,6 @@ export default function OnboardingKyc() {
     setEmail((current) => current || pending.email || "");
     setStatus("Document verification is ready to continue. Re-enter the same document to resume; retries reuse your saved participant.");
   }, [pending?.id]);
-
-  useEffect(() => {
-    if (!pending || !consented || !/^\d{11}$/.test(docNumber)) return;
-    const timer = setInterval(() => { void resumeRef.current(true); }, KYC_RETRY_INTERVAL_MS);
-    return () => clearInterval(timer);
-  }, [pending?.id, docNumber, consented]);
 
   return (
     <Page eyebrow={`${role.toUpperCase()} · ${(pending?.markets[0] ?? params.market ?? "").toUpperCase()}`} title="Verify your identity">
@@ -126,6 +124,12 @@ export default function OnboardingKyc() {
         </View>
         <Label>{docType.toUpperCase()} · 11 digits</Label>
         <Field value={docNumber} onChangeText={setDocNumber} keyboardType="number-pad" maxLength={11} placeholder="12345678901" />
+      </Section>
+
+      <Section title="Name on identity document">
+        <Label>Used for Biometric KYC, separate from your display name</Label>
+        <Field value={givenNames} onChangeText={setGivenNames} autoCapitalize="words" placeholder="Given names" />
+        <Field value={lastName} onChangeText={setLastName} autoCapitalize="words" placeholder="Last name" />
       </Section>
 
       <Section title="Receipts and security notices">

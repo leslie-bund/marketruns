@@ -1,4 +1,4 @@
-import { and, asc, eq, gt, isNull, lt, sql } from "drizzle-orm";
+import { and, asc, eq, gt, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { KycVerificationStatus } from "@market-runs/proto";
 import {
@@ -26,7 +26,7 @@ export interface FaceEnrollmentRow {
   createdAt: Date; lastVerifiedAt: Date | null;
 }
 export interface FaceAuthJobRow {
-  id: string; providerJobId: string; participantId: string; role: string;
+  id: string; providerJobId: string; providerUserId: string | null; participantId: string; role: string;
   kind: "enrollment" | "authentication"; status: "pending" | "passed" | "failed";
   failureReason: string | null; sessionTokenId: string | null;
   pendingEmbeddingEncrypted: Uint8Array | null; pendingEmbeddingIv: Uint8Array | null;
@@ -51,6 +51,10 @@ export interface FaceAuthAttemptRow {
   similarityBucket: "low" | "medium" | "high" | null; createdAt: Date;
 }
 
+export type DeviceRegistrationResult =
+  | { outcome: "registered" | "existing"; credentialId: string; createdAt: Date }
+  | { outcome: "credential-exists" | "proof-consumed" };
+
 export interface IdentityStore {
   getIdentityParticipant(id: string): Promise<IdentityParticipantRow | null>;
   putIdentityParticipant(row: IdentityParticipantRow): Promise<void>;
@@ -59,12 +63,14 @@ export interface IdentityStore {
   insertAccessProof(row: IdentityAccessProofRow): Promise<void>;
   getAccessProof(proofHash: string): Promise<IdentityAccessProofRow | null>;
   consumeAccessProof(id: string, at: Date): Promise<boolean>;
+  deleteResolvedAccessProofs(now: Date): Promise<number>;
   insertBiometricConsent(row: BiometricConsentRow): Promise<void>;
   getFaceEnrollment(id: string): Promise<FaceEnrollmentRow | null>;
   upsertFaceEnrollment(row: FaceEnrollmentRow): Promise<void>;
   markFaceVerified(id: string, at: Date): Promise<void>;
   getLiveCredential(id: string, type: string): Promise<DeviceCredentialRow | null>;
   getCredentialById(id: string): Promise<DeviceCredentialRow | null>;
+  registerDeviceCredential(row: DeviceCredentialRow, proofId: string | null, allowUpsert: boolean, at: Date): Promise<DeviceRegistrationResult>;
   putDeviceCredential(row: DeviceCredentialRow): Promise<void>;
   revokeDeviceCredentials(id: string, at: Date): Promise<number>;
   insertAuthSession(row: AuthSessionRow): Promise<void>;
@@ -76,9 +82,11 @@ export interface IdentityStore {
   resolveDeviceResetRequest(id: string, status: "approved" | "rejected", by: string, at: Date): Promise<void>;
   insertFaceAuthAttempt(row: FaceAuthAttemptRow): Promise<void>;
   countRecentFaceFailures(id: string, since: Date): Promise<number>;
-  insertFaceAuthJob(row: FaceAuthJobRow): Promise<void>;
+  insertFaceAuthJob(row: FaceAuthJobRow): Promise<boolean>;
+  setFaceAuthJobProvider(id: string, providerJobId: string, providerUserId: string): Promise<boolean>;
   getFaceAuthJob(id: string): Promise<FaceAuthJobRow | null>;
   getFaceAuthJobByProviderId(id: string): Promise<FaceAuthJobRow | null>;
+  getPendingFaceAuthJob(participantId: string): Promise<FaceAuthJobRow | null>;
   listExpiredPendingFaceAuthJobs(now: Date): Promise<FaceAuthJobRow[]>;
   completeFaceAuthJob(id: string, status: "passed" | "failed", reason: string | null, at: Date): Promise<boolean>;
   setFaceAuthJobSession(id: string, tokenId: string): Promise<void>;
@@ -115,6 +123,12 @@ export function createDrizzleStore(db: Db): IdentityStore {
         .where(and(eq(identityAccessProofs.id, id), isNull(identityAccessProofs.consumedAt))).returning({ id: identityAccessProofs.id });
       return rows.length === 1;
     },
+    async deleteResolvedAccessProofs(now) {
+      const rows = await db.delete(identityAccessProofs)
+        .where(or(lt(identityAccessProofs.expiresAt, now), isNotNull(identityAccessProofs.consumedAt)))
+        .returning({ id: identityAccessProofs.id });
+      return rows.length;
+    },
     async insertBiometricConsent(row) { await db.insert(biometricConsentReceipts).values(row); },
     async getFaceEnrollment(id) {
       return (await db.select().from(faceEnrollments).where(eq(faceEnrollments.participantId, id)))[0] ?? null;
@@ -138,6 +152,32 @@ export function createDrizzleStore(db: Db): IdentityStore {
     async getCredentialById(id) {
       const row = (await db.select().from(deviceCredentials).where(eq(deviceCredentials.id, id)))[0];
       return row ? toCredential(row) : null;
+    },
+    async registerDeviceCredential(row, proofId, allowUpsert, at) {
+      return db.transaction(async (tx) => {
+        await tx.select({ id: identityParticipants.participantId }).from(identityParticipants)
+          .where(eq(identityParticipants.participantId, row.participantId)).for("update");
+        const existing = (await tx.select().from(deviceCredentials).where(and(
+          eq(deviceCredentials.participantId, row.participantId), eq(deviceCredentials.credentialType, row.credentialType),
+        )))[0] ?? null;
+        const sameCredential = existing && existing.secretHash === row.secretHash && existing.publicKey === row.publicKey;
+        if (existing?.revokedAt === null && !allowUpsert && !sameCredential) return { outcome: "credential-exists" as const };
+        if (proofId) {
+          const consumed = await tx.update(identityAccessProofs).set({ consumedAt: at })
+            .where(and(eq(identityAccessProofs.id, proofId), isNull(identityAccessProofs.consumedAt)))
+            .returning({ id: identityAccessProofs.id });
+          if (consumed.length !== 1) return { outcome: "proof-consumed" as const };
+        }
+        if (existing?.revokedAt === null && !allowUpsert) {
+          return { outcome: "existing" as const, credentialId: existing.id, createdAt: existing.createdAt };
+        }
+        await tx.insert(deviceCredentials).values(row).onConflictDoUpdate({
+          target: [deviceCredentials.participantId, deviceCredentials.credentialType],
+          set: { id: row.id, publicKey: row.publicKey, secretHash: row.secretHash, deviceLabel: row.deviceLabel,
+            createdAt: row.createdAt, revokedAt: null },
+        });
+        return { outcome: "registered" as const, credentialId: row.id, createdAt: row.createdAt };
+      });
     },
     async putDeviceCredential(row) {
       await db.insert(deviceCredentials).values(row).onConflictDoUpdate({
@@ -172,13 +212,27 @@ export function createDrizzleStore(db: Db): IdentityStore {
         .where(and(eq(faceAuthAttempts.participantId, id), eq(faceAuthAttempts.outcome, "fail"), gt(faceAuthAttempts.createdAt, since)));
       return rows[0]?.count ?? 0;
     },
-    async insertFaceAuthJob(row) { await db.insert(faceAuthJobs).values(row); },
+    async insertFaceAuthJob(row) {
+      const rows = await db.insert(faceAuthJobs).values(row).onConflictDoNothing().returning({ id: faceAuthJobs.id });
+      return rows.length === 1;
+    },
+    async setFaceAuthJobProvider(id, providerJobId, providerUserId) {
+      const rows = await db.update(faceAuthJobs).set({ providerJobId, providerUserId })
+        .where(and(eq(faceAuthJobs.id, id), eq(faceAuthJobs.status, "pending"), isNull(faceAuthJobs.providerUserId)))
+        .returning({ id: faceAuthJobs.id });
+      return rows.length === 1;
+    },
     async getFaceAuthJob(id) {
       const row = (await db.select().from(faceAuthJobs).where(eq(faceAuthJobs.id, id)))[0];
       return row ? toJob(row) : null;
     },
     async getFaceAuthJobByProviderId(id) {
       const row = (await db.select().from(faceAuthJobs).where(eq(faceAuthJobs.providerJobId, id)))[0];
+      return row ? toJob(row) : null;
+    },
+    async getPendingFaceAuthJob(participantId) {
+      const row = (await db.select().from(faceAuthJobs).where(and(eq(faceAuthJobs.participantId, participantId), eq(faceAuthJobs.status, "pending")))
+        .orderBy(asc(faceAuthJobs.createdAt)).limit(1))[0];
       return row ? toJob(row) : null;
     },
     async listExpiredPendingFaceAuthJobs(now) {
