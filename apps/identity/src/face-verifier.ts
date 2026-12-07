@@ -6,11 +6,17 @@ import { createSmileIdFaceVerifier } from "./smileid/index.js";
 
 export interface FaceAnalysis { embedding: number[]; liveness: { live: boolean; confidence: number }; modelVersion: string }
 export interface EnrollmentPreparation { embedding: number[]; modelVersion: string; image: Uint8Array }
+export interface FaceInspection {
+  embedding: number[]; liveness: (FaceAnalysis["liveness"] & { reason: string | null }) | null; modelVersion: string;
+  arcfaceInput: string; livenessInput: string | null; livenessThreshold: number | null;
+}
+export interface FaceDiagnosticAnalysis { enrollment: FaceInspection; authentication: FaceInspection }
 export interface FaceVerifier {
   readonly modelVersion: string;
   embed(image: Uint8Array): Promise<number[]>;
   prepareEnrollment(image: Uint8Array): Promise<EnrollmentPreparation>;
   analyze(image: Uint8Array): Promise<FaceAnalysis>;
+  diagnose?(enrollmentImage: Uint8Array, image: Uint8Array): Promise<FaceDiagnosticAnalysis>;
 }
 export interface FaceCaptureBinding {
   participantId: string;
@@ -94,6 +100,26 @@ export class NodeBiometricFaceVerifier implements FaceVerifier {
         throw new BiometricServiceError(res.status, "bad-identity-response", "invalid enrollment preparation response");
       }
       return { embedding: body.embedding, modelVersion: body.modelVersion, image: normalized };
+    } finally { clearTimeout(timer); }
+  }
+  async diagnose(enrollmentImage: Uint8Array, image: Uint8Array): Promise<FaceDiagnosticAnalysis> {
+    await this.ready();
+    const controller = new AbortController(); const timer = setTimeout(() => controller.abort(), this.timeoutMs * 2);
+    try {
+      const res = await this.fetchImpl(`${this.baseUrl.replace(/\/$/, "")}/v1/face/diagnostics`, {
+        method: "POST", headers: { authorization: `Bearer ${this.token}`, "content-type": "application/json",
+          ...(this.requestId ? { "x-request-id": this.requestId } : {}) },
+        body: JSON.stringify({ enrollmentImage: bytesToBase64(enrollmentImage), authenticationImage: bytesToBase64(image) }), signal: controller.signal,
+      });
+      const body = await res.json().catch(() => ({})) as Partial<FaceDiagnosticAnalysis> & { error?: string; reason?: string };
+      const valid = (side: FaceInspection | undefined, authentication: boolean) => side && validEmbedding(side.embedding) && side.modelVersion &&
+        typeof side.arcfaceInput === "string" && side.arcfaceInput.length > 0 &&
+        (!authentication || (side.liveness && typeof side.liveness.live === "boolean" && Number.isFinite(side.liveness.confidence) && Number.isFinite(side.livenessThreshold) && typeof side.livenessInput === "string" && side.livenessInput.length > 0));
+      if (!res.ok) throw new BiometricServiceError(res.status, body.error ?? "identity-unavailable", body.reason);
+      if (!valid(body.enrollment, false) || !valid(body.authentication, true)) {
+        throw new BiometricServiceError(502, "bad-identity-response", "invalid biometric diagnostic response");
+      }
+      return body as FaceDiagnosticAnalysis;
     } finally { clearTimeout(timer); }
   }
   async analyze(image: Uint8Array): Promise<FaceAnalysis> { await this.ready(); return this.request(image); }

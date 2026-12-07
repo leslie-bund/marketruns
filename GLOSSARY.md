@@ -31,6 +31,9 @@ A request to join the company's internal delivery supply. An applicant cannot re
 **Runner Referral Code**:
 An optional attribution code entered during Seller onboarding to identify the Internal Runner who referred the Seller. It grants no access to the Seller's onboarding draft, identity, credentials, Store, or payouts and never affects Seller eligibility.
 
+**Biometric Diagnostic Session**:
+An explicitly consented, admin-requested staging comparison of one participant's retained enrollment with the next sign-in or recovery capture. It records bounded scores/status for seven days and temporary source/model-input images for ten minutes, with earlier admin deletion, no public route, no image/embedding logs, and no production enablement. It never creates a separate authentication decision.
+
 **Mobility Verification**:
 Operator approval of vehicle evidence required only when a runner's selected transport mode needs verification. It is distinct from identity verification and from association and pool admission. The approved vehicle status is visible to buyers without exposing the underlying evidence.
 

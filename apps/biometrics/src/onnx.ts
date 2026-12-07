@@ -24,6 +24,11 @@ function softmax(logits: Float32Array): number[] {
 }
 
 export interface OnnxConfig { faceModelPath: string; livenessModelPath?: string; livenessThreshold: number }
+async function inputPreview(image: Buffer, size: number): Promise<string> {
+  const { data } = await sharp(image).resize(size, size, { fit: "cover", position: "centre" }).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+  const png = await sharp(data, { raw: { width: size, height: size, channels: 3 } }).png().toBuffer();
+  return png.toString("base64");
+}
 export class OnnxBiometricModel implements BiometricModel {
   readonly modelVersion = "arcface-w600k-r50+minifasnet-v2";
   private faceSession: Promise<import("onnxruntime-node").InferenceSession> | null = null;
@@ -53,6 +58,14 @@ export class OnnxBiometricModel implements BiometricModel {
     const output = result[face.outputNames[0]!]!.data as Float32Array;
     if (output.length !== 512) throw new Error(`ArcFace returned ${output.length} dimensions, expected 512`);
     return normalize(output);
+  }
+  async inspect(image: Buffer, withLiveness: boolean) {
+    const embedding = await this.embed(image); const liveness = withLiveness ? await this.liveness([image]) : null;
+    return {
+      embedding: Array.from(embedding), liveness, modelVersion: this.modelVersion,
+      arcfaceInput: await inputPreview(image, 112), livenessInput: withLiveness ? await inputPreview(image, 80) : null,
+      livenessThreshold: withLiveness ? this.config.livenessThreshold : null,
+    };
   }
   async liveness(frames: Buffer[]): Promise<LivenessVerdict> {
     const { ort, live } = await this.livenessSession(); const scores: number[] = [];

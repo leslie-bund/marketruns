@@ -15,10 +15,14 @@ export const SMILEID_BASE_URLS = {
   production: "https://api.smileidentity.com",
 } as const;
 
+export const SMILE_ID_ENV_MODES = ["sandbox", "test", "development"] as const;
+export type SmileIdEnvMode = (typeof SMILE_ID_ENV_MODES)[number];
+
 export interface SmileIdConfig {
   partnerId: string;
   apiKey: string;
   environment: "sandbox" | "production";
+  identityMode: SmileIdEnvMode | null;
   baseUrl: string;
   /** Per-request callback_url override; undefined → partner dashboard default. */
   callbackUrl?: string | undefined;
@@ -28,6 +32,18 @@ export interface SmileIdConfig {
 
 /** DEV-ONLY placeholder consent notice — clearly labelled, overridden by env in any real deployment. */
 export const DEV_PRIVACY_NOTICE_URL = "https://example.com/market-runs-dev-privacy-notice";
+
+export function resolveSmileIdEnvMode(env: Env): SmileIdEnvMode | null {
+  const value = env.SMILE_ID_ENV_MODE?.trim();
+  if (!value) return null;
+  if (!(SMILE_ID_ENV_MODES as readonly string[]).includes(value)) {
+    throw new Error("SMILE_ID_ENV_MODE must be sandbox, test, or development");
+  }
+  if (env.IDENTITY_ENV === "production" || env.SMILEID_ENV === "production") {
+    throw new Error("SMILE_ID_ENV_MODE is a non-production sandbox fixture and cannot be used with production identity");
+  }
+  return value as SmileIdEnvMode;
+}
 
 /**
  * Resolve config, or throw with an honest message when FACE_VERIFIER=smileid/hybrid
@@ -45,6 +61,7 @@ export function smileIdConfig(env: Env): SmileIdConfig {
     partnerId: env.SMILEID_PARTNER_ID,
     apiKey: env.SMILEID_API_KEY,
     environment,
+    identityMode: resolveSmileIdEnvMode(env),
     baseUrl: SMILEID_BASE_URLS[environment],
     callbackUrl: env.SMILEID_CALLBACK_URL || undefined,
     privacyNoticeUrl: env.SMILEID_PRIVACY_NOTICE_URL || DEV_PRIVACY_NOTICE_URL,

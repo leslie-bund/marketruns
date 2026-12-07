@@ -21,6 +21,7 @@ const EventsPage = lazy(() => import("./pages/EventsPage"));
 const TelemetryPage = lazy(() => import("./pages/TelemetryPage"));
 const AccessPage = lazy(() => import("./pages/AccessPage"));
 const RolesPage = lazy(() => import("./pages/RolesPage"));
+const BiometricDiagnosticsPage = lazy(() => import("./pages/BiometricDiagnosticsPage"));
 
 function SessionLoading() {
   return <main className="session-loading"><BrandMark /><RefreshCw className="spinning" size={20} /><span>Restoring your operator session…</span></main>;
@@ -59,6 +60,7 @@ export default function App() {
           <Route path="telemetry" element={<TelemetryPage />} />
           <Route path="access" element={<AccessPage />} />
           {user.role === "admin" && <Route path="roles" element={<RolesPage />} />}
+          {user.role === "admin" && <Route path="biometric-diagnostics" element={<BiometricDiagnosticsPage />} />}
         </Route>
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>

@@ -100,6 +100,7 @@ if [[ "$PAYMENT_DISPATCHER" == flutterwave && "$FLUTTERWAVE_PUBLIC_KEY" != FLWPU
 fi
 if [[ "$FACE_VERIFIER" == hybrid ]]; then
   [[ "$SMILEID_ENV" == sandbox ]] || fail "Smile ID staging environment is sandbox"
+  [[ "${SMILE_ID_ENV_MODE:-sandbox}" == sandbox ]] || fail "Smile ID staging identity fixture mode is sandbox"
   [[ ${#BIOMETRICS_SERVICE_TOKEN} -ge 32 ]] || fail "biometrics service token has at least 32 characters"
 fi
 check "distinct Worker and dedicated ops dashboard origins" node -e '

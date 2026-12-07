@@ -448,3 +448,45 @@ export async function resolvePlatformDeliveryPayable(payableId: string, input: {
 }
 
 export type { StoreRevision };
+
+export interface BiometricDiagnosticScore {
+  score: number;
+  threshold: number;
+  scoreMinusThreshold: number;
+  outcome: "pass" | "fail";
+}
+export interface BiometricDiagnosticSession {
+  id: string;
+  participantId: string;
+  requestedBy: string;
+  status: "awaiting" | "processing" | "complete" | "failed" | "expired";
+  operation: "sign-in" | "recovery" | null;
+  outcome: "face-passed" | "face-mismatch" | "liveness-failed" | "diagnostic-error" | null;
+  requestId: string | null;
+  modelVersion: string | null;
+  liveness: (BiometricDiagnosticScore & { reason: string | null }) | null;
+  faceMatch: (BiometricDiagnosticScore & { similarityBucket: "low" | "medium" | "high" }) | null;
+  error: string | null;
+  imagesAvailable: boolean;
+  imagesExpireAt: number | null;
+  createdAt: number;
+  updatedAt: number;
+  expiresAt: number;
+  completedAt: number | null;
+  metadataExpiresAt: number;
+}
+
+export async function listBiometricDiagnostics(): Promise<BiometricDiagnosticSession[]> {
+  const data = await request<{ sessions: BiometricDiagnosticSession[] }>("/ops/api/admin/biometric-diagnostics");
+  return data.sessions;
+}
+export async function createBiometricDiagnostic(participantId: string): Promise<BiometricDiagnosticSession> {
+  const data = await post<{ session: BiometricDiagnosticSession }>("/ops/api/admin/biometric-diagnostics", { participantId, consentConfirmed: true });
+  return data.session;
+}
+export async function deleteBiometricDiagnosticImages(sessionId: string): Promise<void> {
+  await remove(`/ops/api/admin/biometric-diagnostics/${id(sessionId)}/artifacts`);
+}
+export function biometricDiagnosticArtifactUrl(sessionId: string, artifact: "enrollment-source" | "authentication-source" | "enrollment-arcface" | "authentication-arcface" | "authentication-liveness"): string {
+  return `/ops/api/admin/biometric-diagnostics/${id(sessionId)}/artifacts/${artifact}`;
+}

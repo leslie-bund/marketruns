@@ -23,6 +23,7 @@ import { payableProxyRoutes } from "../app/routes/payable-proxy.js";
 import { musterAdminRoutes } from "../app/routes/muster-admin.js";
 import { runnerAdminRoutes } from "./runner-admin.js";
 import { runnerOversightRoutes } from "./runner-oversight.js";
+import { biometricDiagnosticRoutes } from "./biometric-diagnostics.js";
 import { maskRunRecipient } from "../app/recipient-privacy.js";
 
 /**
@@ -228,6 +229,7 @@ export function opsConsole(): Hono<{ Bindings: Env }> {
 
   app.route("/api", archiveAdminRoutes());
   app.route("/api", identityAdminRoutes());
+  app.route("/api", biometricDiagnosticRoutes());
   app.route("/api", storeGovernanceAdminRoutes());
   app.route("/api", payableProxyRoutes());
   app.route("/api", musterAdminRoutes());

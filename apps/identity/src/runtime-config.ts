@@ -1,5 +1,6 @@
 import type { Env } from "./env.js";
-import { encryptionKeyBase64, isDeployed, sessionSecret } from "./env.js";
+import { encryptionKeyBase64, isDeployed, isProduction, sessionSecret } from "./env.js";
+import { resolveSmileIdEnvMode } from "./smileid/config.js";
 
 const LOOPBACK_HOSTNAMES = ["localhost", "127.0.0.1", "0.0.0.0", "[::1]", "::1"];
 const EXAMPLE_HOSTNAMES = ["example.com", "example.org", "example.net", "example"];
@@ -44,6 +45,10 @@ function requireRealPrivacyNotice(url: URL): void {
 
 /** Validate real hybrid posture locally and in deployed environments before database work. */
 export function validateIdentityRuntime(env: Env): void {
+  if (isProduction(env) && (env.BIOMETRICS_LOG_SCORES === "true" || env.BIOMETRICS_DIAGNOSTICS === "true")) {
+    throw new Error("BIOMETRICS_LOG_SCORES and BIOMETRICS_DIAGNOSTICS cannot be enabled in production identity");
+  }
+  resolveSmileIdEnvMode(env);
   const deployed = isDeployed(env);
   const localHybrid = !deployed && (env.FACE_VERIFIER === "hybrid" || env.FACE_VERIFIER === "smileid");
   if (!deployed && !localHybrid) return;

@@ -15,7 +15,7 @@ ADR-0004 demands universal KYC before transacting, ADR-0009 puts identity vendor
 
 The owner's design keeps the biometric in our own Postgres rather than a vendor's: embeddings are stored **AES-256-GCM encrypted at rest** (`face_enrollments`: bytea + iv + tag, migration 0004) and reused for every login. The tradeoff is recorded honestly: an encrypted embedding column gets **no pgvector `<=>` index**, so verification is decrypt-one-row + in-memory cosine. That is fine at pilot scale — one participant, one row — and the path back (decrypt-at-rest vendor, or plaintext + pgvector behind far tighter access control) is documented rather than pre-bought. Matching is a pure cosine matcher in `packages/domain/src/face-match.ts`; the threshold defaults to 0.6, is env-tunable, and **needs vendor benchmarking before launch** — 0.6 is a placeholder, not a finding.
 
-Audit discipline: `face_auth_attempts` records **banded** similarity only. Raw scores never leave the server.
+Audit discipline: `face_auth_attempts` records **banded** similarity only. Raw scores never leave the server. *[Amended 2026-12-07: an explicit staging/development-only `BIOMETRICS_LOG_SCORES=true` exception records rounded numeric scores and thresholds in private service logs for benchmarking; client responses and durable audit rows remain banded, and production rejects the switch. See ADR-0028.]*
 
 ## The vendor seam, and what the research concluded
 

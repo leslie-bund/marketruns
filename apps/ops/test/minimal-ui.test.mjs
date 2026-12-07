@@ -35,6 +35,7 @@ let Login;
 let opsApi;
 let musterCustody;
 let form;
+let BiometricDiagnosticsPage;
 
 before(async () => {
   server = await createServer({
@@ -59,6 +60,7 @@ before(async () => {
   opsApi = await server.ssrLoadModule("/src/lib/ops-api.ts");
   musterCustody = await server.ssrLoadModule("/src/lib/muster.ts");
   form = await server.ssrLoadModule("/src/lib/form.ts");
+  BiometricDiagnosticsPage = (await server.ssrLoadModule("/src/pages/BiometricDiagnosticsPage.tsx")).default;
 });
 
 after(async () => {
@@ -97,6 +99,17 @@ test("login omits the staff-only tagline and secondary access prose", () => {
   assert.match(html, /Operations sign in/);
   assert.match(html, /Sign in with password/);
   assert.doesNotMatch(html, /Staff access only|login-access/);
+});
+
+test("biometric diagnostics requires a manual participant id and explicit consent", () => {
+  const html = renderToStaticMarkup(createElement(MemoryRouter, null, createElement(BiometricDiagnosticsPage)));
+  assert.match(html, /Biometric diagnostics/);
+  assert.match(html, /Participant ID/);
+  assert.match(html, /type="checkbox"/);
+  assert.match(html, /Start one-attempt diagnostic/);
+  assert.match(html, /ten minutes/);
+  assert.match(html, /seven days/);
+  assert.doesNotMatch(html, /eligible-participant|Eligible participant/);
 });
 
 test("retired run guidance remains a visible warning", () => {

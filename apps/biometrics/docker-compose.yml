@@ -7,6 +7,9 @@ services:
       FACE_MODEL_PATH: /models/w600k_r50.onnx
       LIVENESS_MODEL_PATH: /models/MiniFASNetV2.onnx
       LIVENESS_THRESHOLD: ${LIVENESS_THRESHOLD:-0.8}
+      BIOMETRICS_ENV: ${BIOMETRICS_ENV:-development}
+      BIOMETRICS_LOG_SCORES: ${BIOMETRICS_LOG_SCORES:-false}
+      BIOMETRICS_DIAGNOSTICS: ${BIOMETRICS_DIAGNOSTICS:-false}
       BIND_ADDRESS: 0.0.0.0
     ports:
       # Identity runs on the host in local dev; loopback publishing requires a

@@ -97,6 +97,33 @@ export const EnrollFaceRequestSchema = z.object({
   sealedJob: SealedFaceJobSchema.optional(),
 });
 export type EnrollFaceRequest = z.infer<typeof EnrollFaceRequestSchema>;
+export const BiometricDiagnosticOperationSchema = z.enum(["sign-in", "recovery"]);
+export const BiometricDiagnosticStatusSchema = z.enum(["awaiting", "processing", "complete", "failed", "expired"]);
+export const BiometricDiagnosticArtifactSchema = z.enum([
+  "enrollment-source", "authentication-source", "enrollment-arcface", "authentication-arcface", "authentication-liveness",
+]);
+export const BiometricDiagnosticScoreSchema = z.object({
+  score: z.number(), threshold: z.number(), scoreMinusThreshold: z.number(), outcome: z.enum(["pass", "fail"]),
+});
+export const BiometricDiagnosticSessionSchema = z.object({
+  id: z.string().uuid(), participantId: ParticipantIdSchema, requestedBy: z.string().min(1),
+  status: BiometricDiagnosticStatusSchema, operation: BiometricDiagnosticOperationSchema.nullable(),
+  outcome: z.enum(["face-passed", "face-mismatch", "liveness-failed", "diagnostic-error"]).nullable(),
+  requestId: z.string().nullable(), modelVersion: z.string().nullable(),
+  liveness: BiometricDiagnosticScoreSchema.extend({ reason: z.string().nullable() }).nullable(),
+  faceMatch: BiometricDiagnosticScoreSchema.extend({ similarityBucket: z.enum(["low", "medium", "high"]) }).nullable(),
+  error: z.string().nullable(), imagesAvailable: z.boolean(), imagesExpireAt: TimestampSchema.nullable(),
+  createdAt: TimestampSchema, updatedAt: TimestampSchema, expiresAt: TimestampSchema,
+  completedAt: TimestampSchema.nullable(), metadataExpiresAt: TimestampSchema,
+});
+export const BiometricDiagnosticCreateRequestSchema = z.object({
+  participantId: ParticipantIdSchema, consentConfirmed: z.literal(true),
+}).strict();
+export const BiometricDiagnosticListResponseSchema = z.object({ sessions: z.array(BiometricDiagnosticSessionSchema) });
+export const BiometricDiagnosticResponseSchema = z.object({ session: BiometricDiagnosticSessionSchema });
+export type BiometricDiagnosticSession = z.infer<typeof BiometricDiagnosticSessionSchema>;
+export type BiometricDiagnosticArtifact = z.infer<typeof BiometricDiagnosticArtifactSchema>;
+export type BiometricDiagnosticOperation = z.infer<typeof BiometricDiagnosticOperationSchema>;
 export const FaceCaptureConfigRequestSchema = z.object({
   participantId: ParticipantIdSchema,
   enrollmentProof: ProofSchema,

@@ -13,6 +13,12 @@ services:
     envVars:
       - key: BIND_ADDRESS
         value: 0.0.0.0
+      - key: BIOMETRICS_ENV
+        value: staging
+      - key: BIOMETRICS_LOG_SCORES
+        value: "true"
+      - key: BIOMETRICS_DIAGNOSTICS
+        value: "true"
       - key: FACE_MODEL_PATH
         value: /models/w600k_r50.onnx
       - key: LIVENESS_MODEL_PATH

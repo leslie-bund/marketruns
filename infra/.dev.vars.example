@@ -72,6 +72,10 @@
 # FACE_VERIFIER=hybrid
 # BIOMETRICS_SERVICE_URL=http://127.0.0.1:8792
 # BIOMETRICS_SERVICE_TOKEN=replace-with-a-long-random-private-token
+# Optional numeric liveness/similarity logs in local development only:
+# BIOMETRICS_LOG_SCORES=true
+# Optional admin-requested, short-lived biometric diagnostic comparisons:
+# BIOMETRICS_DIAGNOSTICS=true
 
 # Smile ID SANDBOX keys (Dashboard → Developer Settings; sandbox and
 # production keys are NOT interchangeable). Uncomment and replace the
@@ -81,6 +85,12 @@
 
 # Environment selector (default shown; sandbox hits testapi.smileidentity.com):
 # SMILEID_ENV=sandbox
+
+# Optional non-production fixture: sandbox, test, or development replaces only the
+# provider-bound document/name/contact with Smile ID's recognized Clearwater fixture.
+# The participant's original email, document hash, display name, and captures remain
+# unchanged; the fixture legal name is not persisted. Never enable in production.
+# SMILE_ID_ENV_MODE=development
 
 # Callback URL for job results (optional — when unset, Smile ID uses the
 # partner default configured in Dashboard → Developer → Security Settings →

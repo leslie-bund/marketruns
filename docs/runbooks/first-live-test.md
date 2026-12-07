@@ -29,7 +29,7 @@ scenarios (see §6 incident scripts for sanctioned fallbacks).
 | 4 | Buyer collection key | `apps/mobile/.env` → `EXPO_PUBLIC_FLW_PUBLIC_KEY=FLWPUBK_TEST-…` | Set; unset silently degrades checkout to unpaid dev mode |
 | 5 | Payout dispatcher | `infra/.dev.vars` → `PAYMENT_DISPATCHER=flutterwave`, `FLUTTERWAVE_SECRET_KEY=FLWSECK_TEST-…`, and `FLUTTERWAVE_TEST_MODE=true` | Payments worker starts without throwing (a missing key throws at startup). `FLUTTERWAVE_TEST_MODE` (ADR-0026) appends the provider's mock-success suffix so mock transfers complete in **~1 min instead of ~10**; reconcile strips the same suffix. The provider reference is the short deterministic alias (`mr_` + 48 hex, ADR-0024 amendment), not the 66+ character local idempotency key, so it fits Flutterwave's 64-character cap. Real test-mode payouts are expected to dispatch; confirm the Payments tab shows `queued`/`sent`/`completed`, not `failed`. |
 | 6 | Webhook hash | `infra/.dev.vars` → `FLUTTERWAVE_WEBHOOK_SECRET_HASH=<random 64-hex>`, same value pasted in Flutterwave dashboard → Settings → Webhooks → Secret hash | Unset ⇒ the webhook route 503s; wrong ⇒ 401. (Optional in dev — see §1.3 for the fallback.) |
-| 7 | Hybrid face verifier | `infra/.dev.vars` → `FACE_VERIFIER=hybrid`, `SMILEID_PARTNER_ID`, `SMILEID_API_KEY`, `SMILEID_ENV=sandbox`, `BIOMETRICS_SERVICE_URL`, `BIOMETRICS_SERVICE_TOKEN`; private biometrics has `FACE_MODEL_PATH` (+ `LIVENESS_MODEL_PATH` for local login/recovery); identity has the private `IDENTITY_CAPTURES` R2 binding; each phone has a native build containing the Smile ID SDK and platform face provider | Identity and biometrics start without throwing, migrations through `0031` are applied, the capture bucket has no public access, and the Smile ID consent CTA appears before guided capture. Missing Smile ID, private-service, model, R2, or native SDK configuration is a no-go for hybrid KYC. **Without these credentials/resources?** Leave `FACE_VERIFIER` unset (stub default), restart, and record "identity stubbed" — live KYC and production retention are not exercised. Expo Go cannot exercise SDK enrollment. |
+| 7 | Hybrid face verifier | `infra/.dev.vars` → `FACE_VERIFIER=hybrid`, `SMILEID_PARTNER_ID`, `SMILEID_API_KEY`, `SMILEID_ENV=sandbox`, `BIOMETRICS_SERVICE_URL`, `BIOMETRICS_SERVICE_TOKEN`; private biometrics has `FACE_MODEL_PATH` (+ `LIVENESS_MODEL_PATH` for local login/recovery); identity has the private `IDENTITY_CAPTURES` R2 binding; each phone has a native build containing the Smile ID SDK and platform face provider | Identity and biometrics start without throwing, migrations through `0032` are applied, the capture bucket has no public access, and the Smile ID consent CTA appears before guided capture. Missing Smile ID, private-service, model, R2, or native SDK configuration is a no-go for hybrid KYC. **Without these credentials/resources?** Leave `FACE_VERIFIER` unset (stub default), restart, and record "identity stubbed" — live KYC and production retention are not exercised. Expo Go cannot exercise SDK enrollment. |
 | 8 | Paid-flow gate | `infra/.dev.vars` → `PAYMENTS_REQUIRED=true` | Edge requires a confirmed payment hold at checkout. **Only set this when testing the paid flow** — with it unset, checkout is the unpaid dev posture. |
 | 9 | Tunnel decision made | See §1.2 | Quick tunnel URL is printed; **named tunnel recommended** |
 | 10 | Flutterwave dashboard webhook | Dashboard → Settings → Webhooks | Points at `https://<edge-tunnel>/webhooks/transfers` — **the main edge tunnel** (the edge proxies `/webhooks/*` to the payments worker as a dumb pipe; hash verification stays at the worker). No second tunnel needed. See §1.3. |
@@ -152,14 +152,28 @@ Say this to every tester before they touch the phone:
 
 Then cover, in your own words but without skipping any:
 
-- **Never type a real BVN or NIN.** Use Smile ID's documented synthetic identity:
+- **Never type a real BVN or NIN.** Without an explicit fixture override, use Smile ID's documented synthetic identity:
   given names `Amina Fatou`, last name `Clearwater`, email
   `amina.clearwater@example.com`, and the matching test ID number linked from
   [Testing in Sandbox](https://docs.usesmileid.com/developer-resources/essentials/testing-in-sandbox).
-  Smile ID matches all three contact/name fields; arbitrary names or 11 digits are
-  rejected. The separate stub verifier remains deterministic and non-production.
+  Smile ID normally matches all three contact/name fields. When `SMILE_ID_ENV_MODE=sandbox|test|development`
+  is explicitly enabled, the identity Worker substitutes that recognized fixture only in the
+  provider-token binding; the participant's original test contact/document hash/display name stay
+  unchanged and the fixture legal name is not persisted. Continue using synthetic document and
+  contact values, record the enabled mode in the session posture, and never treat fixture completion
+  as real identity assurance. The separate stub verifier remains deterministic and non-production.
 - **Money is fake.** Test keys, test bank accounts, test cards. Nothing can
   reach a real account.
+- **When enabled for a test session, numeric biometric diagnostics are private test logs.**
+  `BIOMETRICS_LOG_SCORES=true` records rounded liveness and similarity scores, thresholds,
+  score-minus-threshold, decision, model version, operation, and request ID. It never logs
+  captures or embeddings, and client responses remain banded. Production forbids this switch.
+- **Biometric Diagnostic Sessions require separate participant agreement and an admin attestation.**
+  In Ops **Administration → Biometric diagnostics**, enter the participant ID copied from **Participants**,
+  confirm the consent wording, and start one session before the next sign-in/recovery attempt.
+  Source/model-input images are visible only through the authenticated admin page for ten minutes;
+  numeric/status results remain for seven days. Delete images early after inspection. No picker,
+  public image URL, image log, or production mode is provided (ADR-0038).
 - **Sandbox enrollment verdicts are simulated.** A Smile ID sandbox "pass" does
   not mean your face was matched against a real identity record. Routine sign-in
   and recovery instead use the private local liveness and participant-specific
@@ -418,7 +432,8 @@ them.
   loss — explain it in the session log. With `FLUTTERWAVE_TEST_MODE=true`
   (§0 item 5) the mock webhook lands in ~1 min, so these should be rare.
 - **L4 — Sandbox enrollment verdicts are simulated.** Smile ID sandbox enrollment
-  can pass on canned results. Hybrid sign-in/recovery is separate: the private
+  can pass on canned results; explicit `SMILE_ID_ENV_MODE` additionally substitutes a fixed provider
+  identity and leaves its legal name out of participant records. Hybrid sign-in/recovery is separate: the private
   service performs liveness and participant-specific local 1:1 comparison, and a
   wrong face must return `face-mismatch`. Stub mode is deterministic and has zero
   security value. Say so in the briefing (§2) and do not draw identity-assurance
@@ -492,7 +507,7 @@ anything.
    log — the WARN budget is 0 unexplained.
 
    At the top of the log, record the session posture: identity mode (Smile ID
-   sandbox vs stub), payments gate (`PAYMENTS_REQUIRED` on/off), native build and
+   sandbox vs stub, including whether `SMILE_ID_ENV_MODE` supplied the provider fixture), numeric score logging (`BIOMETRICS_LOG_SCORES`), payments gate (`PAYMENTS_REQUIRED` on/off), native build and
    foreground/background permissions, Muster charge policy and Gig switch state, and
    every S7–S10 scenario left not tested. Reconcile unpaid Platform Delivery
    Payables separately from provider Dispatch; their lack of a provider row is
@@ -572,4 +587,4 @@ write it up the same day.
 | Runner supply and pool recipient administration | **Runner pools → Rider Associations** to create/edit/end; **Internal Applications** to approve/reject a pending evidence-bearing application; **Pools** to manage an approved active pool and its members. Select a pool → **Pool Settlement Account** → **Resolve account** → **Save account**. Association/application/pool writes require operator or admin; account resolve/save is admin-only, provider-resolved, write-once while current, and Ops-only |
 | Runner referral | Eligible Internal Runner: **Account → Manage capabilities → Runner Referral Code → View code** (server issues/returns one stable self-only code). Seller: **Manage capabilities → Seller**, enter that code plus the referring Runner's Participant id, then **Open Seller** or **Save referral**. Ops reads the resulting attribution under **Participants → Seller referral**, never mints the code |
 | Platform Delivery Payables | Payments → **Platform Delivery Payables** → admin **Record manual resolution**; write-once external reference + evidence + note, never a Dispatch or money edit |
-| Doctrine references | ADR-0007 (settlement only), 0008 (aborts vs no-work expiry), 0020 (photo evidence), 0021 (scoping), 0022 (face auth), 0023–0026 (payments + pre-flight fixes), 0029 (durable emission + re-drive), 0030 (audited refund resolution), 0032 (statutory rights), 0033–0037 (capabilities, auctions/telemetry, Store/Reserved Goods, Muster custody/90-day evidence, and manual payables) |
+| Doctrine references | ADR-0007 (settlement only), 0008 (aborts vs no-work expiry), 0020 (photo evidence), 0021 (scoping), 0022 (face auth), 0023–0026 (payments + pre-flight fixes), 0029 (durable emission + re-drive), 0030 (audited refund resolution), 0032 (statutory rights), 0033–0037 (capabilities, auctions/telemetry, Store/Reserved Goods, Muster custody/90-day evidence, and manual payables), 0038 (staging biometric diagnostics) |

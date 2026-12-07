@@ -7,6 +7,8 @@ import { createFaceVerifier, createLocalFaceVerifier } from "./face-verifier.js"
 import { createPasskeyVerifier } from "./passkey-verifier.js";
 import { createDrizzleStore } from "./store.js";
 import { validateIdentityRuntime } from "./runtime-config.js";
+import { biometricDiagnosticsEnabled } from "./env.js";
+import { createDrizzleBiometricDiagnostics } from "./biometric-diagnostics.js";
 
 /**
  * The identity worker: owns all credential/biometric state (face enrollment +
@@ -47,11 +49,13 @@ export default {
       } else {
         const { db, client } = createDatabase(env);
         try {
+          const diagnostics = biometricDiagnosticsEnabled(env) && env.IDENTITY_CAPTURES ? createDrizzleBiometricDiagnostics(db, env.IDENTITY_CAPTURES) : undefined;
           const app = createIdentityApp({
             store: createDrizzleStore(db),
             faceVerifier: createFaceVerifier(env),
             localFaceVerifier: createLocalFaceVerifier(env, requestId),
             passkeyVerifier: createPasskeyVerifier(env),
+            ...(diagnostics ? { diagnostics } : {}),
           });
           response = await app.fetch(request, env);
         } finally {
@@ -82,6 +86,7 @@ export default {
     const store = createDrizzleStore(db);
     try {
       if (env.IDENTITY_CAPTURES) await cleanupExpiredEnrollmentCaptures(store, createR2CaptureStore(env.IDENTITY_CAPTURES), new Date());
+      if (biometricDiagnosticsEnabled(env) && env.IDENTITY_CAPTURES) await createDrizzleBiometricDiagnostics(db, env.IDENTITY_CAPTURES).cleanup();
       await store.deleteResolvedAccessProofs(new Date());
     } finally {
       await client.end();

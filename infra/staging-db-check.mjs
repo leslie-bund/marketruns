@@ -7,7 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 
-const REQUIRED_MIGRATIONS = ["0024_loose_gauntlet", "0025_adr_foundation", "0029_expired_settlement_mode", "0030_runner_referral_codes", "0031_identity_submission_integrity"];
+const REQUIRED_MIGRATIONS = ["0024_loose_gauntlet", "0025_adr_foundation", "0029_expired_settlement_mode", "0030_runner_referral_codes", "0031_identity_submission_integrity", "0032_biometric_diagnostic_sessions"];
 export const REQUIRED_TABLES = [
   { migration: "0018", name: "payment_refund_resolutions" },
   { migration: "0019", name: "archive_queue_messages" },
@@ -25,6 +25,7 @@ export const REQUIRED_TABLES = [
   ].map((name) => ({ migration: "0025", name })),
   { migration: "0030", name: "runner_referral_codes" },
   { migration: "0031", name: "face_auth_jobs" },
+  { migration: "0032", name: "biometric_diagnostic_sessions" },
 ];
 export const REQUIRED_COLUMNS = [
   { migration: "0020", table: "archived_products", name: "seller_participant_id" },

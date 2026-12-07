@@ -2,7 +2,7 @@
 
 Verified deployment records: [16 November 2026](2026-11-16-staging-redeployment.md) (media retention and versioned consumer-policy acceptance).
 
-This is the followable-cold procedure for a repeatable **staging** deployment. The default rehearsal posture is real Flutterwave **test-mode** payments plus hybrid identity: Smile ID **sandbox**, an externally deployed private biometrics service, and private identity-capture R2. The wizard applies the exact current migration journal through `0031_identity_submission_integrity`, including the ADR-0033–0037 foundation, policy-audit, assignment-integrity, canonical expired-Settlement schema, and durable server-issued Runner Referral Codes. It provisions the archive/payment/notification queues and DLQs, archive and identity-capture R2, and one shared Hyperdrive configuration, then deploys in the archive-first order required by ADR-0029.
+This is the followable-cold procedure for a repeatable **staging** deployment. The default rehearsal posture is real Flutterwave **test-mode** payments plus hybrid identity: Smile ID **sandbox**, an externally deployed private biometrics service, and private identity-capture R2. The wizard applies the exact current migration journal through `0032_biometric_diagnostic_sessions`, including the ADR-0033–0037 foundation, policy-audit, assignment-integrity, canonical expired-Settlement schema, durable server-issued Runner Referral Codes, and admin-only biometric diagnostic metadata. It provisions the archive/payment/notification queues and DLQs, archive and identity-capture R2, and one shared Hyperdrive configuration, then deploys in the archive-first order required by ADR-0029.
 
 **OSRM remains out of scope:** staging edge leaves `OSRM_BASE_URL` unset so checkout uses static floor-rate estimates. `stub` payment/identity mode is available only for explicitly infrastructure-only validation. It is not approval for a real paid/hybrid rehearsal.
 
@@ -23,7 +23,7 @@ Collect these before starting. The wizard opens the relevant service dashboards 
 | Ops and document auth | `OPS_AUTH_SECRET` (at least 32 characters) and `ID_DOCUMENT_HMAC_SECRET` |
 | Shared service auth | Independent random values for `ARCHIVE_INTERNAL_TOKEN`, `NOTIFICATION_INTERNAL_TOKEN`, `PAYMENTS_INTERNAL_TOKEN`, `IDENTITY_SESSION_SECRET`, and `IDENTITY_INTERNAL_TOKEN` |
 | Identity encryption | `IDENTITY_ENCRYPTION_KEY`, base64 encoding exactly 32 random bytes |
-| Smile ID sandbox | `SMILEID_PARTNER_ID` and `SMILEID_API_KEY` from the sandbox environment; the wizard fixes `SMILEID_ENV=sandbox` and derives `SMILEID_CALLBACK_URL=$EDGE_PUBLIC_URL/callbacks/smileid`. Rehearsals use only the documented synthetic identities and matching test document numbers, never real BVN/NIN data |
+| Smile ID sandbox | `SMILEID_PARTNER_ID` and `SMILEID_API_KEY` from the sandbox environment; the wizard fixes `SMILEID_ENV=sandbox` and `SMILE_ID_ENV_MODE=sandbox`, then derives `SMILEID_CALLBACK_URL=$EDGE_PUBLIC_URL/callbacks/smileid`. The explicit fixture mode binds Smile ID's recognized Clearwater identity at the provider token only, so arbitrary test names/emails do not cause an unknown-test-identity rejection. Rehearsals still use synthetic document numbers and test contact details, never real BVN/NIN data |
 | Published privacy notice | Real, publicly reachable, non-local HTTPS `SMILEID_PRIVACY_NOTICE_URL`; no `example.com`, placeholder, or unpublished draft. Complete legal/owner review before collection. |
 | External private biometrics | Non-local HTTPS `BIOMETRICS_SERVICE_URL`; real ArcFace and MiniFASNet model artifacts; `BIOMETRICS_SERVICE_TOKEN` of at least 32 characters. The service is a prerequisite, not something this wizard deploys. |
 | Flutterwave | `FLUTTERWAVE_SECRET_KEY` must be `FLWSECK_TEST-…` for paid staging; `FLUTTERWAVE_WEBHOOK_SECRET_HASH`; mobile also needs a `FLWPUBK_TEST-…` public key. Fund the NGN **test payout balance** for every settlement leg plus fees; test collections do not settle into that balance. |
@@ -53,7 +53,7 @@ Do not pipe the wizard's input or run it unattended. Its 15 stages are:
 8. Edge/identity auth secrets, including the three hybrid identity secrets when selected.
 9. Archive/notifications/payments shared service auth.
 10. Flutterwave and Resend secrets.
-11. The exact current migration journal through `0030` and launch-market seed.
+11. The exact current migration journal through `0032` and launch-market seed.
 12. One-time first ops admin bootstrap.
 13. Paid mobile/EAS and webhook configuration.
 14. Archive-first Worker deployment; external biometrics must already be running.
@@ -89,6 +89,10 @@ The generator validates these values before changing TOML and checks them again 
 | `SMILEID_PRIVACY_NOTICE_URL` | identity; real public HTTPS notice, paths allowed, no local/example host |
 | `BIOMETRICS_SERVICE_URL` | identity; non-local HTTPS **origin only**, no path, credentials, query, or fragment |
 | `SMILEID_ENV` | identity; exactly `sandbox` in hybrid staging |
+| `SMILE_ID_ENV_MODE` | identity; exactly `sandbox` in hybrid staging; provider-token-only Clearwater fixture, forbidden in production |
+| `BIOMETRICS_LOG_SCORES` | identity and external biometrics; exactly `true` for staging threshold diagnostics, forbidden in production |
+| `BIOMETRICS_DIAGNOSTICS` | identity and external biometrics; exactly `true` for admin-only staging Biometric Diagnostic Sessions, forbidden in production |
+| `BIOMETRICS_ENV` | external biometrics; exactly `staging` on Render; permits numeric score logging only with the explicit switch above |
 | `IDENTITY_ENV` | identity; exactly `staging` |
 | `FACE_VERIFIER` | identity; `hybrid` for a real rehearsal, `stub` only for infrastructure-only mode |
 | `PAYMENTS_REQUIRED` | edge; `true` with Flutterwave paid staging, `false` only with infrastructure stub |
@@ -141,9 +145,10 @@ Required service posture:
 
 1. In the Smile ID portal, select **sandbox** and configure the callback/webhook URL as `$EDGE_PUBLIC_URL/callbacks/smileid`. Portal labels can vary; do not register a local or identity-only callback.
 2. Publish the legally/owner-approved privacy notice at `SMILEID_PRIVACY_NOTICE_URL`. Complete every owner/legal placeholder in the source notice before publication, approve biometric consent and retention language, and record the accepted notice version in the enrollment flow.
-3. Keep `SMILEID_ENV=sandbox`; never point a staging rehearsal at Smile ID production.
+3. Keep `SMILEID_ENV=sandbox` and `SMILE_ID_ENV_MODE=sandbox`; never point a staging rehearsal at Smile ID production. The latter binds the recognized Clearwater fixture only inside the provider token and discards the returned fixture legal name. Do not use real identity/contact inputs under fixture mode.
 4. Provision/reuse `market-runs-identity-captures-staging` and bind it as `IDENTITY_CAPTURES` only on identity. Keep it private with no public domain, signed-URL read path, Ops read path, or mobile read path.
 5. Confirm the external biometrics service has real ArcFace/MiniFASNet models, a matching token, and reachable HTTPS. The wizard requires this explicit confirmation in addition to its HTTP health check.
+6. For one-attempt biometric diagnostics, apply migration `0032` before enabling `BIOMETRICS_DIAGNOSTICS`. In Ops **Administration → Biometric diagnostics**, copy the participant ID from **Participants**, enter it manually, record the consent attestation, and start the session before the next sign-in/recovery attempt. Source/model-input images expire after ten minutes; numeric/status metadata expires after seven days. Cleanup never deletes the original retained enrollment object (ADR-0038).
 
 Hybrid staging requires `SMILEID_PARTNER_ID`, `SMILEID_API_KEY`, `BIOMETRICS_SERVICE_TOKEN`, all public hybrid variables, Hyperdrive, and the capture binding. Missing configuration is a no-go, not permission to fall back silently to stub.
 
@@ -158,7 +163,7 @@ The wizard runs the equivalent of:
 )
 ```
 
-This connects directly to Neon; Hyperdrive is not the migration path. Migration is idempotent. The checker requires the local journal to run consecutively from `0000` through `0031_identity_submission_integrity`, computes every migration file's SHA-256, and requires exactly one matching `created_at` and hash in `drizzle.__drizzle_migrations` for every entry. It also requires the earlier refund/archive/media/policy tables and the ADR foundation tables for capabilities, Rider Associations/applications, pools and Pool Settlement Accounts, Store revisions, Reserved Goods, Trip Auctions, Muster custody/measurement/evidence, calibrated scales, and Platform Delivery Payables. It checks the additive `0027` policy-audit columns, `0028` assignment integrity, and the `0029` Settlement-mode constraint that permits `expired`. For `0030`, it requires `runner_referral_codes`, its `code`/`runner_id`/`issued_at` columns, primary-key and code-format constraints, and unique indexes on both `code` and `runner_id`. A database that stops before the complete current journal, has a different local journal tip, a hash mismatch, or any required schema gap is NO-GO; this is not a migration-count check.
+This connects directly to Neon; Hyperdrive is not the migration path. Migration is idempotent. The checker requires the local journal to run consecutively from `0000` through `0032_biometric_diagnostic_sessions`, computes every migration file's SHA-256, and requires exactly one matching `created_at` and hash in `drizzle.__drizzle_migrations` for every entry. It also requires the earlier refund/archive/media/policy tables and the ADR foundation tables for capabilities, Rider Associations/applications, pools and Pool Settlement Accounts, Store revisions, Reserved Goods, Trip Auctions, Muster custody/measurement/evidence, calibrated scales, and Platform Delivery Payables. It checks the additive `0027` policy-audit columns, `0028` assignment integrity, and the `0029` Settlement-mode constraint that permits `expired`. For `0030`, it requires `runner_referral_codes`, its `code`/`runner_id`/`issued_at` columns, primary-key and code-format constraints, and unique indexes on both `code` and `runner_id`. A database that stops before the complete current journal, has a different local journal tip, a hash mismatch, or any required schema gap is NO-GO; this is not a migration-count check.
 
 Migration `0030` preserves every existing `seller_referral_attributions` row and does not backfill codes for historical attributions. Do not manufacture codes or rewrite those rows to make a rehearsal pass. New referral attribution must use a code actually issued to the named Runner; historical attribution preservation is not evidence that the new flow works.
 
@@ -199,7 +204,7 @@ For `PAYMENT_DISPATCHER=flutterwave`, the public TOML update sets:
 
 - edge `PAYMENTS_REQUIRED="true"`;
 - payments `PAYMENT_DISPATCHER="flutterwave"`;
-- identity `FACE_VERIFIER="hybrid"`, `SMILEID_ENV="sandbox"`, and all required hybrid URLs;
+- identity `FACE_VERIFIER="hybrid"`, `SMILEID_ENV="sandbox"`, `SMILE_ID_ENV_MODE="sandbox"`, and all required hybrid URLs;
 - edge `OPS_BASE_URL` and identity `EDGE_URL` to the edge origin.
 
 The operator must also:
@@ -289,7 +294,7 @@ The default strict gate checks:
 - staging TOML has no `example.com` or `set-with-wrangler` placeholders, has the expected public values and Hyperdrive/capture bindings, and has no deployed header-auth fallback; the generator leaves the top-level identity cleanup cron untouched;
 - Cloudflare authentication and all six queues/DLQs, archive R2, hybrid capture R2, and Hyperdrive exist;
 - every required secret **name** exists on each staging Worker, including all three hybrid identity secrets and Resend on edge;
-- every migration from `0000` through `0030` matches its journal timestamp and exact SQL hash, all required legacy and ADR-foundation tables/columns/constraints exist, `runner_referral_codes` has its required columns, format/primary-key constraints, and code/Runner unique indexes, the launch market is seeded, and an ops admin exists; an incomplete or divergent journal is NO-GO;
+- every migration from `0000` through `0032` matches its journal timestamp and exact SQL hash, all required legacy and ADR-foundation tables/columns/constraints exist, `runner_referral_codes` has its required columns, format/primary-key constraints, and code/Runner unique indexes, `biometric_diagnostic_sessions` exists with its finite-retention columns, the launch market is seeded, and an ops admin exists; an incomplete or divergent journal is NO-GO;
 - all five HTTPS health routes succeed, payments reports the selected dispatcher, the dedicated ops dashboard loads, the retired edge login returns `404`, and anonymous ops API access is rejected;
 - edge→identity profile reads reject an anonymous synthetic participant id with `401`, and polling a fixed nonexistent synthetic job UUID returns `404`; these read-only negative checks use no real participant/job id, credential, or request body;
 - archive internal reads reject anonymous/invalid credentials with `401`, and the valid shared credential reaches routing;
@@ -336,7 +341,7 @@ Rollback is a controlled traffic/code action, not permission to delete evidence.
    ```
 
 3. If required, roll back notifications, payments, identity, then archive, in that order, checking health and queue drain between steps. Do not roll archive back while leaving an edge version that depends on the newer archive contract. Keep the external biometrics service compatible with whichever identity version remains active.
-4. **Do not automatically reverse database migrations.** Migrations through `0030` are part of the current schema; use a reviewed forward migration for any schema correction. In particular, retain additive `runner_referral_codes` across an edge rollback and preserve historical referral attributions. Never drop Neon tables, queues/DLQs, or R2 evidence/captures to “clean up” an incident.
+4. **Do not automatically reverse database migrations.** Migrations through `0032` are part of the current schema; use a reviewed forward migration for any schema correction. In particular, retain additive `runner_referral_codes` across an edge rollback and preserve historical referral attributions. Never drop Neon tables, queues/DLQs, or R2 evidence/captures to “clean up” an incident.
 5. To disable paid checkout without a code rollback, set staging edge `PAYMENTS_REQUIRED="false"` and payments `PAYMENT_DISPATCHER="stub"` through the confirmed public TOML workflow, redeploy payments then edge, and mark paid scenarios not tested. To disable hybrid identity as well, select `FACE_VERIFIER="stub"` through that infrastructure-only workflow and redeploy identity; this removes hybrid-only public vars but is not a data-deletion procedure. Existing holds/refunds and retained captures still require reconciliation and honest completion.
 6. Re-run `bash infra/staging-check.sh --allow-stub` for infrastructure recovery, run reconciliation, and keep strict paid/hybrid go/no-go blocked until Flutterwave test configuration, hybrid identity, and all money checks pass again.
 

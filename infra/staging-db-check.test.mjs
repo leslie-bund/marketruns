@@ -35,8 +35,8 @@ const currentSchema = () => ({
   })),
 });
 
-test("staging schema requires the exact complete journal through identity submission integrity", () => {
-  assert.equal(expected.length, 32);
+test("staging schema requires the exact complete journal through biometric diagnostics", () => {
+  assert.equal(expected.length, 33);
   assert.deepEqual(expected.slice(24).map((entry) => entry.tag), [
     "0024_loose_gauntlet",
     "0025_adr_foundation",
@@ -46,6 +46,7 @@ test("staging schema requires the exact complete journal through identity submis
     "0029_expired_settlement_mode",
     "0030_runner_referral_codes",
     "0031_identity_submission_integrity",
+    "0032_biometric_diagnostic_sessions",
   ]);
   assert.deepEqual(migrationFailures(expected, currentRows()), []);
 });

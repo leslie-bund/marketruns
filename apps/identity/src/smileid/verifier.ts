@@ -32,7 +32,8 @@ export class SmileIdFaceVerifier implements AsyncFaceVerifier {
   async pollJob(id: string): Promise<FaceJobVerdict> {
     try {
       const result = await this.client.getJobStatus(id);
-      return verdictFromStatus(result.status, result.message, result.userId, result.verifiedLegalName);
+      const verifiedLegalName = this.client.usesSandboxIdentityFixture ? null : result.verifiedLegalName;
+      return verdictFromStatus(result.status, result.message, result.userId, verifiedLegalName);
     } catch (cause) {
       throw faceProviderError(cause, "status", [id], false);
     }
@@ -42,7 +43,7 @@ export class SmileIdFaceVerifier implements AsyncFaceVerifier {
     const verdict = verdictFromStatus(payload.status, payload.message, payload.userId, payload.verifiedLegalName);
     return { providerJobId: payload.providerJobId, userRef: payload.userId, passed: verdict.outcome === "passed",
       reason: verdict.outcome === "failed" ? (payload.reason ?? verdict.reason) : null,
-      verifiedLegalName: payload.verifiedLegalName };
+      verifiedLegalName: this.client.usesSandboxIdentityFixture ? null : payload.verifiedLegalName };
   }
 }
 function faceProviderError(

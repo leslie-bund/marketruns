@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import type { Context, MiddlewareHandler } from "hono";
 import { z } from "zod";
 import {
-  AuthenticateDeviceKeyRequestSchema, BIOMETRIC_CONSENT_VERSION, CAPTURE_BODY_LIMIT_BYTES, DeviceResetDecisionRequestSchema,
+  AuthenticateDeviceKeyRequestSchema, BIOMETRIC_CONSENT_VERSION, CAPTURE_BODY_LIMIT_BYTES, BiometricDiagnosticArtifactSchema, BiometricDiagnosticCreateRequestSchema, DeviceResetDecisionRequestSchema,
   DeviceResetRequestSchema, DeviceResetStatusSchema, DisplayNameRequestSchema, EnrollFaceRequestSchema,
   EnrollmentProofRequestSchema, FaceCaptureConfigRequestSchema, FaceJobPollRequestSchema, IdentityKycResponseSchema, IdentityProfileResponseSchema,
   ParticipantRoleSchema, RecoverDeviceRequestSchema, RegisterDeviceKeyRequestSchema, ValidateSessionRequestSchema, VerifyFaceRequestSchema,
@@ -13,8 +13,9 @@ import {
   signSessionToken, similarityBucket, verifySessionToken,
 } from "@market-runs/domain";
 import type { Env } from "./env.js";
-import { encryptionKeyBase64, faceMatchThreshold, fidoUpsertEnabled, isDeployed, isProduction, sessionSecret } from "./env.js";
-import { BiometricServiceError, FaceProviderError, isAsyncFaceVerifier, type AsyncFaceVerifier, type FaceCallbackVerdict, type FaceVerifier } from "./face-verifier.js";
+import { biometricScoreLogsEnabled, encryptionKeyBase64, faceMatchThreshold, fidoUpsertEnabled, isDeployed, isProduction, sessionSecret } from "./env.js";
+import { BiometricServiceError, FaceProviderError, isAsyncFaceVerifier, type AsyncFaceVerifier, type FaceAnalysis, type FaceCallbackVerdict, type FaceVerifier } from "./face-verifier.js";
+import type { BiometricDiagnostics } from "./biometric-diagnostics.js";
 import type { PasskeyVerifier } from "./passkey-verifier.js";
 import type { FaceAuthJobRow, IdentityAccessProofRow, IdentityStore } from "./store.js";
 import { base64ToBytes, decryptEmbedding, encryptEmbedding, sha256CaptureHex, sha256Hex } from "./crypto.js";
@@ -30,6 +31,7 @@ const CapabilitySessionRequestSchema = z.object({
   participantId: z.string().min(1).max(128),
   role: ParticipantRoleSchema,
 }).strict();
+const BiometricDiagnosticInternalCreateSchema = BiometricDiagnosticCreateRequestSchema.extend({ requestedBy: z.string().min(1).max(128) });
 export type CoreKycReconciler = (env: Env, input: IdentityKycRequest) => Promise<void>;
 export type CoreProfileReconciler = (env: Env, input: IdentityProfileRequest) => Promise<void>;
 export interface IdentityDeps {
@@ -37,6 +39,7 @@ export interface IdentityDeps {
   faceVerifier: FaceVerifier | AsyncFaceVerifier;
   localFaceVerifier?: FaceVerifier;
   captureStore?: IdentityCaptureStore;
+  diagnostics?: BiometricDiagnostics;
   passkeyVerifier: PasskeyVerifier | null;
   reconcileCoreKyc?: CoreKycReconciler;
   reconcileCoreProfile?: CoreProfileReconciler;
@@ -181,6 +184,56 @@ async function checkAttempts(store: IdentityStore, participantId: string, now: D
 async function audit(store: IdentityStore, participantId: string, pass: boolean, bucket: "low" | "medium" | "high" | null, now: Date) {
   await store.insertFaceAuthAttempt({ id: crypto.randomUUID(), participantId, outcome: pass ? "pass" : "fail", similarityBucket: bucket, createdAt: now });
 }
+function diagnosticNumber(value: number): number | null { return Number.isFinite(value) ? Number(value.toFixed(4)) : null; }
+function logFaceMatchScore(c: Context<{ Bindings: Env }>, input: {
+  operation: "sign-in" | "recovery"; modelVersion: string; similarity: number; threshold: number;
+  similarityBucket: "low" | "medium" | "high"; passed: boolean;
+}) {
+  if (!biometricScoreLogsEnabled(c.env)) return;
+  const score = diagnosticNumber(input.similarity); const threshold = diagnosticNumber(input.threshold);
+  console.log(JSON.stringify({
+    event: "identity.face_match.score", requestId: c.req.header("x-request-id") ?? null,
+    operation: input.operation, modelVersion: input.modelVersion, score, threshold,
+    scoreMinusThreshold: score !== null && threshold !== null ? diagnosticNumber(score - threshold) : null,
+    comparison: ">=", similarityBucket: input.similarityBucket, outcome: input.passed ? "pass" : "fail",
+  }));
+}
+interface ActiveDiagnostic {
+  analysis: FaceAnalysis;
+  complete(outcome: "face-passed" | "face-mismatch" | "liveness-failed", faceMatch?: { score: number; threshold: number; similarityBucket: "low" | "medium" | "high" }): Promise<void>;
+}
+async function beginDiagnostic(diagnostics: BiometricDiagnostics | undefined, local: FaceVerifier, participantId: string,
+  operation: "sign-in" | "recovery", requestId: string, image: Uint8Array): Promise<ActiveDiagnostic | null> {
+  if (!diagnostics) return null;
+  let claim;
+  try { claim = await diagnostics.claim(participantId, operation, requestId); } catch { return null; }
+  if (!claim) return null;
+  try {
+    if (!local.diagnose) throw new Error("diagnostics unsupported");
+    const enrollmentImage = await diagnostics.enrollmentImage(claim.enrollmentCaptureObjectKey);
+    const inspected = await local.diagnose(enrollmentImage, image); const authentication = inspected.authentication;
+    if (!authentication.liveness || authentication.livenessThreshold === null || !authentication.livenessInput) throw new Error("invalid diagnostics");
+    const decode = (value: string) => { const bytes = base64ToBytes(value); if (!bytes) throw new Error("invalid diagnostic artifact"); return bytes; };
+    await diagnostics.saveArtifacts(claim.id, {
+      authenticationSource: image,
+      enrollmentArcface: decode(inspected.enrollment.arcfaceInput), authenticationArcface: decode(authentication.arcfaceInput),
+      authenticationLiveness: decode(authentication.livenessInput),
+    });
+    const liveness = { score: authentication.liveness.confidence, threshold: authentication.livenessThreshold, reason: authentication.liveness.reason };
+    return {
+      analysis: { embedding: authentication.embedding, liveness: authentication.liveness, modelVersion: authentication.modelVersion },
+      async complete(outcome, faceMatch) {
+        await diagnostics.complete(claim.id, {
+          outcome, modelVersion: authentication.modelVersion, liveness,
+          ...(faceMatch ? { faceMatch } : {}),
+        }).catch(() => undefined);
+      },
+    };
+  } catch {
+    await diagnostics.fail(claim.id, "diagnostic-pipeline-failed").catch(() => undefined);
+    return null;
+  }
+}
 function pendingJob(id: string, participantId: string, role: string, providerJobId: string, now: Date,
   pending: { ciphertext: Uint8Array; iv: Uint8Array; authTag: Uint8Array }, modelVersion: string,
   capture: { key: string; sha256: string; consent: BiometricConsent }): FaceAuthJobRow {
@@ -256,12 +309,44 @@ async function finalizeEnrollment(store: IdentityStore, captures: IdentityCaptur
 
 export function createIdentityApp(deps: IdentityDeps): Hono<{ Bindings: Env }> {
   const { store, faceVerifier, passkeyVerifier } = deps;
+  const diagnostics = deps.diagnostics;
   const local = deps.localFaceVerifier ?? (isAsyncFaceVerifier(faceVerifier) ? null : faceVerifier);
   const reconcile = deps.reconcileCoreKyc ?? reconcileCoreKyc;
   const reconcileProfile = deps.reconcileCoreProfile ?? reconcileCoreProfile;
   const now = () => deps.now?.() ?? new Date();
   const app = new Hono<{ Bindings: Env }>();
   app.get("/healthz", (c) => c.json({ ok: true, service: "market-runs-identity" }));
+
+  app.post("/internal/biometric-diagnostics", requireInternal(), async (c) => {
+    if (!diagnostics) return c.json({ error: "not-found" }, 404);
+    const parsed = BiometricDiagnosticInternalCreateSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ error: "invalid-request", message: "participant and confirmed consent are required" }, 400);
+    try { return c.json({ session: await diagnostics.create(parsed.data.participantId, parsed.data.requestedBy) }, 201); }
+    catch (cause) {
+      if (cause instanceof Error && cause.message === "face-not-enrolled") return c.json({ error: "face-not-enrolled" }, 404);
+      return c.json({ error: "identity-unavailable" }, 503);
+    }
+  });
+  app.get("/internal/biometric-diagnostics", requireInternal(), async (c) => {
+    if (!diagnostics) return c.json({ error: "not-found" }, 404);
+    return c.json({ sessions: await diagnostics.list() });
+  });
+  app.get("/internal/biometric-diagnostics/:id", requireInternal(), async (c) => {
+    if (!diagnostics || !z.string().uuid().safeParse(c.req.param("id")).success) return c.json({ error: "not-found" }, 404);
+    const session = await diagnostics.get(c.req.param("id"));
+    return session ? c.json({ session }) : c.json({ error: "not-found" }, 404);
+  });
+  app.get("/internal/biometric-diagnostics/:id/artifacts/:artifact", requireInternal(), async (c) => {
+    if (!diagnostics || !z.string().uuid().safeParse(c.req.param("id")).success) return c.json({ error: "not-found" }, 404);
+    const parsed = BiometricDiagnosticArtifactSchema.safeParse(c.req.param("artifact"));
+    if (!parsed.success) return c.json({ error: "not-found" }, 404);
+    const artifact = await diagnostics.readArtifact(c.req.param("id"), parsed.data);
+    return artifact ?? c.json({ error: "not-found" }, 404);
+  });
+  app.delete("/internal/biometric-diagnostics/:id/artifacts", requireInternal(), async (c) => {
+    if (!diagnostics || !z.string().uuid().safeParse(c.req.param("id")).success) return c.json({ error: "not-found" }, 404);
+    return c.json({ deleted: await diagnostics.deleteArtifacts(c.req.param("id")) });
+  });
 
   app.post("/auth/enrollment-proof", requireInternal(), async (c) => {
     const parsed = EnrollmentProofRequestSchema.safeParse(await c.req.json().catch(() => null));
@@ -413,10 +498,16 @@ export function createIdentityApp(deps: IdentityDeps): Hono<{ Bindings: Env }> {
       if (!profile) return error(c, 401, "no-credential", "participant identity is unavailable");
       if (!enrollment.embeddingEncrypted || !enrollment.iv || !enrollment.authTag) return error(c, 409, "enrollment-provider-mismatch", "local embedding required");
       const imageBytes = base64ToBytes(image); if (!imageBytes?.length) return error(c, 400, "invalid-request", "invalid image");
-      const analysis = await analyze(local, imageBytes);
+      const diagnostic = await beginDiagnostic(diagnostics, local, participantId, "sign-in", c.req.header("x-request-id") ?? crypto.randomUUID(), imageBytes);
+      const analysis = diagnostic?.analysis ?? await analyze(local, imageBytes);
+      if (diagnostic && !analysis.liveness.live) {
+        await diagnostic.complete("liveness-failed"); throw new ProofFailure("liveness-failed", 422);
+      }
       const stored = await decryptEmbedding({ ciphertext: enrollment.embeddingEncrypted, iv: enrollment.iv, authTag: enrollment.authTag }, encryptionKeyBase64(c.env));
       const similarity = cosineSimilarity(analysis.embedding, stored); const threshold = faceMatchThreshold(c.env) ?? DEFAULT_FACE_MATCH_THRESHOLD;
       const bucket = similarityBucket(similarity, threshold); const passed = faceMatchPasses(similarity, threshold);
+      logFaceMatchScore(c, { operation: "sign-in", modelVersion: analysis.modelVersion, similarity, threshold, similarityBucket: bucket, passed });
+      if (diagnostic) await diagnostic.complete(passed ? "face-passed" : "face-mismatch", { score: similarity, threshold, similarityBucket: bucket });
       await audit(store, participantId, passed, bucket, at);
       if (!passed) return error(c, 401, "face-mismatch", "face verification failed", { similarityBucket: bucket });
       const session = await issueSession(store, c.env, participantId, profile.role, at); await store.markFaceVerified(participantId, at);
@@ -543,10 +634,17 @@ export function createIdentityApp(deps: IdentityDeps): Hono<{ Bindings: Env }> {
       if (!enrollment?.embeddingEncrypted || !enrollment.iv || !enrollment.authTag) return error(c, 404, "face-not-enrolled", "recoverable enrollment not found");
       if (!profile) return error(c, 404, "face-not-enrolled", "recoverable participant identity not found");
       const imageBytes = base64ToBytes(image); if (!imageBytes?.length) return error(c, 400, "invalid-request", "invalid image");
-      const analysis = await analyze(local, imageBytes);
+      const diagnostic = await beginDiagnostic(diagnostics, local, participantId, "recovery", c.req.header("x-request-id") ?? crypto.randomUUID(), imageBytes);
+      const analysis = diagnostic?.analysis ?? await analyze(local, imageBytes);
+      if (diagnostic && !analysis.liveness.live) {
+        await diagnostic.complete("liveness-failed"); throw new ProofFailure("liveness-failed", 422);
+      }
       const stored = await decryptEmbedding({ ciphertext: enrollment.embeddingEncrypted, iv: enrollment.iv, authTag: enrollment.authTag }, encryptionKeyBase64(c.env));
       const similarity = cosineSimilarity(analysis.embedding, stored); const threshold = faceMatchThreshold(c.env) ?? DEFAULT_FACE_MATCH_THRESHOLD;
-      const passed = faceMatchPasses(similarity, threshold); await audit(store, participantId, passed, similarityBucket(similarity, threshold), at);
+      const bucket = similarityBucket(similarity, threshold); const passed = faceMatchPasses(similarity, threshold);
+      logFaceMatchScore(c, { operation: "recovery", modelVersion: analysis.modelVersion, similarity, threshold, similarityBucket: bucket, passed });
+      if (diagnostic) await diagnostic.complete(passed ? "face-passed" : "face-mismatch", { score: similarity, threshold, similarityBucket: bucket });
+      await audit(store, participantId, passed, bucket, at);
       if (!passed) return error(c, 401, "face-mismatch", "recovery face match failed");
       await store.revokeDeviceCredentials(participantId, at); await store.revokeAuthSessions(participantId, at);
       const credential = { id: crypto.randomUUID(), participantId, credentialType: "device-key" as const,

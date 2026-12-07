@@ -10,7 +10,7 @@ import { smileIdConfig } from "./config.js";
 import { SmileIdFaceVerifier } from "./verifier.js";
 
 export { SmileIdApiError, SmileIdClient, type FetchLike } from "./client.js";
-export { smileIdConfig, SMILEID_BASE_URLS, type SmileIdConfig } from "./config.js";
+export { smileIdConfig, resolveSmileIdEnvMode, SMILEID_BASE_URLS, SMILE_ID_ENV_MODES, type SmileIdConfig, type SmileIdEnvMode } from "./config.js";
 export { SmileIdFaceVerifier } from "./verifier.js";
 
 export function createSmileIdFaceVerifier(env: Env, fetchImpl?: FetchLike): SmileIdFaceVerifier {

@@ -72,6 +72,7 @@ if (process.env.FACE_VERIFIER === "hybrid") {
     if (!process.env[name]) throw new Error(`${name} is required for hybrid staging`);
   }
   if (process.env.SMILEID_ENV !== "sandbox") throw new Error("SMILEID_ENV must be sandbox in staging");
+  if ((process.env.SMILE_ID_ENV_MODE ?? "sandbox") !== "sandbox") throw new Error("SMILE_ID_ENV_MODE must be sandbox in hybrid staging");
   httpsUrl("SMILEID_PRIVACY_NOTICE_URL");
   httpsUrl("BIOMETRICS_SERVICE_URL", { originOnly: true });
   const callback = httpsUrl("SMILEID_CALLBACK_URL");
@@ -140,12 +141,18 @@ function ensureIdentityStaging(text) {
   text = setKey(text, "[env.staging.vars]", "FACE_VERIFIER", process.env.FACE_VERIFIER);
   const hybridKeys = [
     "SMILEID_ENV",
+    "SMILE_ID_ENV_MODE",
     "SMILEID_CALLBACK_URL",
     "SMILEID_PRIVACY_NOTICE_URL",
     "BIOMETRICS_SERVICE_URL",
   ];
   if (process.env.FACE_VERIFIER === "hybrid") {
-    for (const key of hybridKeys) text = setKey(text, "[env.staging.vars]", key, process.env[key]);
+    for (const key of hybridKeys) {
+      const value = key === "SMILE_ID_ENV_MODE" ? (process.env[key] ?? "sandbox") : process.env[key];
+      text = setKey(text, "[env.staging.vars]", key, value);
+    }
+    text = setKey(text, "[env.staging.vars]", "BIOMETRICS_LOG_SCORES", "true");
+    text = setKey(text, "[env.staging.vars]", "BIOMETRICS_DIAGNOSTICS", "true");
     text = setKey(text, "[env.staging.vars]", "EDGE_URL", process.env.EDGE_PUBLIC_URL);
     const header = "[[env.staging.r2_buckets]]";
     if (!text.includes(`${header}\n`)) {
@@ -155,7 +162,7 @@ function ensureIdentityStaging(text) {
       text = setTableKey(text, header, "bucket_name", "market-runs-identity-captures-staging");
     }
   } else {
-    for (const key of [...hybridKeys, "EDGE_URL"]) text = removeKey(text, "[env.staging.vars]", key);
+    for (const key of [...hybridKeys, "BIOMETRICS_LOG_SCORES", "BIOMETRICS_DIAGNOSTICS", "EDGE_URL"]) text = removeKey(text, "[env.staging.vars]", key);
   }
   return text;
 }
@@ -241,7 +248,10 @@ function check() {
   expectKey(files.identity.text, "[env.staging.vars]", "IDENTITY_ENV", "staging", failures);
   expectKey(files.identity.text, "[env.staging.vars]", "FACE_VERIFIER", process.env.FACE_VERIFIER, failures);
   if (process.env.FACE_VERIFIER === "hybrid") {
+    expectKey(files.identity.text, "[env.staging.vars]", "BIOMETRICS_LOG_SCORES", "true", failures);
+    expectKey(files.identity.text, "[env.staging.vars]", "BIOMETRICS_DIAGNOSTICS", "true", failures);
     expectKey(files.identity.text, "[env.staging.vars]", "SMILEID_ENV", "sandbox", failures);
+    expectKey(files.identity.text, "[env.staging.vars]", "SMILE_ID_ENV_MODE", "sandbox", failures);
     expectKey(files.identity.text, "[env.staging.vars]", "SMILEID_CALLBACK_URL", process.env.SMILEID_CALLBACK_URL, failures);
     expectKey(files.identity.text, "[env.staging.vars]", "SMILEID_PRIVACY_NOTICE_URL", process.env.SMILEID_PRIVACY_NOTICE_URL, failures);
     expectKey(files.identity.text, "[env.staging.vars]", "BIOMETRICS_SERVICE_URL", process.env.BIOMETRICS_SERVICE_URL, failures);
@@ -250,7 +260,7 @@ function check() {
     expectKey(files.identity.text, "[[env.staging.r2_buckets]]", "bucket_name", "market-runs-identity-captures-staging", failures);
   } else {
     const identityVars = stagingText(files.identity.text);
-    for (const key of ["SMILEID_ENV", "SMILEID_CALLBACK_URL", "SMILEID_PRIVACY_NOTICE_URL", "BIOMETRICS_SERVICE_URL", "EDGE_URL"]) {
+    for (const key of ["SMILEID_ENV", "SMILE_ID_ENV_MODE", "SMILEID_CALLBACK_URL", "SMILEID_PRIVACY_NOTICE_URL", "BIOMETRICS_SERVICE_URL", "BIOMETRICS_LOG_SCORES", "BIOMETRICS_DIAGNOSTICS", "EDGE_URL"]) {
       if (new RegExp(`^${key}\\s*=`, "m").test(identityVars)) failures.push(`identity: ${key} must be unset in stub mode`);
     }
   }

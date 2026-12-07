@@ -225,6 +225,13 @@
       "when": 1796475201555,
       "tag": "0031_identity_submission_integrity",
       "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1796641702576,
+      "tag": "0032_biometric_diagnostic_sessions",
+      "breakpoints": true
     }
   ]
 }

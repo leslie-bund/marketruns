@@ -57,6 +57,20 @@ describe("deployed identity runtime configuration", () => {
     expect(() => validateIdentityRuntime({ ...staging, SMILEID_PRIVACY_NOTICE_URL: "https://example.com/privacy" })).toThrow(/not an example URL/);
     expect(() => validateIdentityRuntime(staging)).not.toThrow();
   });
+
+  it("allows the identity fixture only in explicit non-production sandbox modes", () => {
+    for (const mode of ["sandbox", "test", "development"] as const) {
+      expect(() => validateIdentityRuntime({ ...staging, SMILE_ID_ENV_MODE: mode })).not.toThrow();
+      expect(() => validateIdentityRuntime({ ...localHybrid, SMILE_ID_ENV_MODE: mode })).not.toThrow();
+    }
+    expect(() => validateIdentityRuntime({ ...production, SMILE_ID_ENV_MODE: "sandbox" })).toThrow(/non-production sandbox/);
+    expect(() => validateIdentityRuntime({ ...staging, SMILEID_ENV: "production", SMILE_ID_ENV_MODE: "sandbox" })).toThrow(/SMILE_ID_ENV_MODE|SMILEID_ENV=sandbox/);
+    expect(() => validateIdentityRuntime({ ...staging, SMILE_ID_ENV_MODE: "production" })).toThrow(/SMILE_ID_ENV_MODE/);
+    expect(() => validateIdentityRuntime({ ...staging, BIOMETRICS_LOG_SCORES: "true" })).not.toThrow();
+    expect(() => validateIdentityRuntime({ ...staging, BIOMETRICS_DIAGNOSTICS: "true" })).not.toThrow();
+    expect(() => validateIdentityRuntime({ ...production, BIOMETRICS_LOG_SCORES: "true" })).toThrow(/BIOMETRICS_LOG_SCORES/);
+    expect(() => validateIdentityRuntime({ ...production, BIOMETRICS_DIAGNOSTICS: "true" })).toThrow(/BIOMETRICS_DIAGNOSTICS/);
+  });
 });
 
 describe("local hybrid identity runtime configuration", () => {

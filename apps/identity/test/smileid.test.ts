@@ -10,7 +10,7 @@ import { sha256CaptureHex } from "../src/crypto.js";
 import { SmileIdClient, SmileIdFaceVerifier, smileIdConfig, type SmileIdConfig } from "../src/smileid/index.js";
 import type { Env } from "../src/env.js";
 
-const CONFIG: SmileIdConfig = { partnerId: "1234", apiKey: "test-api-key", environment: "sandbox",
+const CONFIG: SmileIdConfig = { partnerId: "1234", apiKey: "test-api-key", environment: "sandbox", identityMode: null,
   baseUrl: "https://testapi.smileidentity.com", callbackUrl: "https://edge.marketruns.test/callbacks/smileid", privacyNoticeUrl: "https://example.com/privacy" };
 const IMAGE_A = Buffer.alloc(256, 7).toString("base64");
 const IMAGE_B = Buffer.alloc(256, 9).toString("base64");
@@ -44,7 +44,8 @@ function fakeApi() {
 function makeApp(fetchImpl: typeof fetch, env: Partial<Env> = {}, now?: () => Date,
   localFaceVerifier: FaceVerifier = new StubFaceVerifier(), reconcileCoreKyc?: CoreKycReconciler) {
   const store = createMemoryStore(); const captures = createMemoryCaptureStore();
-  const verifier = new SmileIdFaceVerifier(new SmileIdClient(CONFIG, fetchImpl));
+  const identityMode = (env.SMILE_ID_ENV_MODE ?? null) as SmileIdConfig["identityMode"];
+  const verifier = new SmileIdFaceVerifier(new SmileIdClient({ ...CONFIG, identityMode }, fetchImpl));
   const app = createIdentityApp({ store, faceVerifier: verifier, localFaceVerifier, captureStore: captures,
     passkeyVerifier: null, ...(reconcileCoreKyc ? { reconcileCoreKyc } : {}), ...(now ? { now } : {}) });
   type Wire = Omit<Response, "json"> & { json(): Promise<any> }; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -165,6 +166,30 @@ describe("hybrid Biometric KYC enrollment", () => {
       country: "NG", id_type: "BVN", id_number: document.idNumber,
       given_names: userDetails.givenNames, last_name: userDetails.lastName, email: userDetails.email,
       callback_url: CONFIG.callbackUrl,
+    });
+  });
+
+  it("substitutes the recognized sandbox fixture only in the provider token binding", async () => {
+    const { fetchImpl, calls } = fakeApi(); const { call, store } = makeApp(fetchImpl, { SMILE_ID_ENV_MODE: "sandbox" });
+    const enrollmentProof = (await (await call("/auth/enrollment-proof", {
+      participantId: "p-1", role: "buyer", displayName: "Original display name", kycStatus: "pending",
+    })).json()).enrollmentProof as string;
+    const original = {
+      identityDocument: { country: "NG", idType: "BVN", idNumber: "00000000000" },
+      userDetails: { givenNames: "Test", lastName: "Person", email: "test.person@example.com" },
+    };
+    const response = await call("/auth/face/capture-config", { participantId: "p-1", enrollmentProof, ...original });
+    expect(response.status).toBe(200);
+    const tokenRequest = calls.find((entry) => entry.url.endsWith("/v3/token"))!;
+    const tokenForm = tokenRequest.init?.body as FormData;
+    expect(tokenForm.get("user_id")).toBe("p-1");
+    expect(JSON.parse(String(tokenForm.get("payload")))).toEqual({
+      country: "NG", id_type: "BVN", id_number: "12345678901",
+      given_names: "Amina Fatou", last_name: "Clearwater", email: "amina.clearwater@example.com",
+      callback_url: CONFIG.callbackUrl,
+    });
+    expect(store.participants.get("p-1")).toMatchObject({
+      displayName: "Original display name", verifiedLegalName: null, kycStatus: "pending",
     });
   });
 
@@ -292,6 +317,23 @@ describe("hybrid Biometric KYC enrollment", () => {
     expect(await response.json()).toMatchObject({
       status: "complete", verifiedLegalName: "Amina Fatou Clearwater", suggestedDisplayName: "Amina Fatou Clearwater",
     });
+  });
+
+  it.each(["poll", "callback"] as const)("does not persist the sandbox fixture legal name after %s completion", async (channel) => {
+    const api = fakeApi(); const reconciled: unknown[] = [];
+    const { call, store } = makeApp(api.fetchImpl, { SMILE_ID_ENV_MODE: "test" }, undefined, undefined, async (_env, input) => {
+      reconciled.push(input);
+    });
+    const id = await startEnrollment(call); const providerId = store.jobs.get(id)!.providerJobId;
+    if (channel === "poll") api.board.set(providerId, "clear");
+    else await callback(call, providerId, "clear", { id_fields: { full_name: "Amina Fatou Clearwater" } });
+    const response = await pollJob(call, id);
+    expect(response.status).toBe(200);
+    const complete = await response.json();
+    expect(complete).toMatchObject({ status: "complete", suggestedDisplayName: "Amina" });
+    expect(complete.verifiedLegalName).toBeUndefined();
+    expect(store.participants.get("p-1")).toMatchObject({ kycStatus: "verified", verifiedLegalName: null, displayName: "Amina" });
+    expect(reconciled).toEqual([{ participantId: "p-1", verifiedLegalName: null }]);
   });
 
   it("completes production pending enrollment only after signed KYC and core reconciliation", async () => {

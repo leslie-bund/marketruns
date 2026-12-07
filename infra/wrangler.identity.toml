@@ -58,7 +58,10 @@ SMILEID_PRIVACY_NOTICE_URL = "https://www.marketruns.org/privacy"
 SMILEID_CALLBACK_URL = "https://market-runs-edge-staging.leslie-bund.workers.dev/callbacks/smileid"
 IDENTITY_ENV = "staging"
 FACE_VERIFIER = "hybrid"
+BIOMETRICS_LOG_SCORES = "true"
+BIOMETRICS_DIAGNOSTICS = "true"
 SMILEID_ENV = "sandbox"
+SMILE_ID_ENV_MODE = "sandbox"
 
 [[env.staging.r2_buckets]]
 binding = "IDENTITY_CAPTURES"

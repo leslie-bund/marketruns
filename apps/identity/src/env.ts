@@ -15,10 +15,13 @@ export interface Env extends DatabaseEnv {
   BIOMETRICS_SERVICE_TOKEN?: string;
   BIOMETRICS_TIMEOUT_MS?: string;
   BIOMETRICS_WARMUP_TIMEOUT_MS?: string;
+  BIOMETRICS_LOG_SCORES?: string;
+  BIOMETRICS_DIAGNOSTICS?: string;
   IDENTITY_CAPTURES?: R2Bucket;
   SMILEID_PARTNER_ID?: string;
   SMILEID_API_KEY?: string;
   SMILEID_ENV?: string;
+  SMILE_ID_ENV_MODE?: string;
   SMILEID_CALLBACK_URL?: string;
   SMILEID_PRIVACY_NOTICE_URL?: string;
   SMILEID_TIMEOUT_MS?: string;
@@ -48,6 +51,12 @@ export function faceMatchThreshold(env: Env): number | undefined {
   const value = Number.parseFloat(env.FACE_MATCH_THRESHOLD);
   if (!Number.isFinite(value) || value < -1 || value > 1) throw new Error("FACE_MATCH_THRESHOLD must be between -1 and 1");
   return value;
+}
+export function biometricScoreLogsEnabled(env: Env): boolean {
+  return env.BIOMETRICS_LOG_SCORES === "true" && (env.IDENTITY_ENV === "staging" || !isDeployed(env));
+}
+export function biometricDiagnosticsEnabled(env: Env): boolean {
+  return env.BIOMETRICS_DIAGNOSTICS === "true" && (env.IDENTITY_ENV === "staging" || !isDeployed(env));
 }
 export function fidoUpsertEnabled(env: Env): boolean { return !isProduction(env) && env.FIDO_UPSERT_ENABLED === "true"; }
 export function fidoStubEnabled(env: Env): boolean { return !isProduction(env) && env.FIDO_STUB_ENABLED === "true"; }

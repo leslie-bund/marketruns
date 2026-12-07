@@ -692,8 +692,27 @@ a.metric-card:hover { border-color: #aebfb3; transform: translateY(-1px); }
 .offer-list > button > span:last-child { grid-column: 1 / -1; }
 .offer-inspector > .copy-value { margin-bottom: 10px; }
 
+.diagnostic-start { display: grid; gap: 18px; padding: 20px; }
+.diagnostic-start > label:first-child { display: grid; gap: 7px; }
+.diagnostic-start > label:first-child > span { font-size: 13px; font-weight: 750; }
+.diagnostic-start input[type="text"], .diagnostic-start > label:first-child input { min-height: 46px; padding: 10px 12px; border: 1px solid #bdccc2; border-radius: 9px; background: var(--surface); color: var(--ink); }
+.diagnostic-consent { display: grid; grid-template-columns: auto 1fr; gap: 12px; align-items: start; color: var(--muted); font-size: 13px; line-height: 1.55; }
+.diagnostic-consent input { width: 18px; height: 18px; margin-top: 3px; }
+.diagnostic-start .primary-button { justify-self: start; margin-top: 0; }
+.diagnostic-score { display: flex; flex-wrap: wrap; align-items: center; gap: 7px 12px; }
+.diagnostic-score > strong { font-size: 18px; }
+.diagnostic-score > span { color: var(--muted); font-size: 12px; }
+.diagnostic-image-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.diagnostic-image-grid.inputs { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.diagnostic-image { min-width: 0; margin: 0; }
+.diagnostic-image img { display: block; width: 100%; max-height: 340px; object-fit: contain; border: 1px solid var(--line); border-radius: 10px; background: #10231c; }
+.diagnostic-image figcaption { margin-top: 7px; color: var(--muted); font-size: 11px; }
+.diagnostic-image.model-input img { width: 160px; height: 160px; margin: 0 auto; image-rendering: pixelated; }
+.diagnostic-detail .empty-state { min-height: 120px; }
+
 @media (max-width: 760px) {
   .association-layout { grid-template-columns: 1fr; }
   .offer-list > button { grid-template-columns: minmax(0, 1fr) auto; }
   .offer-list > button .status-pill { grid-column: 1 / -1; justify-self: start; }
+  .diagnostic-image-grid, .diagnostic-image-grid.inputs { grid-template-columns: 1fr; }
 }

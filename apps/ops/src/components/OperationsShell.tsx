@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Activity, Archive, BookOpenText, ChevronRight, ClipboardList, CreditCard, Gauge, History, KeyRound, LogOut, Map, Menu, PackageSearch, RadioTower, Scale, Store, UserCog, Users, UsersRound, X } from "lucide-react";
+import { Activity, Archive, BookOpenText, ChevronRight, ClipboardList, CreditCard, Gauge, History, KeyRound, LogOut, Map, Menu, PackageSearch, RadioTower, Scale, ScanFace, Store, UserCog, Users, UsersRound, X } from "lucide-react";
 import { NavLink, Outlet, useLocation } from "react-router";
 import { signOut, type OpsUser } from "../lib/ops-api";
 import BrandMark from "./BrandMark";
@@ -42,6 +42,7 @@ const groups = [
   {
     label: "Administration",
     items: [
+      { to: "/biometric-diagnostics", label: "Biometric diagnostics", icon: ScanFace, adminOnly: true },
       { to: "/roles", label: "Roles & invitations", icon: UserCog, adminOnly: true },
     ],
   },

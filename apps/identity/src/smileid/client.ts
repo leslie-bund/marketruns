@@ -90,6 +90,11 @@ export interface SmileIdCallbackPayload {
 
 export const SMILEID_MAX_JOB_PAYLOAD_BYTES = 4_500_000;
 
+const SANDBOX_CAPTURE_IDENTITY = {
+  identityDocument: { country: "NG", idType: "BVN", idNumber: "12345678901" },
+  userDetails: { givenNames: "Amina Fatou", lastName: "Clearwater", email: "amina.clearwater@example.com" },
+};
+
 export interface SmileIdCaptureBinding {
   participantId: string;
   userDetails: SmileIdUserDetails;
@@ -109,6 +114,10 @@ export class SmileIdClient {
     private readonly fetchImpl: FetchLike = (input, init) => fetch(input, init),
     private readonly timeoutMs = 15_000,
   ) {}
+
+  get usesSandboxIdentityFixture(): boolean {
+    return this.config.environment === "sandbox" && this.config.identityMode !== null;
+  }
 
   private async request(input: string, init: RequestInit): Promise<Response> {
     const controller = new AbortController();
@@ -151,14 +160,19 @@ export class SmileIdClient {
   }
 
   async captureConfig(binding: SmileIdCaptureBinding): Promise<FaceCaptureConfigResponse> {
+    const providerBinding = this.usesSandboxIdentityFixture ? {
+      ...binding,
+      identityDocument: { ...SANDBOX_CAPTURE_IDENTITY.identityDocument },
+      userDetails: { ...SANDBOX_CAPTURE_IDENTITY.userDetails },
+    } : binding;
     const payload: Record<string, unknown> = {
-      country: binding.identityDocument.country,
-      id_type: binding.identityDocument.idType,
-      id_number: binding.identityDocument.idNumber,
-      given_names: binding.userDetails.givenNames,
-      last_name: binding.userDetails.lastName,
-      ...(binding.userDetails.email ? { email: binding.userDetails.email } : {}),
-      ...(binding.userDetails.phone ? { phone_number: binding.userDetails.phone } : {}),
+      country: providerBinding.identityDocument.country,
+      id_type: providerBinding.identityDocument.idType,
+      id_number: providerBinding.identityDocument.idNumber,
+      given_names: providerBinding.userDetails.givenNames,
+      last_name: providerBinding.userDetails.lastName,
+      ...(providerBinding.userDetails.email ? { email: providerBinding.userDetails.email } : {}),
+      ...(providerBinding.userDetails.phone ? { phone_number: providerBinding.userDetails.phone } : {}),
       ...(this.config.callbackUrl ? { callback_url: this.config.callbackUrl } : {}),
     };
     return {

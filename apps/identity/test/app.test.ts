@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { verifySessionToken } from "@market-runs/domain";
 import { BIOMETRIC_CONSENT_VERSION } from "@market-runs/proto";
 import { createIdentityApp } from "../src/app.js";
@@ -65,6 +65,33 @@ describe("proof-bound enrollment and login", () => {
     const bad = await call("/auth/face/verify", { participantId: "p-1", image: IMAGE_B, consent: consent() });
     expect(bad.status).toBe(401); const body = await bad.json(); expect(body.similarity).toBeUndefined(); expect(body.similarityBucket).toBeTruthy();
     expect(store.attempts.at(-1)?.outcome).toBe("fail");
+  });
+  it("logs gated numeric face-match diagnostics without adding them to responses", async () => {
+    const { call } = makeApp({ BIOMETRICS_LOG_SCORES: "true", FACE_MATCH_THRESHOLD: "0.65" });
+    await enroll(call);
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const passed = await call("/auth/face/verify", { participantId: "p-1", image: IMAGE_A, consent: consent() }, { "x-request-id": "score-pass" });
+      const failed = await call("/auth/face/verify", { participantId: "p-1", image: IMAGE_B, consent: consent() }, { "x-request-id": "score-fail" });
+      expect(passed.status).toBe(200); expect(failed.status).toBe(401);
+      expect((await passed.json()).similarity).toBeUndefined();
+      expect((await failed.json()).similarity).toBeUndefined();
+      const entries = log.mock.calls.map((call) => JSON.parse(String(call[0])));
+      expect(entries).toHaveLength(2);
+      expect(entries[0]).toMatchObject({
+        event: "identity.face_match.score", requestId: "score-pass", operation: "sign-in",
+        modelVersion: "stub-sha512-dev", score: 1, threshold: 0.65, scoreMinusThreshold: 0.35,
+        comparison: ">=", similarityBucket: "high", outcome: "pass",
+      });
+      expect(entries[1]).toMatchObject({
+        event: "identity.face_match.score", requestId: "score-fail", operation: "sign-in",
+        threshold: 0.65, comparison: ">=", outcome: "fail",
+      });
+      expect(typeof entries[1].score).toBe("number"); expect(typeof entries[1].scoreMinusThreshold).toBe("number");
+      for (const entry of log.mock.calls.map((call) => String(call[0]))) {
+        expect(entry).not.toContain(IMAGE_A); expect(entry).not.toContain(IMAGE_B); expect(entry).not.toContain("embedding");
+      }
+    } finally { log.mockRestore(); }
   });
   it("fails closed after five failed attempts", async () => {
     const { call } = makeApp(); await enroll(call);

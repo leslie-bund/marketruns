@@ -1,7 +1,7 @@
 import { createServer } from "node:http";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import sharp from "sharp";
-import { createBiometricHandler, type BiometricModel } from "../src/service.js";
+import { biometricDiagnosticsEnabled, biometricScoreLoggingEnabled, createBiometricHandler, type BiometricModel } from "../src/service.js";
 
 const token = "test-private-token-at-least-32-characters";
 const image = Buffer.alloc(64, 7).toString("base64");
@@ -20,8 +20,8 @@ class FakeModel implements BiometricModel {
 }
 const servers: ReturnType<typeof createServer>[] = [];
 afterEach(async () => { await Promise.all(servers.splice(0).map((s) => new Promise((r) => s.close(r)))); });
-async function setup(model: BiometricModel, endpoint: "analyze" | "embed" = "analyze") {
-  const server = createServer(createBiometricHandler(model, token)); servers.push(server);
+async function setup(model: BiometricModel, endpoint: "analyze" | "embed" | "diagnostics" = "analyze", diagnostics?: { logScores: boolean; livenessThreshold: number; diagnostics?: boolean }) {
+  const server = createServer(createBiometricHandler(model, token, diagnostics)); servers.push(server);
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   const address = server.address(); if (!address || typeof address === "string") throw new Error("no port");
   const origin = `http://127.0.0.1:${address.port}`;
@@ -31,6 +31,36 @@ async function setup(model: BiometricModel, endpoint: "analyze" | "embed" = "ana
   return Object.assign(call, { health: () => fetch(`${origin}/healthz`) });
 }
 describe("private biometric service", () => {
+  it("enables numeric diagnostics only for explicit non-production environments", () => {
+    expect(biometricScoreLoggingEnabled("staging", "true")).toBe(true);
+    expect(biometricScoreLoggingEnabled("development", "true")).toBe(true);
+    expect(biometricScoreLoggingEnabled("test", "true")).toBe(true);
+    expect(biometricScoreLoggingEnabled("staging", undefined)).toBe(false);
+    expect(() => biometricScoreLoggingEnabled("production", "true")).toThrow(/BIOMETRICS_LOG_SCORES/);
+  });
+  it("gates model-input inspection to explicit non-production diagnostics", async () => {
+    expect(biometricDiagnosticsEnabled("staging", "true")).toBe(true);
+    expect(biometricDiagnosticsEnabled("staging", undefined)).toBe(false);
+    expect(() => biometricDiagnosticsEnabled("production", "true")).toThrow(/BIOMETRICS_DIAGNOSTICS/);
+    const model = new FakeModel(); const calls: boolean[] = [];
+    model.inspect = async (_image, withLiveness) => {
+      calls.push(withLiveness);
+      return { embedding: Array.from({ length: 512 }, () => 0.1),
+        liveness: withLiveness ? { live: true, confidence: 0.9, reason: null } : null,
+        modelVersion: "fake-onnx-v1", arcfaceInput: withLiveness ? "authentication-preview" : "enrollment-preview",
+        livenessInput: withLiveness ? "liveness-preview" : null, livenessThreshold: withLiveness ? 0.8 : null };
+    };
+    const call = await setup(model, "diagnostics", { logScores: false, livenessThreshold: 0.8, diagnostics: true });
+    const response = await call({ enrollmentImage: image, authenticationImage: image });
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(body.enrollment).toMatchObject({ arcfaceInput: "enrollment-preview", liveness: null });
+    expect(body.authentication).toMatchObject({ arcfaceInput: "authentication-preview", livenessInput: "liveness-preview", livenessThreshold: 0.8 });
+    expect(calls).toEqual([false, true]); expect(JSON.stringify(body)).not.toContain(image);
+    const disabled = await setup(new FakeModel(), "diagnostics");
+    expect((await disabled({ enrollmentImage: image, authenticationImage: image })).status).toBe(404);
+  });
+
   it("logs correlated request metadata without capture or credential content", async () => {
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
     try {
@@ -51,6 +81,28 @@ describe("private biometric service", () => {
     } finally {
       log.mockRestore();
     }
+  });
+
+  it("logs gated liveness scores and threshold margins without returning them to callers", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const model = new FakeModel(false);
+      model.liveness = async () => ({ live: false, confidence: 0.73456, reason: "anti-spoof-threshold" });
+      const call = await setup(model, "analyze", { logScores: true, livenessThreshold: 0.8 });
+      const response = await call({ image }); expect(response.status).toBe(422);
+      const body = await response.json(); expect(body.confidence).toBeUndefined(); expect(body.score).toBeUndefined();
+      const entries = log.mock.calls.map((call) => JSON.parse(String(call[0])));
+      expect(entries).toHaveLength(2);
+      expect(entries[0]).toMatchObject({
+        event: "biometrics.liveness.score", requestId: "biometrics-test-request",
+        modelVersion: "fake-onnx-v1", score: 0.7346, threshold: 0.8, scoreMinusThreshold: -0.0654,
+        comparison: ">=", frames: 1, outcome: "fail", reason: "anti-spoof-threshold",
+      });
+      expect(entries[1]).toMatchObject({ event: "biometrics.request", status: 422 });
+      for (const entry of log.mock.calls.map((call) => String(call[0]))) {
+        expect(entry).not.toContain(token); expect(entry).not.toContain(image); expect(entry).not.toContain("embedding");
+      }
+    } finally { log.mockRestore(); }
   });
 
   it("requires the private token and runs single-frame liveness before deterministic embedding", async () => {

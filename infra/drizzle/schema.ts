@@ -923,6 +923,46 @@ export const faceEnrollments = pgTable("face_enrollments", {
   lastVerifiedAt: timestamp("last_verified_at", { withTimezone: true }),
 });
 
+export const BIOMETRIC_DIAGNOSTIC_STATUSES = ["awaiting", "processing", "complete", "failed", "expired"] as const;
+export const BIOMETRIC_DIAGNOSTIC_OUTCOMES = ["face-passed", "face-mismatch", "liveness-failed", "diagnostic-error"] as const;
+
+/** Non-production, admin-requested comparisons. Diagnostic images live in private R2, never in this row. */
+export const biometricDiagnosticSessions = pgTable("biometric_diagnostic_sessions", {
+  id: text("id").primaryKey(),
+  participantId: text("participant_id").notNull(),
+  requestedBy: text("requested_by").notNull(),
+  status: text("status").notNull(),
+  operation: text("operation"),
+  outcome: text("outcome"),
+  requestId: text("request_id"),
+  enrollmentCaptureObjectKey: text("enrollment_capture_object_key").notNull(),
+  livenessScore: doublePrecision("liveness_score"),
+  livenessThreshold: doublePrecision("liveness_threshold"),
+  livenessReason: text("liveness_reason"),
+  faceSimilarity: doublePrecision("face_similarity"),
+  faceThreshold: doublePrecision("face_threshold"),
+  similarityBucket: text("similarity_bucket"),
+  modelVersion: text("model_version"),
+  error: text("error"),
+  imagesExpireAt: timestamp("images_expire_at", { withTimezone: true }),
+  imagesDeletedAt: timestamp("images_deleted_at", { withTimezone: true }),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  metadataExpiresAt: timestamp("metadata_expires_at", { withTimezone: true }).notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  completedAt: timestamp("completed_at", { withTimezone: true }),
+}, (table) => [
+  index("biometric_diagnostic_participant_created_idx").on(table.participantId, table.createdAt),
+  index("biometric_diagnostic_status_expires_idx").on(table.status, table.expiresAt),
+  index("biometric_diagnostic_metadata_expires_idx").on(table.metadataExpiresAt),
+  check("biometric_diagnostic_status_valid", sql`${table.status} IN ('awaiting', 'processing', 'complete', 'failed', 'expired')`),
+  check("biometric_diagnostic_operation_valid", sql`${table.operation} IS NULL OR ${table.operation} IN ('sign-in', 'recovery')`),
+  check("biometric_diagnostic_outcome_valid", sql`${table.outcome} IS NULL OR ${table.outcome} IN ('face-passed', 'face-mismatch', 'liveness-failed', 'diagnostic-error')`),
+  check("biometric_diagnostic_liveness_score_valid", sql`${table.livenessScore} IS NULL OR (${table.livenessScore} >= 0 AND ${table.livenessScore} <= 1)`),
+  check("biometric_diagnostic_face_score_valid", sql`${table.faceSimilarity} IS NULL OR (${table.faceSimilarity} >= -1 AND ${table.faceSimilarity} <= 1)`),
+  check("biometric_diagnostic_similarity_bucket_valid", sql`${table.similarityBucket} IS NULL OR ${table.similarityBucket} IN ('low', 'medium', 'high')`),
+]);
+
 /**
  * Async face jobs — enrollment/authentication submissions to a provider that
  * processes asynchronously (submit → 202 → callback/poll, ADR-0009 seam).

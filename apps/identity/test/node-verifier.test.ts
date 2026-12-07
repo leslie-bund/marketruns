@@ -53,6 +53,26 @@ describe("NodeBiometricFaceVerifier", () => {
     })));
     await expect(invalid.prepareEnrollment(new Uint8Array([9]))).rejects.toMatchObject({ code: "bad-identity-response" });
   });
+  it("inspects enrollment and authentication inputs over the private correlated route", async () => {
+    const calls: { url: string; init: RequestInit | undefined }[] = [];
+    const fetchImpl = mockBiometrics(async (input, init) => {
+      calls.push({ url: String(input), init });
+      return Response.json({
+        enrollment: { embedding, liveness: null, modelVersion: "fake-onnx-v1", arcfaceInput: "ZW5yb2xs", livenessInput: null, livenessThreshold: null },
+        authentication: { embedding, liveness: { live: true, confidence: 0.9, reason: null }, modelVersion: "fake-onnx-v1",
+          arcfaceInput: "YXV0aA==", livenessInput: "bGl2ZQ==", livenessThreshold: 0.8 },
+      });
+    });
+    const verifier = new NodeBiometricFaceVerifier("http://private", "token", 1000, fetchImpl, 60_000, "diagnostic-request");
+    const result = await verifier.diagnose(new Uint8Array([1]), new Uint8Array([2]));
+    expect(result.authentication.livenessInput).toBe("bGl2ZQ==");
+    expect(calls[0]?.url).toBe("http://private/v1/face/diagnostics");
+    expect((calls[0]?.init?.headers as Record<string, string>)["x-request-id"]).toBe("diagnostic-request");
+    expect(JSON.parse(String(calls[0]?.init?.body))).toEqual({ enrollmentImage: "AQ==", authenticationImage: "Ag==" });
+    const invalid = new NodeBiometricFaceVerifier("http://private", "token", 1000,
+      mockBiometrics(async () => Response.json({ enrollment: {}, authentication: {} })));
+    await expect(invalid.diagnose(new Uint8Array([1]), new Uint8Array([2]))).rejects.toMatchObject({ code: "bad-identity-response" });
+  });
   it("requires explicit service configuration outside the dev stub", () => {
     expect(() => createLocalFaceVerifier({ FACE_VERIFIER: "hybrid" } as Env)).toThrow(/BIOMETRICS_SERVICE_URL/);
   });
