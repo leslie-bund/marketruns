@@ -4,6 +4,8 @@ import { BuyerFulfillmentStatusSchema } from "@market-runs/proto";
 import { fulfillmentLogisticsRoutes, type LogisticsEnvironment, type LogisticsHonoEnvironment } from "../src/logistics/routes.js";
 import { LogisticsService } from "../src/logistics/service.js";
 import type { LogisticsRepository } from "../src/logistics/repository.js";
+import { createApp } from "../src/app/app.js";
+import { bindings } from "./helpers.js";
 
 const env = { ALLOW_HEADER_AUTH: "true", DATABASE_URL: "" } as LogisticsEnvironment;
 const headers = { "x-participant-id": "runner:one", "x-participant-role": "runner" };
@@ -26,6 +28,12 @@ const offer = {
 };
 
 describe("mobile logistics route envelopes", () => {
+  it("does not apply buyer checkout authorization to Runner Trip routes", async () => {
+    const response = await createApp().fetch(new Request("http://edge/fulfillment/runner/trips?leg=first-mile", { headers }), bindings);
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({ error: "logistics-database-unconfigured" });
+  });
+
   it("returns mapped Trip proposals with earnings and accepts by Trip id", async () => {
     const listRunnerOffers = vi.fn(async () => [offer]);
     const acceptRunnerOffer = vi.fn(async () => ({ assignmentId: "assignment:one" }));

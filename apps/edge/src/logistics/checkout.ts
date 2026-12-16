@@ -220,13 +220,14 @@ function failure(error: unknown): Response {
 export function fulfillmentCheckoutRoutes(options: FulfillmentCheckoutRouteOptions = {}): Hono<CheckoutHonoEnvironment> {
   const app = new Hono<CheckoutHonoEnvironment>();
   app.use("*", participant());
-  app.use("*", async (c, next) => {
+  const buyerOnly = async (c: CheckoutContext, next: () => Promise<void>) => {
     const who = c.get("participant");
     if (who.source === "anonymous" || who.source === "unauthenticated") return errorResponse(401, "unauthorized", "An authenticated Participant is required");
     const denied = await requireTransactionRole(c, "buyer");
     if (denied) return denied;
     await next();
-  });
+  };
+  for (const path of ["/delivery-options", "/quote", "/checkout"]) app.use(path, buyerOnly);
 
   const handle = (handler: (c: CheckoutContext, service: FulfillmentCheckoutService) => Promise<Response>) => async (c: CheckoutContext): Promise<Response> => {
     let resources: ReturnType<typeof createLogisticsDatabase> | undefined;
