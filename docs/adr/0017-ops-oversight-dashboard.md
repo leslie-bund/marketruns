@@ -1,5 +1,7 @@
 # The ops console graduates into an oversight dashboard, with a live-run index and the zone portal pulled forward
 
+> **Superseded in part for the replacement by ADR-0039 and ADR-0043.** Existing Ops remains, but the replacement uses queryable Postgres logistics reads and adds mapped network, finance, and monitoring surfaces; one separate Next.js Muster operator app owns point operations through its BFF and edge authority. Historical `live_runs`, RunDO, auction, and Muster details below are not target requirements and are not migration claims.
+
 ADR-0014 shipped a minimal ops console whose reads came only from Durable Objects. That works for steering one live market, but not for oversight: DOs are unlistable, so there was no way to answer "what ran this week", "what is disputed", or "are we passing the ADR-0013 expansion gate" without holding every live object in your head. This ADR records the read model that closes that gap, the index that makes live runs enumerable, the interpretation choices the ops-health gate required, and the auth and design decisions that came with it.
 
 ## Historical reads come from Postgres; live reads stay in DOs; DOs are never enumerated

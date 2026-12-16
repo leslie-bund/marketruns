@@ -22,9 +22,11 @@ test("other checkout errors and malformed tombstones remain ordinary failures", 
   assert.equal(checkoutRecoveryRunId(new Error("network unavailable")), null);
 });
 
-test("paid and unpaid checkout both record and open the recovered run", () => {
-  assert.match(checkoutScreen, /if \(await recoverCheckout\(error, clearPayment\)\) return;/);
-  assert.match(checkoutScreen, /if \(await recoverCheckout\(error\)\) return;/);
-  assert.match(checkoutScreen, /await recordRunId\(getActiveMarket\(\), runId\)/);
-  assert.match(checkoutScreen, /router\.replace\(\{ pathname: "\/buyer\/run", params: \{ runId \} \}\)/);
+test("replacement checkout retries the same reserved quote and opens its Delivery Group", () => {
+  assert.match(checkoutScreen, /checkoutOutcomeUnknown\(error\)/);
+  assert.match(checkoutScreen, /Retry with this same quote and the same confirmed payment references/);
+  assert.match(checkoutScreen, /checkoutFulfillment\(\{ cartId, quoteId: quote\.quoteId, paymentRefs: refs \}\)/);
+  assert.match(checkoutScreen, /pathname: "\/buyer\/fulfillment"/);
+  assert.match(checkoutScreen, /groupId: result\.deliveryGroupId/);
+  assert.doesNotMatch(checkoutScreen, /recoverCheckout|recordRunId|pathname: "\/buyer\/run"/);
 });

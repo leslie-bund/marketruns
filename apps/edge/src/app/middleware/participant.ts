@@ -52,6 +52,12 @@ export async function resolveParticipantWithSession(c: Context<{ Bindings: Env }
 
 export function participant(): MiddlewareHandler<{ Bindings: Env }> {
   return async (c, next) => {
+    const pathname = new URL(c.req.url).pathname;
+    if (pathname === "/participant-auth" || pathname.startsWith("/participant-auth/")) {
+      c.set("participant", resolveParticipant(c));
+      await next();
+      return;
+    }
     try {
       c.set("participant", await resolveParticipantWithSession(c));
     } catch {

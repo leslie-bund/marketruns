@@ -13,7 +13,7 @@ import { correlationHeaders, requestId } from "./middleware/request-id.js";
 import { opsConsole } from "../ops-console/index.js";
 import { handleOpsAuth, withOpsAuth } from "../ops-console/auth.js";
 import { commandRoute, opsParticipantCapabilityRoute, recordCapabilityAdmissions } from "./routes/command.js";
-import { authRoute, callbacksRoute } from "./routes/auth.js";
+import { authRoute, callbacksRoute, participantAuthRoute } from "./routes/auth.js";
 import { paymentsRoute, webhooksRoute } from "./routes/payments.js";
 import { capturesRoute } from "./routes/captures.js";
 import { historyRoute } from "./routes/history.js";
@@ -22,6 +22,14 @@ import { cartsRoute, participantsRoute, productsRoute, runsRoute } from "./route
 import { internalNotificationsRoute, notificationContactRoute, notificationsRoute } from "./routes/notifications.js";
 import { storeGovernanceRoutes } from "./routes/store-governance.js";
 import { musterOperationRoutes } from "./routes/muster-operations.js";
+import { fulfillmentListingRoutes, internalRecommerceRoutes } from "./routes/listings.js";
+import { fulfillmentCheckoutRoutes } from "../logistics/checkout.js";
+import { fulfillmentLogisticsRoutes, operatorLogisticsRoutes, opsLogisticsRoutes } from "../logistics/routes.js";
+import { operatorCaptureRoutes } from "../logistics/operator-captures.js";
+import { operatorVerificationRoutes, opsVerificationRoutes } from "../logistics/verification.js";
+import { fulfillmentOrderDisputeRoutes, opsFinalOrderRoutes } from "../logistics/order-disputes.js";
+import { opsPerformanceRoutes } from "../logistics/performance.js";
+import { secondMileOperatorRoutes } from "../logistics/second-mile.js";
 
 /** Hash both values first so token comparison has a fixed-length, constant-work loop. */
 async function identityTokenMatches(provided: string | undefined, expected: string): Promise<boolean> {
@@ -128,6 +136,7 @@ export function createApp(): Hono<{ Bindings: Env }> {
 
   app.route("/command", commandRoute());
   app.route("/auth", authRoute()); // → identity worker (apps/identity), IDENTITY_URL
+  app.route("/participant-auth", participantAuthRoute());
   app.route("/payments", paymentsRoute()); // → payments worker (apps/payments), PAYMENTS_URL
   // Provider server-to-server callbacks, edge-proxied so one tunnel suffices.
   // The edge is a dumb pipe for both — signature/hash verification stays at
@@ -146,6 +155,15 @@ export function createApp(): Hono<{ Bindings: Env }> {
   app.route("/products", productsRoute());
   app.route("/carts", cartsRoute());
   app.route("/runs", runsRoute());
+  app.route("/fulfillment", fulfillmentListingRoutes());
+  app.route("/fulfillment", fulfillmentCheckoutRoutes());
+  app.route("/fulfillment", fulfillmentLogisticsRoutes());
+  app.route("/fulfillment", fulfillmentOrderDisputeRoutes());
+  app.route("/operator/logistics", operatorCaptureRoutes());
+  app.route("/operator/logistics", operatorVerificationRoutes());
+  app.route("/operator/logistics", secondMileOperatorRoutes());
+  app.route("/operator/logistics", operatorLogisticsRoutes());
+  app.route("/internal/recommerce", internalRecommerceRoutes());
 
   const ops = new Hono<{ Bindings: Env }>();
   // Dedicated apps/ops serves the UI. Only allow-listed auth endpoints are
@@ -153,6 +171,10 @@ export function createApp(): Hono<{ Bindings: Env }> {
   ops.all("/auth/*", handleOpsAuth);
   ops.use("/api/*", withOpsAuth());
   ops.route("/api/participant-capabilities", opsParticipantCapabilityRoute());
+  ops.route("/api/logistics", opsLogisticsRoutes());
+  ops.route("/api/logistics", opsVerificationRoutes());
+  ops.route("/api/logistics", opsFinalOrderRoutes());
+  ops.route("/api/logistics", opsPerformanceRoutes());
   ops.route("/api/runs", musterOperationRoutes());
   ops.route("/", opsConsole());
   app.route("/ops", ops);

@@ -10,6 +10,9 @@ const REQUIRED_SECRETS = [
   "IDENTITY_SESSION_SECRET",
   "IDENTITY_INTERNAL_TOKEN",
   "OPS_AUTH_SECRET",
+  "CUSTODY_CHALLENGE_SECRET",
+  "MUSTER_INTERNAL_TOKEN",
+  "RECOMMERCE_INTERNAL_TOKEN",
 ] as const;
 
 /** Deployed workers never inherit the local proxy topology or development authentication fallbacks. */

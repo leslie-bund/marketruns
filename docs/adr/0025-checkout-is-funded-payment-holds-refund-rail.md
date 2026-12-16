@@ -1,5 +1,7 @@
 # Checkout is funded: collection, holds, the refund rail, and payout accounts
 
+> **Amended for the replacement by ADR-0039 and ADR-0041.** A confirmed hold is mandatory before work and covers the full immutable upfront quote, not merely goods plus an auction/Muster delivery charge. Durable checkout precedes live-object deletion and uses the transactional outbox. Server-side provider verification, retry-safe holds, canonical refunds, and provider-history reconciliation survive; the legacy optional-payment and pricing details below do not describe the target.
+
 ADR-0023 dispatched settlement money out; ADR-0024 landed Flutterwave as the payout dispatcher and recorded honestly that buyer collection and refunds — the money coming *in* — remained unintegrated. This ADR closes that side: the buyer funds checkout with a card/bank-transfer/USSD charge, the edge holds the money against the cart, the settlement function still decides everything, and the refund rail is what carries the settlement's buyer refund back out. One sentence of doctrine survives all of it: **money-in is now real, and the settlement function is still the only money decision.**
 
 ## Server-side verify is the doctrine

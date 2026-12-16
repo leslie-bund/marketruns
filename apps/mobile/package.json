@@ -9,7 +9,8 @@
     "ios": "expo run:ios",
     "web": "expo start --web",
     "typecheck": "tsc --noEmit",
-    "test": "node --test tests/*.test.mjs"
+    "test": "node --test tests/*.test.mjs",
+    "test:device": "bash scripts/run-maestro.sh"
   },
   "dependencies": {
     "@expo/metro-runtime": "^57.0.19",

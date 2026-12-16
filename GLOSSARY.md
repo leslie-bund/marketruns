@@ -1,174 +1,253 @@
 # Market Runs
 
-An on-demand errand marketplace: buyers post intents, sellers respond with ephemeral offers, and runners aggregate a buyer's accepted offers into a single delivery trip. Nigeria is the launch geography.
+A multi-market errand marketplace: buyers accept fresh seller offers into paid, market-specific Carts, and a coordinated runner and logistics-point network consolidates those Carts for final delivery. Nigeria is the launch geography. This is the target domain language for the replacement architecture in ADR-0039 through ADR-0044, not a claim that it has shipped.
 
 ## Language
 
 ### Participants
 
 **Participant**:
-A person with a single marketplace identity, verified before transacting. Buying is available by default after verification. Seller onboarding remains open, but switching between Seller and Runner capabilities requires active Internal Runner Pool membership. Each capability has its own admission, history, and suspension, and a person never needs separate participant identities for different roles.
+A person with one canonical marketplace identity. Buying, selling, and running are separate capabilities with their own admission, history, and suspension; a person never needs separate Participant identities for different roles.
 _Avoid_: user, account
 
 **Buyer**:
-A person who posts intents, accepts offers, and pays for goods + delivery. Goods commission and delivery margin are deducted from seller and runner proceeds at settlement, never added to the buyer's checkout bill.
-_Avoid_: customer, user
+A Participant who posts Intents, accepts Products, pays for goods and the upfront Delivery Quote, and receives the final handoff.
+_Avoid_: customer, user, designated receiver
 
 **Seller**:
-A participant who responds to intents with offers, either trading individually or representing a registered business. The verified person remains accountable for the Seller capability. A seller operates one or more stores.
+A Participant who publishes Seller Listings and creates fresh Products in response to demand, either individually or for a registered business. The verified person remains accountable for the Seller capability and its Stores.
 _Avoid_: vendor, merchant, shop
 
 **Runner**:
-A person who executes a Run: collecting all items in a cart from their sellers and delivering them. May be an independently onboarded Gig Runner or an Internal Runner.
+A Participant who accepts and executes Delivery Legs or optimized Runner Trips. A Runner may be an Internal Runner or a Gig Runner.
 _Avoid_: delivery agent, rider, runs person
 
+**Internal Runner**:
+A Runner engaged through the company's approved internal supply and admitted to an Internal Runner Pool. Internal supply is the default delivery channel until Gig Runner participation is explicitly enabled.
+
 **Gig Runner**:
-An independently onboarded runner who may offer to fulfill buyer-location delivery Runs without joining a Rider Association or Internal Runner Pool. At launch, Gig Runners do not participate in Muster Point Runs; after product-market fit, Ops may extend Muster Point eligibility to them. Gig Runners never gain the Internal Runner Pool's Seller ↔ Runner switching privilege.
+An independently onboarded Runner with a personal Payout Account who may accept eligible Delivery Legs only where Gig participation has been enabled. Gig Runners never gain the Internal Runner Pool's Seller ↔ Runner switching privilege.
 
 **Internal Runner Application**:
-A request to join the company's internal delivery supply. An applicant cannot receive internal Run offers or assignments; approval requires a contracted Rider Association and admission to an approved Market pool. Gig Runner onboarding does not use this application.
-
-**Runner Referral Code**:
-An optional attribution code entered during Seller onboarding to identify the Internal Runner who referred the Seller. It grants no access to the Seller's onboarding draft, identity, credentials, Store, or payouts and never affects Seller eligibility.
-
-**Biometric Diagnostic Session**:
-An explicitly consented, admin-requested staging comparison of one participant's retained enrollment with the next sign-in or recovery capture. It records bounded scores/status for seven days and temporary source/model-input images for ten minutes, with earlier admin deletion, no public route, no image/embedding logs, and no production enablement. It never creates a separate authentication decision.
-
-**Mobility Verification**:
-Operator approval of vehicle evidence required only when a runner's selected transport mode needs verification. It is distinct from identity verification and from association and pool admission. The approved vehicle status is visible to buyers without exposing the underlying evidence.
-
-**Identity Verified Badge**:
-A visual indication that a participant's BVN/NIN and face verification succeeded. It does not by itself indicate Mobility Verification, Reserved Goods Clearance, or good Reputation.
+A request to join the company's internal delivery supply. Approval requires a contracted Rider Association and admission to an approved Market pool before internal work can be received.
 
 **Rider Association**:
-A contracted organization that supplies Internal Runners. A runner belongs to exactly one rider association at a time; an association may operate approved Internal Runner Pools in multiple Markets.
-
-**Internal Runner**:
-A runner engaged by the company itself, guaranteeing that every cart has at least one delivery option at the floor rate. At launch, internal runners are members of contracted rider associations rather than employees and require operator approval before receiving Run offers or assignments.
+A contracted organization that supplies Internal Runners. A Runner belongs to exactly one Rider Association at a time; an association may operate approved Internal Runner Pools in multiple Markets.
 
 **Internal Runner Pool**:
-The company's launch delivery supply in a Market. A runner has exactly one active pool in each Market they serve, and every assigned Run permanently records its pool. Pool transfers affect future Runs only.
+The company's internal delivery supply in a Market. A Runner has exactly one active pool in each Market they serve, and every applicable Delivery Leg permanently records its pool.
 
-**Pool Settlement Account**:
-The single operator-configured bank destination for the runner settlement legs earned through one Internal Runner Pool. A current account is required before the pool's runners receive new assignments, and each Run retains the destination configured for its assignment. It is visible only to authorized operators, is distinct from a seller's Payout Account, and does not erase the per-runner attribution of the underlying Runs and settlement legs.
+**Runner Referral Code**:
+An optional attribution code entered during Seller onboarding to identify the Internal Runner who referred the Seller. It grants no access to the Seller's identity, credentials, Store, onboarding draft, or payouts and never affects Seller eligibility.
 
-**Runner Contribution**:
-The read-only attribution of a runner's Runs and runner settlement legs through an Internal Runner Pool, including their settlement, provider Dispatch, or manual payable states. It is not an editable wallet or proof that the pool has paid the runner.
+**Sortation Partner**:
+An organization compensated through external payroll or invoices for sortation work, wholly outside Settlement and Dispatch. Its staff may hold Muster Organization and Point Roles without becoming payees in a marketplace money leg.
 
-**Runner Operational Status**:
-The buyer-visible facts used to compare runners: current availability, transport mode, Mobility Verification, Reputation, completed-Run count, and current workload. Precise location and private contact details remain withheld until assignment.
+**Mobility Verification**:
+Operator approval of vehicle evidence required when a Runner's selected transport mode needs verification. It is distinct from identity verification, association/pool admission, and Reputation.
+
+**Identity Verified Badge**:
+A visual indication that a Participant's legal-identity and face verification succeeded. It does not by itself indicate Mobility Verification, Reserved Goods Clearance, or good Reputation.
+
+### Identity and access
+
+**Profile**:
+A Participant's editable marketplace presentation, contact details, and preferences, kept separate from verified Legal Identity. Profile changes do not rewrite legal-name or identity-document facts.
+
+**Legal Identity**:
+The verified legal-name and identity attributes bound to a Participant through the identity-verification process. It is not an editable display profile and is not created by password, magic-link, or social sign-in alone.
+
+**Trusted Device**:
+A device holding a Participant-bound credential after the required fresh-face addition or recovery check. Adding or recovering one rotates applicable sessions and does not create another Participant.
+
+**Biometric Diagnostic Session**:
+An explicitly consented, admin-requested staging comparison of one Participant's retained enrollment with a later sign-in or recovery capture. It has bounded retention, no public route, no production enablement, and never creates a separate authentication decision.
+
+**Muster Organization**:
+An operational organization whose members staff one or more Sortation or Consolidation Points through the Muster operator app. Membership and Point Roles authorize operations but do not make the organization a domain authority or a Participant.
+
+**Point Role**:
+A Muster Organization member's scoped operational permission at a specific logistics point. It does not authorize arbitrary custody, money, or cross-point administration.
 
 ### The marketplace
 
 **Market**:
-A named geographic zone that locals already recognize (e.g. Balogun, Computer Village), with its own opening and closing times. A cart may only contain products from one market. A zone whose activity outgrows it is subdivided into smaller named zones.
+A named geographic zone with its own operating configuration and seller/runner supply. Every Cart belongs to exactly one Market, while a Buyer Delivery Group may coordinate paid Carts from multiple Markets.
 
 **Store**:
-A seller's virtual storefront, registered to a particular market after the seller joins that market. A seller has exactly one store in each market where they trade. The store's registration determines which market it trades in and which sellers an intent can reach. A store with no active Shop Items remains registered but cannot receive Intents or create new Products. Store profile changes require operator approval no earlier than five days after initiation.
+A Seller's virtual storefront registered to a particular Market. A Seller has exactly one Store in each Market where they trade; Store registration determines which Intents and Seller Listings belong to that Market.
 
 **Pickup Location**:
-A store's registered physical place for runner collection, carrying an address, GPS pin, and optional instructions within the store's Market. It is distinct from an Exchange Point, which is a custody-transfer event, and from a buyer-facing Muster Point.
+A Store's registered physical place for First-Mile Runner collection or the origin of a seller self-submission. It is distinct from a Sortation Point, Consolidation Point, and Custody Event.
 
 **Intent**:
-A buyer's expression of demand for specific goods, visible to stores whose shop items match it. An intent carries a required item and Price Band, an optional quantity specification, an optional free-text note, and an optional reference photo or 15-second-maximum video.
+A Buyer's expression of demand for specific goods, visible to Stores whose Shop Items match it. It carries a required item and Price Band, optional quantity/note, and optional reference media.
 _Avoid_: order, request, bid (buyer-side)
 
 **Price Band**:
-The buyer's stated price expectation on an intent. It guides matching and negotiation but never caps an offer; sellers may offer above it and the buyer decides.
+The Buyer's stated price expectation on an Intent. It guides matching and negotiation but never caps a Product; the Buyer decides whether to accept.
 
 **Shop Item**:
-A persistent catalog entry inside a store, identified by a normalized item name used to match intents to stores. A seller may add and deactivate their own shop items; custom names are usable immediately, while operators control Market-wide normalization, merging, renaming, and deactivation. Variant descriptions and prices belong to the Product and negotiation, not the Shop Item.
-_Avoid_: listing, product (for the persistent sense)
+A persistent normalized catalog-vocabulary entry inside a Store, used to match Intents to sellers. It is distinct from the Seller Listing's sellable content and the fresh Product's accept-once offer.
+_Avoid_: product, Seller Listing
+
+**Seller Listing**:
+A Seller's persistent, reusable description and terms for goods, including its listing media. A Listing survives unpaid Cart release and can source successive fresh Products without reviving any retired Product.
+_Avoid_: Product, Shop Item
 
 **Reserved Goods**:
-An operator-managed, platform-wide class of goods requiring seller prequalification. A Shop Item mapped to Reserved Goods cannot receive Intents or be used to create Products without the seller's current Reserved Goods Clearance. Reserved Goods are governance classes, not ephemeral Products.
+An operator-managed class of goods requiring Seller prequalification. A mapped Shop Item or Seller Listing cannot receive new Intents or create new Products without the Seller's current Reserved Goods Clearance.
 
 **Reserved Goods Clearance**:
-A seller-scoped, operator-approved qualification for a particular Reserved Goods class, triggered when the seller onboards a mapped Shop Item. Its evidence requirements and revalidation deadline are managed and audited by operators; clearance applies across the seller's Stores while current.
+A Seller-scoped, operator-approved qualification for a particular Reserved Goods class. Its evidence and revalidation are governed by operators and apply across the Seller's Stores while current.
 
 **Product**:
-An ephemeral offer created by a seller in response to an intent. It exists only until it is accepted, expired, or withdrawn, and disappears after sale. Its price is explicit; its quantity specification is optional. Its optional photo and 15-second-maximum video become private when the product retires and are retained for a finite support/dispute period. An unaccepted product dies with its intent, and a product released without sale is retired, never resurrected. A product is accepted exactly once.
-_Avoid_: listing, seller bid
-
-**Media Hold**:
-A documented incident or legal reason that temporarily prevents deletion of a particular retired product's or expired intent's photo or video. It never resurrects the subject, changes a settlement, or applies to unrelated media.
-_Avoid_: permanent retention, evidence freeze
+A fresh, accept-once offer created from a Seller Listing in response to an Intent. Acceptance, expiry, withdrawal, or unpaid Cart release retires that Product permanently; later availability comes from a new Product with a new identity, never literal resurrection.
+_Avoid_: Seller Listing, seller bid
 
 **Negotiation**:
-The private thread between one buyer and one seller over a single product, in which either side may adjust the price. Only the buyer who posted the intent participates; no other buyers can see or join it.
+The private thread between one Buyer and one Seller over a single Product. Only the Buyer who posted the Intent participates, and negotiation history does not transfer to a replacement Product.
 _Avoid_: auction, bidding war, room
+
+**Cart**:
+A Buyer-owned set of accepted Products from exactly one Market, with a shared pre-payment deadline. Checkout binds a confirmed full-quote Payment Hold and makes it a paid Cart; later grouping does not merge its Market, payment, custody, dispute, or Settlement identity with another Cart.
+
+**Cart Release**:
+The atomic release of all unpaid Products when a Cart expires or checkout is abandoned before payment. Every released Product retires; its Seller Listing remains reusable through a fresh Product.
+
+**Abandonment**:
+An authoritative server-recorded state for unpaid checkout or fulfillment work that cannot proceed under the domain rules. Client connectivity, presence, or a client assertion cannot by itself abandon work or rewrite custody, assignment, or money.
 
 ### Fulfillment
 
-**Cart**:
-The set of products a buyer has accepted, all belonging to one market, pending checkout. A cart has a single checkout deadline shared by all its products: each new acceptance extends it (up to a fixed ceiling), and on expiry every unbought product retires together.
+**Buyer Delivery Group**:
+The coordination of one Buyer's paid Carts, potentially from multiple Markets, toward one final delivery. Each Cart remains whole and separately identifiable for payment, custody, disputes, and Settlement.
+_Avoid_: order, merged cart, pallet
 
-**Run**:
-A single runner's trip collecting every item in one cart from its sellers and delivering them, either to the buyer's location or to a muster point. One runner per cart.
-_Avoid_: trip, delivery, dispatch
+**Delivery Leg**:
+One assigned movement in the logistics network: First Mile, Second Mile, or optional Last Mile. Runner allocation, custody, route, and compensation attach to the leg rather than to a buyer-selected auction.
+_Avoid_: Run, Trip Auction, Dispatch
 
-**Muster Point**:
-A named, geolocated location, operated by a partner merchant, where a buyer collects their cart themselves instead of receiving delivery at their own location. The partner is the final exchange point of the Run, and the routed Floor Rate is calculated to that location. At launch, every Muster Point Run is fulfilled internally through an Internal Runner Pool without buyer Runner selection, with its Runner settlement leg paid to the Pool Settlement Account and visible in the Pool's Runner Contribution breakdown. After product-market fit, Ops may extend eligibility to Gig Runners without introducing buyer Runner selection; their Runner settlement legs use their personal Payout Accounts. An operator-controlled charge policy determines whether the buyer pays that delivery charge or the platform funds it; the buyer's quote and receipt always show the delivery charge and total explicitly. A platform-funded net Runner amount remains an unpaid Platform Delivery Payable rather than an automatic provider Dispatch.
+**First Mile**:
+The Delivery Leg from a Seller to the Cart's independently chosen operational local Sortation Point, performed by a Runner or by Seller self-submission. Self-submission enters the same receiving process but creates no fictional Runner movement.
 
-**Exchange Point**:
-A custody transfer during a run — seller to runner at a pickup, runner to buyer (or muster point) at the end.
+**Second Mile**:
+A facility-to-facility Delivery Leg on a Cart Path, including Sortation-to-Sortation transfer and Sortation-to-Consolidation movement, carrying logical Pallets of whole Carts. Its runner compensation is based on a manually approved Runner Worksheet rather than automatic Dispatch.
+_Avoid_: middle mile (in canonical identifiers)
 
-**Handoff**:
-The confirmation of an exchange point: the runner scans a one-time challenge shown by the other party and attaches photo evidence — the photo is required to confirm; a handoff without it stays pending and is shown to all parties as awaiting photo — and the buyer is notified.
-_Avoid_: sign-off, scan
+**Directed Route**:
+An explicitly mapped one-way movement between two Logistics Points, including a sortation transfer. Its direction, operational state, capacity, and cutoff constrain new Cart Paths independently of another Market or point's readiness.
 
-**Muster Point Receipt**:
-The custody transfer from a Runner to authorized Muster Point staff, confirmed by a per-transfer challenge and fresh photo evidence. It completes the Run and starts its dispute and settlement clock; it never auto-confirms.
+**Cart Path**:
+One Cart's acyclic, bounded-hop sequence of Directed Routes from its chosen local Sortation Point to its Buyer Delivery Group's final Consolidation Point. Direct and multi-sortation paths are valid, and Carts in one group need not share their first Sortation Point.
 
-**Muster Point Measurement**:
-Operator-observed package weights and Cart details recorded during or after Muster Point Receipt. Scale evidence includes fresh images, the calibrated scale's identity, the operator, and the measurement time. Measurements remain distinct from optional buyer- and seller-declared quantities, appear in the Runner flow, and generate a buyer notification. They inform future pricing models only and never retroactively change the current Cart's quote, charges, or Settlement.
+**Last Mile**:
+The optional Delivery Leg from a Consolidation Point to the Buyer's home. Its customer quote is standalone per Buyer Delivery Group, while an optimized multi-group Runner Trip has one runner Floor Rate.
 
-**Buyer Collection**:
-The later custody transfer from Muster Point staff to the buyer, confirmed separately by a per-transfer challenge and fresh photo evidence. It never auto-confirms and does not rewrite the completed Run's receipt or measurement history.
+**Sortation Point**:
+A logistics point that receives First-Mile goods or sortation transfers, weighs and seals whole Carts, and releases them into Second-Mile Pallets. Nonoperational status prevents new quotes/routes, including paths where it is an intermediate node, but does not erase goods already in its custody.
+
+**Second-Mile Trip**:
+The execution of one facility-to-facility Second-Mile movement on a Directed Route, including a Sortation-to-Sortation transfer. Its Pallets preserve whole-Cart identity throughout the Cart Path.
+
+**Consolidation Point**:
+A logistics point that receives Second-Mile Pallets, stores whole Carts, and releases optional Last-Mile Runner Trips. Each Buyer Delivery Group has an eligible final Consolidation Point toward which its Carts' independent paths terminate; its property documents and actual volume-days support operations and monthly finance review.
+
+**Logistics Point**:
+A Sortation Point or Consolidation Point in the mapped network. Its operational state constrains new work without rewriting existing goods, quotes, or custody.
+
+**Pallet**:
+A logical Second-Mile grouping containing whole Carts, including during a sortation transfer. A Cart cannot be split between Pallets or lose its identity within one, and a Pallet is neither a buyer order nor a money owner.
+_Avoid_: physical pallet requirement, merged cart
+
+**Runner Trip**:
+A Runner's accepted route, potentially an optimized multi-stop Last-Mile route containing several Buyer Delivery Groups. The route pays one Floor Rate as a whole even though each Delivery Group retains its standalone customer quote.
+
+**Route Proposal**:
+The stop sequence, distance/duration, and map geometry presented to an eligible Runner before Second-Mile or Last-Mile acceptance. It is an internal supply-chain view and is not buyer-safe response content.
+
+**Right of First Refusal**:
+The preferred eligible Runner's initial two-minute opportunity to accept a Delivery Leg before it opens to all enabled supply channels for eight minutes. It is not a buyer auction or automatic award.
+
+**Custody Event**:
+An append-only, Product/Cart/Pallet-aware record of a logistics transfer or exception. Confirmation requires a fresh QR challenge or one-time short code plus a fresh bound photograph; offline submissions remain pending and no custody event auto-confirms.
+_Avoid_: sign-off, scan, admin adjustment
+
+**Final Handoff**:
+The confirmed delivery of a Buyer Delivery Group's goods to the Buyer, with each contained Cart starting its own 30-minute dispute clock. There is no designated-receiver feature.
+_Avoid_: designated receiver, Muster Point Receipt, Buyer Collection
+
+**Runner Worksheet**:
+The Second-Mile record of actual weight, actual distance, and contract terms submitted for manual weekly approval. It never reprices a paid Cart and does not itself authorize automatic Dispatch.
+
+**Property Document**:
+Evidence of a Sortation or Consolidation Point's right and ability to operate. It is retained while the point is active and for 90 days after closure, subject to a specific lawful hold.
+
+### Money
+
+**Delivery Quote**:
+The immutable upfront price for a Buyer Delivery Group: fixed Consignment Fees, Sortation Bag Charges, Second Mile calculated over the independently selected Cart Paths, first 24 hours of Consolidation Storage, any allocated standalone Last-Mile Floor Rate, and fixed-plus-basis-points platform margin. A confirmed hold is required before work and later actuals or permitted pre-pickup replanning never reprice it.
+
+**Consignment Fee**:
+The fixed upfront charge for a First-Mile seller consignment. It is independent of later measured Second-Mile weight or distance.
+
+**Sortation Bag Charge**:
+The upfront charge for sortation bag handling. It does not represent Sortation Partner compensation, which remains outside Settlement and Dispatch.
+
+**Consolidation Storage**:
+The storage component whose first 24 hours are included in the upfront Delivery Quote. Actual volume-days are reviewed monthly for partner compensation without changing the paid quote.
+
+**Demurrage**:
+The separately reported consequence of chargeable storage beyond the included Consolidation Storage period. Its accrual does not rewrite the original paid Delivery Quote.
+
+**Floor Rate**:
+The formulaic runner-payable basis for a standalone Last-Mile Delivery Group quote or one optimized multi-stop Runner Trip. The platform absorbs variance between allocated customer quotes and the single optimized-trip payable.
+
+**Platform Logistics Variance**:
+The platform-absorbed difference between quoted or allocated customer logistics charges and actual or optimized logistics obligations. Last-Mile standalone-charge versus one-trip-payable variance remains separately identifiable from Cart Path and point-cost variance; neither reprices a paid Cart.
 
 **Settlement**:
-The computation performed when a run closes that determines seller, runner, platform, refund, and manual payable obligations for completed, partial, aborted, and disputed runs.
+The canonical computation of Seller, Runner, platform, refund, and reviewed logistics obligations for paid Carts and Delivery Legs. Sortation Partner compensation and Seller Penalties are explicit exceptions outside Settlement.
 _Avoid_: payout, reconciliation
 
 **Dispatch**:
-The execution of a settlement's provider-payable legs against payment providers, after the settlement decision. A dispatch carries the settlement record's legs verbatim and never decides money. Reserved for money movement only — never a synonym for a run or delivery. A Platform Delivery Payable is not a Dispatch.
+Provider execution of a Settlement's automatic payment legs, carrying those legs verbatim and never deciding money. First/Last-Mile runner obligations Dispatch weekly; Second-Mile, consolidation, sortation, and Seller Penalty processes do not create synthetic Dispatch rows.
 
 **Payment Hold**:
-A buyer's charge confirmed server-side and held against their cart before checkout (`payment_holds`: held → released | partially-refunded | refunded | failed). When payments are required, a checkout must bind a confirmed hold covering goods plus the actual buyer delivery charge; a confirmed hold survives a failed checkout and is reusable on retry. Queue execution and successful Ops replay release it only when required provider Dispatch legs exist and every such leg is sent, queued, or completed; pending or failed provider legs keep it held. An unpaid Platform Delivery Payable neither satisfies nor permanently blocks that provider-leg guard.
+A server-confirmed buyer charge covering the complete upfront Delivery Quote and goods before fulfillment begins. It survives safe checkout retries, and actual operational discrepancies never create a post-payment top-up or reprice.
 
-**Platform Delivery Payable**:
-The durable, explicitly unpaid net runner or pool obligation created when the platform funds a Muster Point delivery. It is committed with Settlement, excluded from automatic provider Dispatch and Flutterwave debit, and shown separately in ledger and Ops breakdowns until a reviewed manual resolution records write-once external payment evidence. It never changes the Settlement amount or becomes buyer money.
+**Manual Logistics Payable**:
+A durable Second-Mile or consolidation obligation released only through the applicable weekly/monthly human review and write-once external payment evidence. It is not automatic Dispatch and never changes the buyer's paid quote.
+
+**Seller Penalty**:
+An Ops-reviewed entry in a separate ledger for a Seller sanction. It is not an ad-hoc Settlement deduction, buyer charge, or balancing entry for logistics variance.
 
 **Refund**:
-The return of buyer money decided by the settlement, executed by the payments worker after the decision — by provider refund for card charges, an honest `refund-manual` state for methods the system cannot return money through, or `refund-review` when conflicting provider history blocks safe automatic execution. Ambiguous attempts reconcile against provider history before any retry. Admin resolution records write-once evidence and may accept existing provider/manual refunds or permit canonical retry; it never edits the settlement amount. A refund, like a dispatch, never decides money.
-_Avoid_: reversal, chargeback
-
-**Consumer Policy Acceptance**:
-A participant's affirmative acknowledgement of one immutable version of the consumer, returns and refund policy. It is distinct from identity or biometric consent and does not reduce statutory consumer rights.
-_Avoid_: general consent, refund waiver
+The return of buyer money decided by canonical Settlement and executed through the provider or an honest reviewed manual rail. Ambiguous provider outcomes are reconciled before retry; a refund never decides money.
 
 **Payout Account**:
-A seller's or Gig Runner's personal bank destination for settlement payouts, collected resolve-then-save (bank list → provider account-name lookup → save). Resolution at Dispatch is DB-first. Selling is never blocked on having one; a Gig Runner must have one before their first offer. Internal Runner proceeds use the separate, Ops-only Pool Settlement Account.
+A Seller's or Gig Runner's personal provider-resolved bank destination. Internal Runner proceeds use the separate Ops-only Pool Settlement Account.
 
-**Trip Auction**:
-After a cart locks, its pending Run remains available to eligible, available runners while the buyer's proposed delivery price stays open. The buyer is advised to start at the Floor Rate; runners use the cart and route details to accept or counteroffer. Each offer is presented to the buyer, who judges price and Runner Operational Status and selects the runner, so the lowest price does not automatically win. The Floor Rate guarantees a delivery option, but no runner is automatically selected. An unselected Run expires ten minutes after checkout or at the Market-close cutoff, whichever comes first.
+**Pool Settlement Account**:
+The operator-configured bank destination for Internal Runner Pool proceeds, snapshotted for the applicable assignment while retaining per-Runner attribution. It is never exposed as a Participant's personal account.
 
-**Floor Rate**:
-The formulaic delivery basis calculated for the routed destination. It advises the buyer's opening Trip Auction price, supplies the standing Internal Runner delivery option, and prices Muster Point delivery when buyer charging is enabled. Platform funding preserves the Runner basis when the Muster Point buyer charge is zero.
+**Runner Contribution**:
+The read-only attribution of a Runner's Delivery Legs and resulting payment states through an Internal Runner Pool. It is not a wallet or proof that the pool has paid the Runner.
+
+**Consumer Policy Acceptance**:
+A Participant's affirmative acknowledgement of one immutable consumer, returns, and refund policy version. It is separate from authentication, identity/biometric consent, and Trusted Device recovery and never reduces statutory rights.
+
+### Operations and communication
 
 **Reputation**:
-A participant's standing, computed by the platform from completed trips, abort rates, and dispute outcomes. Reputation is never based on user-entered ratings.
-_Avoid_: star ratings, reviews
+A Participant's platform-computed standing based on fulfillment and dispute outcomes. It never uses user-entered star ratings or reviews.
 
 **Presence**:
-A participant's time-bounded, in-Market activity signal, derived from fresh in-geofence GPS and deduplicated heartbeats. Loss of Presence removes new offer eligibility but never removes durable Market membership, Stores, pool membership, or existing Run assignments. Presence is not a guarantee that the participant or device is reachable.
-_Avoid_: online status (as a guarantee)
-
-### Communication
-
-**Lead**:
-A prospective buyer, seller, runner, or partner who has explicitly asked to receive Market Runs launch and onboarding updates. A lead is not a marketplace participant and has not completed identity verification.
-_Avoid_: user, account, Smile ID applicant
+A time-bounded availability signal derived from fresh permitted telemetry. Loss of Presence affects new-work eligibility but never proves Abandonment, removes durable membership, or rewrites an accepted Delivery Leg.
 
 **Notification**:
-A durable in-app record of a marketplace, payment, security, or service event, optionally delivered in real time while connected or by transactional email. A delivery attempt does not replace the durable record or guarantee receipt.
+A durable in-app record of a marketplace, payment, security, or service event, with best-effort push and transactional email delivery. SMS is not a delivery channel, and an attempted delivery does not replace the durable record.
+
+**Evidence Hold**:
+A documented incident or legal reason that pauses deletion of one specific listing, custody, property, or identity artifact. It never changes custody or money and does not grant a new retention period on release.
+_Avoid_: permanent retention, evidence freeze

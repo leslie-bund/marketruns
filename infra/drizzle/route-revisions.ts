@@ -1,0 +1,42 @@
+import { bigint, check, doublePrecision, index, integer, jsonb, pgTable, text, timestamp, uniqueIndex } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
+import { fulfillmentTrips, type FulfillmentRouteGeometrySnapshot } from "./fulfillment.js";
+
+export const fulfillmentRouteRevisions = pgTable("fulfillment_route_revisions", {
+  id: text("id").primaryKey(),
+  tripId: text("trip_id").notNull().references(() => fulfillmentTrips.id),
+  revision: integer("revision").notNull(),
+  addedDeliveryGroupId: text("added_delivery_group_id"),
+  addedPackageId: text("added_package_id"),
+  oldRouteId: text("old_route_id").notNull(),
+  oldRouteVersion: integer("old_route_version").notNull(),
+  newRouteId: text("new_route_id").notNull(),
+  newRouteVersion: integer("new_route_version").notNull(),
+  oldGeometry: jsonb("old_geometry").$type<FulfillmentRouteGeometrySnapshot>().notNull(),
+  newGeometry: jsonb("new_geometry").$type<FulfillmentRouteGeometrySnapshot>().notNull(),
+  oldStops: jsonb("old_stops").$type<unknown[]>().notNull(),
+  newStops: jsonb("new_stops").$type<unknown[]>().notNull(),
+  oldDistanceMeters: doublePrecision("old_distance_meters").notNull(),
+  newDistanceMeters: doublePrecision("new_distance_meters").notNull(),
+  oldDurationMs: bigint("old_duration_ms", { mode: "number" }).notNull(),
+  newDurationMs: bigint("new_duration_ms", { mode: "number" }).notNull(),
+  oldRunnerPayableKobo: bigint("old_runner_payable_kobo", { mode: "number" }).notNull(),
+  newRunnerPayableKobo: bigint("new_runner_payable_kobo", { mode: "number" }).notNull(),
+  oldEconomicsSnapshot: jsonb("old_economics_snapshot").notNull(),
+  newEconomicsSnapshot: jsonb("new_economics_snapshot").notNull(),
+  oldCapacitySnapshot: jsonb("old_capacity_snapshot").notNull(),
+  newCapacitySnapshot: jsonb("new_capacity_snapshot").notNull(),
+  oldLoadSnapshot: jsonb("old_load_snapshot").notNull(),
+  newLoadSnapshot: jsonb("new_load_snapshot").notNull(),
+  actorId: text("actor_id").notNull(),
+  reason: text("reason").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  uniqueIndex("fulfillment_route_revisions_trip_revision_unique").on(table.tripId, table.revision),
+  uniqueIndex("fulfillment_route_revisions_one_added_group_unique").on(table.tripId, table.addedDeliveryGroupId).where(sql`${table.addedDeliveryGroupId} IS NOT NULL`),
+  index("fulfillment_route_revisions_trip_created_idx").on(table.tripId, table.createdAt),
+  check("fulfillment_route_revisions_added_subject", sql`(${table.addedDeliveryGroupId} IS NOT NULL) <> (${table.addedPackageId} IS NOT NULL)`),
+  check("fulfillment_route_revisions_sequence_valid", sql`${table.revision} >= 2 AND ${table.oldRouteVersion} > 0 AND ${table.newRouteVersion} = ${table.oldRouteVersion} + 1`),
+  check("fulfillment_route_revisions_measurements_nonnegative", sql`${table.oldDistanceMeters} >= 0 AND ${table.newDistanceMeters} >= 0 AND ${table.oldDurationMs} >= 0 AND ${table.newDurationMs} >= 0`),
+  check("fulfillment_route_revisions_payables_nonnegative", sql`${table.oldRunnerPayableKobo} >= 0 AND ${table.newRunnerPayableKobo} >= 0`),
+]);

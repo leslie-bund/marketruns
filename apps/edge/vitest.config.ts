@@ -20,9 +20,17 @@ export default defineWorkersConfig({
       workers: {
         wrangler: { configPath: "../../infra/wrangler.edge.toml" },
         miniflare: {
-          // Tests never touch the network: an empty OSRM base URL disables
-          // routing, so checkout uses the market's static floor-rate inputs.
-          bindings: { OSRM_BASE_URL: "", DATABASE_URL: "", ALLOW_HEADER_AUTH: "true", ID_DOCUMENT_HMAC_SECRET: "test-document-hmac-key", OPS_LEGACY_DEV: "true", OPS_LOCAL_DEV: "true" },
+          // Network access stays disabled by default. The real-OSRM planner test
+          // runs only when its explicit opt-in binding is supplied.
+          bindings: {
+            OSRM_BASE_URL: "",
+            OSRM_LIVE_TEST_BASE_URL: process.env.OSRM_LIVE_TEST_BASE_URL ?? "",
+            DATABASE_URL: "",
+            ALLOW_HEADER_AUTH: "true",
+            ID_DOCUMENT_HMAC_SECRET: "test-document-hmac-key",
+            OPS_LEGACY_DEV: "true",
+            OPS_LOCAL_DEV: "true",
+          },
         },
         // Pending DO alarms left over from timer tests trip the pool's
         // per-file storage-isolation bookkeeping ("Isolated storage failed"),

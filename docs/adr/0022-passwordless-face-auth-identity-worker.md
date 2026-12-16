@@ -1,5 +1,7 @@
 # Passwordless face auth lives in an identity worker; sessions verify locally at the edge
 
+> **Superseded in part for the replacement by ADR-0043.** Better Auth Participant augmentation adds email/password, magic link, Google, and Apple before post-onboarding Smile ID verification. Canonical Participant ids, HMAC bearer verification, device keys, fresh-face trusted-device recovery, and local 1:1 hybrid biometrics survive; the no-credential/face-first-only and ops-only Better Auth boundaries do not. This remains legacy implementation history, not a claim that the new methods have shipped.
+
 ADR-0004 demands universal KYC before transacting, ADR-0009 puts identity vendors behind an internal abstraction, ADR-0015 keeps auth behind one middleware seam, and ADR-0016 landed the dev-stage versions of all three. Real authentication has now landed — partially, and by the owner's design: passwordless, face-first, with **no credential auth at all**. There is no password to leak, reset, or reuse. Onboarding is KYC → face enrollment → passwordless thereafter; fallback is a device-bound key (keychain/FIDO-shaped), and a lost device goes through an ops-approved reset. All of it lives in a new worker, `apps/identity` (port 8789), so the marketplace edge never touches a biometric.
 
 ## The enrollment/verify flow

@@ -16,7 +16,7 @@ if [ -f infra/.dev.vars ]; then
   done < <(node --input-type=module -e '
     import { loadDevVars } from "./infra/dev-vars.mjs";
     loadDevVars();
-    for (const key of ["FACE_VERIFIER", "PAYMENT_DISPATCHER", "PAYMENTS_REQUIRED", "BIOMETRIC_MODEL_DIR", "BIOMETRICS_SERVICE_TOKEN"]) {
+    for (const key of ["FACE_VERIFIER", "PAYMENT_DISPATCHER", "PAYMENTS_REQUIRED", "BIOMETRIC_MODEL_DIR", "BIOMETRICS_SERVICE_TOKEN", "MUSTER_INTERNAL_TOKEN", "CUSTODY_CHALLENGE_SECRET"]) {
       const value = process.env[key];
       if (value !== undefined) process.stdout.write(`${key}=${value}\0`);
     }
@@ -82,6 +82,7 @@ if [ "${1:-}" = "--stop" ]; then
     rm -f "$PIDFILE"
   fi
   pkill -9 -f "wrangler dev --config infra" 2>/dev/null
+  pkill -9 -f "next dev --port 8796" 2>/dev/null
   # Orphaned wrangler CLIs (parent = launchd) respawn workerd and keep
   # serving STALE code on the port — sweep them and their runtimes.
   for p in $(pgrep -f "cloudflare-wrangler" 2>/dev/null); do
@@ -131,22 +132,34 @@ if [ -n "${OPS_TOKEN:-}" ]; then
   nohup npx wrangler dev --config infra/wrangler.edge.toml --port 8787 \
     --var OPS_TOKEN:"${OPS_TOKEN}" \
     --var DATABASE_URL:"${DATABASE_URL:-postgres://postgres:postgres@localhost:54322/market_runs}" \
+    --var OSRM_BASE_URL:"${OSRM_BASE_URL:-https://router.project-osrm.org}" \
+    --var PAYMENTS_URL:"${PAYMENTS_URL:-http://localhost:8790}" \
     --var ALLOW_HEADER_AUTH:true \
     --var OPS_LEGACY_DEV:true \
     --var OPS_LOCAL_DEV:true \
+    --var OPS_AUTH_SECRET:"${OPS_AUTH_SECRET:-market-runs-local-ops-auth-secret-32chars}" \
+    --var OPS_BASE_URL:"${OPS_BASE_URL:-http://localhost:8787}" \
     --var PAYMENTS_REQUIRED:"${PAYMENTS_REQUIRED-}" \
     --var PAYMENTS_INTERNAL_TOKEN:"${PAYMENTS_INTERNAL_TOKEN:-market-runs-dev-payments-internal}" \
     --var NOTIFICATION_INTERNAL_TOKEN:"${NOTIFICATION_INTERNAL_TOKEN:-market-runs-dev-notification-internal}" \
+    --var MUSTER_INTERNAL_TOKEN:"${MUSTER_INTERNAL_TOKEN:-market-runs-dev-muster-internal-32chars}" \
+    --var CUSTODY_CHALLENGE_SECRET:"${CUSTODY_CHALLENGE_SECRET:-market-runs-dev-custody-secret-32chars}" \
     > .dev-logs/edge.log 2>&1 &
 else
   nohup npx wrangler dev --config infra/wrangler.edge.toml --port 8787 \
     --var DATABASE_URL:"${DATABASE_URL:-postgres://postgres:postgres@localhost:54322/market_runs}" \
+    --var OSRM_BASE_URL:"${OSRM_BASE_URL:-https://router.project-osrm.org}" \
+    --var PAYMENTS_URL:"${PAYMENTS_URL:-http://localhost:8790}" \
     --var ALLOW_HEADER_AUTH:true \
     --var OPS_LEGACY_DEV:true \
     --var OPS_LOCAL_DEV:true \
+    --var OPS_AUTH_SECRET:"${OPS_AUTH_SECRET:-market-runs-local-ops-auth-secret-32chars}" \
+    --var OPS_BASE_URL:"${OPS_BASE_URL:-http://localhost:8787}" \
     --var PAYMENTS_REQUIRED:"${PAYMENTS_REQUIRED-}" \
     --var PAYMENTS_INTERNAL_TOKEN:"${PAYMENTS_INTERNAL_TOKEN:-market-runs-dev-payments-internal}" \
     --var NOTIFICATION_INTERNAL_TOKEN:"${NOTIFICATION_INTERNAL_TOKEN:-market-runs-dev-notification-internal}" \
+    --var MUSTER_INTERNAL_TOKEN:"${MUSTER_INTERNAL_TOKEN:-market-runs-dev-muster-internal-32chars}" \
+    --var CUSTODY_CHALLENGE_SECRET:"${CUSTODY_CHALLENGE_SECRET:-market-runs-dev-custody-secret-32chars}" \
     > .dev-logs/edge.log 2>&1 &
 fi
 echo $! >> "$PIDFILE"
@@ -171,11 +184,19 @@ wait_port_free 8789
 if [ -n "${FACE_VERIFIER:-}" ]; then
   nohup npx wrangler dev --config infra/wrangler.identity.toml --port 8789 \
     --var DATABASE_URL:"${DATABASE_URL:-postgres://postgres:postgres@localhost:54322/market_runs}" \
+    --var PARTICIPANT_AUTH_ENABLED:"${PARTICIPANT_AUTH_ENABLED:-true}" \
+    --var PARTICIPANT_AUTH_BASE_URL:"${PARTICIPANT_AUTH_BASE_URL:-http://localhost:8789}" \
+    --var PARTICIPANT_AUTH_SECRET:"${PARTICIPANT_AUTH_SECRET:-market-runs-local-participant-auth-secret-32chars}" \
+    --var PARTICIPANT_AUTH_TRUSTED_ORIGINS:"${PARTICIPANT_AUTH_TRUSTED_ORIGINS:-http://localhost:8796}" \
     --var "FACE_VERIFIER:${FACE_VERIFIER}" \
     > .dev-logs/identity.log 2>&1 &
 else
   nohup npx wrangler dev --config infra/wrangler.identity.toml --port 8789 \
     --var DATABASE_URL:"${DATABASE_URL:-postgres://postgres:postgres@localhost:54322/market_runs}" \
+    --var PARTICIPANT_AUTH_ENABLED:"${PARTICIPANT_AUTH_ENABLED:-true}" \
+    --var PARTICIPANT_AUTH_BASE_URL:"${PARTICIPANT_AUTH_BASE_URL:-http://localhost:8789}" \
+    --var PARTICIPANT_AUTH_SECRET:"${PARTICIPANT_AUTH_SECRET:-market-runs-local-participant-auth-secret-32chars}" \
+    --var PARTICIPANT_AUTH_TRUSTED_ORIGINS:"${PARTICIPANT_AUTH_TRUSTED_ORIGINS:-http://localhost:8796}" \
     > .dev-logs/identity.log 2>&1 &
 fi
 echo $! >> "$PIDFILE"
@@ -210,4 +231,12 @@ nohup npx wrangler dev --config infra/wrangler.notifications.toml --port 8791 \
 echo $! >> "$PIDFILE"
 wait_http http://localhost:8791 || exit 1
 echo "notifications ready"
+
+wait_port_free 8796
+nohup env EDGE_API_URL=http://localhost:8787/operator/logistics \
+  MUSTER_EDGE_SHARED_SECRET="${MUSTER_INTERNAL_TOKEN:-market-runs-dev-muster-internal-32chars}" \
+  pnpm --filter @market-runs/muster dev > .dev-logs/muster.log 2>&1 &
+echo $! >> "$PIDFILE"
+wait_http http://localhost:8796 || exit 1
+echo "muster operator app ready on :8796"
 echo "console: http://localhost:8787/ops"

@@ -1,0 +1,29 @@
+# Stateful Seller A packaging correction after Product acceptance.
+appId: ng.marketruns.app
+tags: [stateful, seller, logistics]
+---
+- tapOn:
+    text: "Open"
+    optional: true
+- extendedWaitUntil:
+    visible: "Packaging"
+    timeout: 15000
+- extendedWaitUntil:
+    visible:
+      text: ".*Choose a category.*"
+    timeout: 15000
+- tapOn:
+    text: ".*Choose a category.*"
+    retryTapIfNoChange: true
+- extendedWaitUntil:
+    visible: "${BAG_CATEGORY_LABEL}"
+    timeout: 10000
+- tapOn: "${BAG_CATEGORY_LABEL}"
+- tapOn: "0"
+- inputText: "2"
+- tapOn: "Runner pickup"
+- tapOn: "Save packaging"
+- extendedWaitUntil:
+    visible: "Packaging saved by the server."
+    timeout: 15000
+- takeScreenshot: 01-stateful-seller-a-packaging

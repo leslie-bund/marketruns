@@ -4,7 +4,7 @@ import { defineConfig, loadEnv } from "vite";
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), "OPS_");
-  const edgeOrigin = env.OPS_EDGE_URL ?? "http://localhost:8787";
+  const edgeOrigin = process.env.OPS_EDGE_URL ?? env.OPS_EDGE_URL ?? "http://localhost:8787";
 
   return {
     base: "/",

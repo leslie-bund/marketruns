@@ -1,0 +1,44 @@
+# Assigned First-Mile Runner verifies a fresh code and captures pickup evidence.
+appId: ng.marketruns.app
+tags: [stateful, runner, logistics, custody]
+---
+- tapOn:
+    text: "Open"
+    optional: true
+- extendedWaitUntil:
+    visible: "Runner Trips"
+    timeout: 15000
+- extendedWaitUntil:
+    visible: "Seller pickup"
+    timeout: 20000
+- tapOn: "Start Seller pickup"
+- extendedWaitUntil:
+    visible: "Verify transfer code"
+    timeout: 15000
+- tapOn: "Verify transfer code"
+- extendedWaitUntil:
+    visible:
+      text: "Allow camera|Capture fresh custody photo"
+      regex: true
+    timeout: 15000
+- tapOn:
+    text: "Allow camera"
+    optional: true
+- tapOn:
+    text: "Allow"
+    optional: true
+- tapOn:
+    text: "OK"
+    optional: true
+- extendedWaitUntil:
+    visible: "Capture fresh custody photo"
+    timeout: 15000
+- tapOn: "Capture fresh custody photo"
+- extendedWaitUntil:
+    visible: "Fresh evidence uploaded. Only edge confirmation changes custody."
+    timeout: 25000
+- tapOn: "Confirm Seller pickup"
+- extendedWaitUntil:
+    visible: "CUSTODY CONFIRMED"
+    timeout: 20000
+- takeScreenshot: 02-stateful-first-mile-pickup-confirmed

@@ -28,6 +28,7 @@ import {
   RunnerReferralCodeSchema,
   ScaleCalibrationRecordSchema,
   SellerReferralAttributionSchema,
+  SellerListingSnapshotSchema,
   ShopItemRecordSchema,
   StoreRevisionSchema,
   TransportVerificationPolicySchema,
@@ -69,6 +70,7 @@ import type {
   RunnerReferralCode,
   ScaleCalibrationRecord,
   SellerReferralAttribution,
+  SellerListingSnapshot,
   ShopItemRecord,
   Store,
   StoreRevision,
@@ -188,6 +190,23 @@ const revisionFromRow = (row: Row) => StoreRevisionSchema.parse({
 const shopItemFromRow = (row: Row) => ShopItemRecordSchema.parse({
   id: row.id, storeId: row.store_id, name: row.name, normalizedName: row.normalized_name,
   active: row.active, createdAt: millis(row.created_at), updatedAt: millis(row.updated_at),
+});
+const sellerListingFromRow = (row: Row) => SellerListingSnapshotSchema.parse({
+  id: row.id,
+  sellerId: row.seller_id,
+  storeId: row.store_id,
+  marketId: row.market_id,
+  name: row.name,
+  fulfillment: row.fulfillment,
+  bagCategoryId: row.bag_category_id,
+  bagCategoryVersion: Number(row.bag_category_version),
+  state: row.state,
+  activeProductId: row.active_product_id,
+  ...(row.content !== null && row.content !== undefined ? { content: row.content } : {}),
+  ...(row.media !== null && row.media !== undefined ? { media: row.media } : {}),
+  ...(row.product_template !== null && row.product_template !== undefined ? { productTemplate: row.product_template } : {}),
+  createdAt: millis(row.created_at),
+  updatedAt: millis(row.updated_at),
 });
 const reservedGoodsFromRow = (row: Row) => ReservedGoodsSchema.parse({
   id: row.id, name: row.name, description: row.description,
@@ -510,6 +529,79 @@ export class PostgresCoreRegistry implements CoreRegistry {
       }
       for (const item of desired.values()) await this.writeShopItem(tx, item);
     }));
+  }
+
+  async saveSellerListing(listing: SellerListingSnapshot) {
+    const value = SellerListingSnapshotSchema.parse(listing);
+    return this.withSql(async (sql) => {
+      await sql`
+        INSERT INTO seller_listings (
+          id, seller_id, store_id, market_id, name, fulfillment, bag_category_id, bag_category_version,
+          state, content, media, product_template, active_product_id, created_at, updated_at
+        ) VALUES (
+          ${value.id}, ${value.sellerId}, ${value.storeId}, ${value.marketId}, ${value.name}, ${value.fulfillment},
+          ${value.bagCategoryId}, ${value.bagCategoryVersion}, ${value.state}, ${sql.json((value.content ?? {}) as never)},
+          ${sql.json((value.media ?? []) as never)}, ${sql.json((value.productTemplate ?? {}) as never)}, ${value.activeProductId ?? null},
+          ${date(value.createdAt)}, ${date(value.updatedAt)}
+        )
+        ON CONFLICT (id) DO UPDATE SET seller_id = EXCLUDED.seller_id, store_id = EXCLUDED.store_id,
+          market_id = EXCLUDED.market_id, name = EXCLUDED.name, fulfillment = EXCLUDED.fulfillment,
+          bag_category_id = EXCLUDED.bag_category_id, bag_category_version = EXCLUDED.bag_category_version,
+          state = EXCLUDED.state, content = EXCLUDED.content, media = EXCLUDED.media,
+          product_template = EXCLUDED.product_template,
+          active_product_id = COALESCE(seller_listings.active_product_id, EXCLUDED.active_product_id),
+          updated_at = EXCLUDED.updated_at`;
+    });
+  }
+  async sellerListing(listingId: string) {
+    return this.withSql(async (sql) => {
+      const rows = await sql`SELECT * FROM seller_listings WHERE id = ${listingId} LIMIT 1`;
+      return rows[0] ? sellerListingFromRow(rows[0]) : null;
+    });
+  }
+  async listSellerListings(filter: { sellerId?: string; storeId?: string; marketId?: string } = {}) {
+    return this.withSql(async (sql) => (await sql`
+      SELECT * FROM seller_listings WHERE true
+      ${filter.sellerId ? sql`AND seller_id = ${filter.sellerId}` : sql``}
+      ${filter.storeId ? sql`AND store_id = ${filter.storeId}` : sql``}
+      ${filter.marketId ? sql`AND market_id = ${filter.marketId}` : sql``}
+      ORDER BY created_at, id`).map(sellerListingFromRow));
+  }
+  async acquireSellerListing(input: { listingId: string; productId: string; marketId: string; sellerId: string; storeId: string }, now: number) {
+    return this.withSql(async (sql) => sql.begin(async (tx) => {
+      const rows = await tx`SELECT * FROM seller_listings WHERE id = ${input.listingId} FOR UPDATE`;
+      const value = rows[0] ? sellerListingFromRow(rows[0]) : null;
+      if (!value || value.marketId !== input.marketId || value.sellerId !== input.sellerId || value.storeId !== input.storeId) return null;
+      if (value.activeProductId === input.productId) return value;
+      if (value.activeProductId || (value.state !== "active" && value.state !== "restock")) return null;
+      const acquired = await tx`
+        UPDATE seller_listings SET active_product_id = ${input.productId}, state = 'active', updated_at = ${date(now)}
+        WHERE id = ${input.listingId} RETURNING *`;
+      return sellerListingFromRow(acquired[0]!);
+    }));
+  }
+  async releaseSellerListing(listingId: string, productId: string, now: number) {
+    return this.withSql(async (sql) => {
+      await sql`
+        UPDATE seller_listings SET active_product_id = NULL, state = 'restock', updated_at = ${date(now)}
+        WHERE id = ${listingId} AND active_product_id = ${productId}`;
+    });
+  }
+  async completeSellerListing(listingId: string, productId: string, now: number) {
+    return this.withSql(async (sql) => {
+      await sql`
+        UPDATE seller_listings SET active_product_id = NULL, state = 'inactive', updated_at = ${date(now)}
+        WHERE id = ${listingId} AND active_product_id = ${productId}`;
+    });
+  }
+  async reactivateSellerListing(listingId: string, sellerId: string, now: number) {
+    return this.withSql(async (sql) => {
+      const rows = await sql`
+        UPDATE seller_listings SET state = 'restock', updated_at = ${date(now)}
+        WHERE id = ${listingId} AND seller_id = ${sellerId} AND state = 'inactive' AND active_product_id IS NULL
+        RETURNING *`;
+      return rows[0] ? sellerListingFromRow(rows[0]) : null;
+    });
   }
 
   async isInternalRunner(marketId: string, participantId: string) {

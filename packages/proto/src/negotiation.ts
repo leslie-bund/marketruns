@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { KoboSchema, QuantitySchema, TimestampSchema } from "./primitives.js";
+import { PackagingSnapshotSchema, SellerListingFulfillmentSchema, SellerListingSchema } from "./fulfillment.js";
 
 /**
  * A Product is a seller's ephemeral offer in response to an Intent. It exists
@@ -24,6 +25,15 @@ export const PriceMoveSchema = z.object({
 });
 export type PriceMove = z.infer<typeof PriceMoveSchema>;
 
+export const SellerListingSnapshotSchema = SellerListingSchema.extend({
+  bagCategoryVersion: z.number().int().positive(),
+  activeProductId: z.string().min(1).nullable().optional(),
+  content: z.unknown().optional(),
+  media: z.unknown().optional(),
+  productTemplate: z.record(z.unknown()).optional(),
+});
+export type SellerListingSnapshot = z.infer<typeof SellerListingSnapshotSchema>;
+
 export const ProductSchema = z.object({
   id: z.string().min(1),
   intentId: z.string().min(1),
@@ -35,6 +45,14 @@ export const ProductSchema = z.object({
   /** Registry ids are required for authenticated offers; optional for legacy dev fixtures. */
   storeId: z.string().min(1).optional(),
   sellerParticipantId: z.string().min(1).optional(),
+  /** Persistent template identity; legacy dev offers may omit it. */
+  sellerListingId: z.string().min(1).optional(),
+  /** Embedded at retirement so the existing archive consumer persists the Listing with the Product. */
+  sellerListing: SellerListingSnapshotSchema.optional(),
+  bagCategoryId: z.string().min(1).optional(),
+  bagCount: z.number().int().positive().optional(),
+  packaging: PackagingSnapshotSchema.optional(),
+  fulfillment: SellerListingFulfillmentSchema.optional(),
   exchangePoint: z.string().min(1),
   expiresAt: TimestampSchema,
   status: ProductStatusSchema,

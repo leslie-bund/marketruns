@@ -132,7 +132,7 @@ echo
 # 2. Migrations (system of record — Drizzle, infra/drizzle)
 # --------------------------------------------------------------------------
 echo "running drizzle migrations…"
-if (cd infra/drizzle && npx drizzle-kit migrate) > .dev-logs/migrate.log 2>&1; then
+if pnpm db:migrate > .dev-logs/migrate.log 2>&1; then
   echo "✓ migrations applied"
 else
   warn "migrations FAILED — see .dev-logs/migrate.log"
@@ -232,6 +232,7 @@ echo "  archive (local)                http://localhost:8788"
 echo "  identity (local)               http://localhost:8789"
 echo "  payments (local)               http://localhost:8790"
 echo "  notifications (local)          http://localhost:8791"
+echo "  muster operators (local)       http://localhost:8796"
 if [ "${FACE_VERIFIER:-}" = "hybrid" ] || [ "${FACE_VERIFIER:-}" = "smileid" ]; then
   echo "  biometrics (loopback only)     http://127.0.0.1:8792"
 fi

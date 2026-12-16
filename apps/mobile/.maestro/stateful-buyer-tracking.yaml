@@ -1,0 +1,19 @@
+# Stateful buyer-safe tracking read after backend custody changes.
+appId: ng.marketruns.app
+tags: [stateful, buyer, logistics]
+---
+- tapOn:
+    text: "Open"
+    optional: true
+- extendedWaitUntil:
+    visible: "Delivery status"
+    timeout: 15000
+- extendedWaitUntil:
+    visible: "Destination"
+    timeout: 15000
+- assertVisible: "Charges"
+- assertNotVisible: "Pallet"
+- assertNotVisible: "Cart Path"
+- assertNotVisible: "Runner Worksheet"
+- assertNotVisible: "Route geometry"
+- takeScreenshot: 01-stateful-buyer-tracking

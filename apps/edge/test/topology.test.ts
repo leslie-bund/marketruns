@@ -18,6 +18,9 @@ const AUTH_SECRETS = {
   IDENTITY_SESSION_SECRET: "topology-identity-session-test-secret",
   IDENTITY_INTERNAL_TOKEN: "topology-identity-internal-test-token",
   OPS_AUTH_SECRET: "topology-ops-auth-test-secret-at-least-32-chars",
+  CUSTODY_CHALLENGE_SECRET: "topology-custody-challenge-test-secret-at-least-32-chars",
+  MUSTER_INTERNAL_TOKEN: "topology-muster-internal-test-token-at-least-32-chars",
+  RECOMMERCE_INTERNAL_TOKEN: "topology-recommerce-internal-test-token-at-least-32-chars",
 };
 
 describe("deployed edge topology", () => {

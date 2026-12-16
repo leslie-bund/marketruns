@@ -16,7 +16,7 @@ const sellerJoin = read("app/seller/join.tsx");
 const roleGate = read("src/features/transaction-role.tsx");
 
 test("pending KYC reuses the participant without a proof-generating retry loop", () => {
-  assert.match(kyc, /participantId: pending\.id/);
+  assert.match(kyc, /credentialParticipantId \? \{ participantId: credentialParticipantId \}/);
   assert.match(kyc, /await setActiveParticipant\(participant\);[\s\S]*participant\.kycStatus !== "verified"[\s\S]*participant\.kycStatus !== "pending"/);
   assert.match(kyc, /setPendingEnrollment\(/);
   assert.doesNotMatch(kyc, /setInterval|resumeRef/);

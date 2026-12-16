@@ -63,22 +63,15 @@ test("Store onboarding and management use structured Pickup Location and governa
   assert.doesNotMatch(read("src/features/seller/governance-evidence.tsx"), /launchImageLibrary|media-library/);
 });
 
-test("buyer auction selection is explicit, expiry-aware, and server-funded", () => {
+test("buyer fulfillment checkout uses computed options, reserved quotes, and Delivery Groups", () => {
   const checkout = read("app/buyer/checkout.tsx");
-  assert.match(checkout, /Proposed delivery price/);
-  assert.match(checkout, /Floor Rate advice/);
-  assert.match(checkout, /quote\.goodsKobo \+ collectionDeliveryKobo/);
-  assert.match(checkout, /proposedDeliveryPriceKobo/);
-  assert.match(read("src/api/client.ts"), /delivery\.kind === "plus-code" && options\.proposedDeliveryPriceKobo !== undefined/);
-  assert.match(auction, /selectTripAuctionOffer\(run\.id, offerId, refs\)/);
-  assert.match(auction, /offer\.expiresAt <= now/);
-  assert.match(auction, /EXPIRED · NO AUTOMATIC WINNER/);
-  assert.match(auction, /payment-top-up-required/);
-  assert.match(auction, /AuctionFundingRequirementSchema\.safeParse/);
-  assert.match(auction, /confirmCharge\(/);
-  assert.match(auction, /pending\.funding\.requiredTopUpKobo/);
-  for (const field of ["transportMode", "mobilityVerification", "reputationBps", "completedRunCount", "currentWorkload"]) assert.ok(auction.includes(field));
-  assert.doesNotMatch(auction, /sort\(|runnerId.*contact|precise|phone/);
+  assert.match(checkout, /getFulfillmentDeliveryOptions/);
+  assert.match(checkout, /createFulfillmentQuote/);
+  assert.match(checkout, /checkoutFulfillment\(\{ cartId, quoteId: quote\.quoteId, paymentRefs: refs \}\)/);
+  assert.match(checkout, /quote required/);
+  assert.match(checkout, /pathname: "\/buyer\/fulfillment"/);
+  assert.match(checkout, /groupId: result\.deliveryGroupId/);
+  assert.doesNotMatch(checkout, /Proposed delivery price|Floor Rate advice|proposedDeliveryPriceKobo|designated|recoverCheckout|recordRunId/);
 });
 
 test("Gig discovery keeps eligible auctions and assigned Runs on the scoped active-Runs contract", () => {

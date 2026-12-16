@@ -9,7 +9,7 @@ import type { Env } from "../config/env.js";
 import { createOpsDatabase, databaseConfigured, opsAuthSchema, type OpsDatabase } from "./db.js";
 import { sendOpsMagicLinkEmail } from "./mailer.js";
 
-export type OpsRole = "viewer" | "operator" | "admin";
+export type OpsRole = "viewer" | "operator" | "finance" | "admin";
 export interface OpsIdentity { id: string; email: string; name: string; role: OpsRole; mustChangePassword: boolean; }
 
 type Auth = ReturnType<typeof createOpsAuth>;
@@ -87,7 +87,7 @@ export function withOpsAuth(): MiddlewareHandler<{ Bindings: Env }> {
       const session = await auth.api.getSession({ headers: c.req.raw.headers });
       if (!session) return c.json({ error: "unauthenticated", message: "sign in through the dedicated ops dashboard" }, 401);
       const user = session.user as typeof session.user & { role?: string; mustChangePassword?: boolean };
-      if (user.role !== "viewer" && user.role !== "operator" && user.role !== "admin") {
+      if (user.role !== "viewer" && user.role !== "operator" && user.role !== "finance" && user.role !== "admin") {
         return c.json({ error: "forbidden", message: "operator role is not recognised" }, 403);
       }
       c.set("opsIdentity", {
@@ -106,7 +106,7 @@ export function withOpsAuth(): MiddlewareHandler<{ Bindings: Env }> {
 }
 
 export function requireOpsRole(minimum: Exclude<OpsRole, "viewer"> = "operator"): MiddlewareHandler<{ Bindings: Env }> {
-  const rank: Record<OpsRole, number> = { viewer: 0, operator: 1, admin: 2 };
+  const rank: Record<OpsRole, number> = { viewer: 0, finance: 0, operator: 1, admin: 2 };
   return async (c, next) => {
     const identity = c.get("opsIdentity");
     if (!identity) return c.json({ error: "unauthenticated" }, 401);
@@ -116,7 +116,19 @@ export function requireOpsRole(minimum: Exclude<OpsRole, "viewer"> = "operator")
   };
 }
 
-const opsRole = z.enum(["viewer", "operator", "admin"]);
+export function requireOpsFinance(): MiddlewareHandler<{ Bindings: Env }> {
+  return async (c, next) => {
+    const identity = c.get("opsIdentity");
+    if (!identity) return c.json({ error: "unauthenticated" }, 401);
+    if (identity.mustChangePassword) return c.json({ error: "password-change-required" }, 403);
+    if (identity.role !== "finance" && identity.role !== "admin") {
+      return c.json({ error: "forbidden", message: "finance or admin role required" }, 403);
+    }
+    await next();
+  };
+}
+
+const opsRole = z.enum(["viewer", "operator", "finance", "admin"]);
 const adminMutationSchemas = {
   "/ops/auth/admin/create-user": z.object({ email: z.string().email(), name: z.string().trim().min(1).max(120), role: opsRole }).strict(),
   "/ops/auth/admin/set-role": z.object({ userId: z.string().min(1), role: opsRole }).strict(),

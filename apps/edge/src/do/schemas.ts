@@ -18,6 +18,8 @@ import {
   RunnerOperationalStatusSchema,
   RunnerKindSchema,
   PackageMeasurementSchema,
+  PackagingSnapshotSchema,
+  SellerListingFulfillmentSchema,
 } from "@market-runs/proto";
 
 /**
@@ -187,6 +189,11 @@ export const OfferProductRequestSchema = ProductSchema.pick({
   sellerName: true,
   storeId: true,
   sellerParticipantId: true,
+  sellerListingId: true,
+  bagCategoryId: true,
+  bagCount: true,
+  packaging: true,
+  fulfillment: true,
   exchangePoint: true,
   photoCaptureRef: true,
   videoCaptureRef: true,
@@ -212,6 +219,40 @@ export const RetireProductRequestSchema = z.object({
   reason: ProductRetirementReasonSchema,
 });
 export type RetireProductRequest = z.infer<typeof RetireProductRequestSchema>;
+
+export const ProductPackagingRequestSchema = z.object({
+  productId: z.string().min(1),
+  packaging: PackagingSnapshotSchema,
+  submissionMethod: SellerListingFulfillmentSchema.optional(),
+});
+export type ProductPackagingRequest = z.infer<typeof ProductPackagingRequestSchema>;
+
+export const CartProductPackagingRequestSchema = z.object({ product: ProductSchema });
+export type CartProductPackagingRequest = z.infer<typeof CartProductPackagingRequestSchema>;
+
+export const CartPaymentStateRequestSchema = z.object({
+  paymentStatus: z.enum(["unpaid", "pending", "ambiguous", "paid"]),
+});
+export type CartPaymentStateRequest = z.infer<typeof CartPaymentStateRequestSchema>;
+
+export const CancelCartRequestSchema = z.object({
+  cartId: z.string().min(1),
+  /** Server-resolved owner when called from an authenticated Participant route. */
+  buyerId: z.string().min(1).optional(),
+});
+export type CancelCartRequest = z.infer<typeof CancelCartRequestSchema>;
+
+export const RematchListingCommandSchema = z.object({
+  market: z.string().min(1),
+  sellerListingId: z.string().min(1),
+  previousProductId: z.string().min(1),
+  previousIntentId: z.string().min(1),
+  product: ProductSchema,
+});
+export type RematchListingCommand = z.infer<typeof RematchListingCommandSchema>;
+
+export const RematchListingRequestSchema = z.object({ sellerListingId: z.string().min(1).optional() });
+export type RematchListingRequest = z.infer<typeof RematchListingRequestSchema>;
 
 export const InitiateHandoffRequestSchema = HandoffInitiatedSchema.pick({
   handoffId: true,

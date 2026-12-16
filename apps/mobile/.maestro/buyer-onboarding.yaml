@@ -1,0 +1,52 @@
+# Buyer credential creation, role selection, profile, and the KYC transaction gate.
+appId: ng.marketruns.app
+tags: [smoke, ci, buyer, onboarding]
+env:
+  TEST_PASSWORD: "LocalMaestroIntegration!2026"
+  TEST_EMAIL_PREFIX: "maestro.buyer"
+---
+- extendedWaitUntil:
+    visible: "Your account"
+    timeout: 10000
+- runScript: scripts/create-test-email.js
+- tapOn:
+    id: signup-name-input
+- inputText: "Maestro Integration Buyer"
+- assertVisible: "Maestro Integration Buyer"
+- tapOn:
+    id: auth-email-input
+- inputText: ${output.TEST_EMAIL}
+- assertVisible: ${output.TEST_EMAIL}
+- tapOn:
+    id: auth-password-input
+- inputText: ${TEST_PASSWORD}
+- tapOn: "Email account"
+- tapOn: "Create account and continue"
+- tapOn:
+    text: "Not Now"
+    optional: true
+- extendedWaitUntil:
+    visible: "Who are you?"
+    timeout: 25000
+- tapOn:
+    text: "Not Now"
+    optional: true
+- tapOn: "Continue as Buyer"
+- extendedWaitUntil:
+    visible: "Your profile"
+    timeout: 10000
+- tapOn: "e.g. Amina"
+- inputText: "Maestro Buyer"
+- takeScreenshot: 01-buyer-profile
+- tapOn: "Continue to verification"
+- extendedWaitUntil:
+    visible: "Verify your identity"
+    timeout: 10000
+- assertVisible: "BVN / NIN VERIFICATION"
+- swipe:
+    direction: UP
+    duration: 500
+- assertVisible: "Verify and join"
+- assertNotVisible: "Post an Intent"
+- assertNotVisible: "Delivery Group status"
+- takeScreenshot: 02-buyer-kyc-gate

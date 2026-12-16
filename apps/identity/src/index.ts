@@ -9,6 +9,7 @@ import { createDrizzleStore } from "./store.js";
 import { validateIdentityRuntime } from "./runtime-config.js";
 import { biometricDiagnosticsEnabled } from "./env.js";
 import { createDrizzleBiometricDiagnostics } from "./biometric-diagnostics.js";
+import { handleParticipantAuthRequest, participantAuthPath } from "./participant-auth/index.js";
 
 /**
  * The identity worker: owns all credential/biometric state (face enrollment +
@@ -49,15 +50,20 @@ export default {
       } else {
         const { db, client } = createDatabase(env);
         try {
-          const diagnostics = biometricDiagnosticsEnabled(env) && env.IDENTITY_CAPTURES ? createDrizzleBiometricDiagnostics(db, env.IDENTITY_CAPTURES) : undefined;
-          const app = createIdentityApp({
-            store: createDrizzleStore(db),
-            faceVerifier: createFaceVerifier(env),
-            localFaceVerifier: createLocalFaceVerifier(env, requestId),
-            passkeyVerifier: createPasskeyVerifier(env),
-            ...(diagnostics ? { diagnostics } : {}),
-          });
-          response = await app.fetch(request, env);
+          const store = createDrizzleStore(db);
+          if (participantAuthPath(url.pathname)) {
+            response = await handleParticipantAuthRequest(request, env, db, store);
+          } else {
+            const diagnostics = biometricDiagnosticsEnabled(env) && env.IDENTITY_CAPTURES ? createDrizzleBiometricDiagnostics(db, env.IDENTITY_CAPTURES) : undefined;
+            const app = createIdentityApp({
+              store,
+              faceVerifier: createFaceVerifier(env),
+              localFaceVerifier: createLocalFaceVerifier(env, requestId),
+              passkeyVerifier: createPasskeyVerifier(env),
+              ...(diagnostics ? { diagnostics } : {}),
+            });
+            response = await app.fetch(request, env);
+          }
         } finally {
           await client.end();
         }

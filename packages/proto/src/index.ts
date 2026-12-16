@@ -59,6 +59,7 @@ export * from "./store-governance.js";
 export * from "./muster.js";
 export * from "./delivery-payable.js";
 export * from "./auction.js";
+export * from "./fulfillment.js";
 
 /**
  * Everything a client (buyer / seller / runner app) may send to the edge,

@@ -1,5 +1,7 @@
 # Runbook — First Live Test (session day)
 
+> **Legacy implementation only.** This session rehearses the auction/Muster Point architecture that predates ADR-0039–0043. It is not a replacement-overhaul acceptance test and must not be used to claim Seller Listing, Buyer Delivery Group, three-leg logistics, new auth, custody, pricing, or finance behavior. For the target local gate use [logistics-overhaul-local-rehearsal.md](logistics-overhaul-local-rehearsal.md); the replacement has no production-data migration and is not claimed deployed.
+
 The first real-human test: 2–4 untrained friends on their own phones (native
 development builds, over tunnels), the owner playing **runner + ops** from the laptop, with the ops
 dashboard as the session console. Money-in runs through Flutterwave **test

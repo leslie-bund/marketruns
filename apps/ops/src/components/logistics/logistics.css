@@ -1,0 +1,125 @@
+.logistics-panel { min-width: 0; overflow: hidden; }
+.logistics-panel-note { display: flex; align-items: flex-start; gap: 9px; margin: 14px 18px 0; padding: 11px 13px; border-radius: 10px; background: #edf3e7; color: #405b4e; }
+.logistics-panel-note > svg { flex: none; margin-top: 2px; color: var(--green); }
+.logistics-panel-note p { margin: 0; font-size: 11px; line-height: 1.6; }
+.logistics-inline-warning { display: flex; align-items: center; gap: 6px; margin: 10px 0 0; color: var(--warning); font-size: 11px; }
+
+.logistics-map-panel { overflow: hidden; }
+.logistics-map-data-warning { margin: 12px 16px 0; padding: 9px 11px; border: 1px solid #e4d5b8; border-radius: 9px; background: #fdfaf3; color: var(--warning); font-size: 11px; }
+.logistics-map-wrap { position: relative; min-height: 540px; overflow: hidden; background: #e7eee5; }
+.logistics-map-canvas { position: absolute; inset: 0; width: 100%; height: 100%; min-height: 540px; font-family: inherit; }
+.logistics-map-canvas .leaflet-control-zoom a { display: grid; place-items: center; width: 40px; height: 40px; color: var(--ink); line-height: 1; }
+.logistics-map-canvas .leaflet-control-attribution { padding: 2px 5px; background: #fbfdfbe8; font-size: 11px; line-height: 1.4; }
+.logistics-map-canvas .leaflet-control-attribution a { color: #125d91; text-decoration: underline; }
+.logistics-map-marker { display: grid; place-items: center; border: 3px solid #fff; background: var(--green); color: #fff; box-shadow: 0 2px 8px #102f2640; }
+.logistics-map-marker > span { display: grid; place-items: center; width: 100%; height: 100%; font-size: 12px; font-weight: 850; line-height: 1; }
+.logistics-map-marker.market { border-radius: 50%; }
+.logistics-map-marker.sortation { border-radius: 5px; background: #9a6417; }
+.logistics-map-marker.consolidation { border-radius: 50% 50% 8px 8px; background: #485aa8; }
+.logistics-map-marker.inactive { filter: grayscale(1); opacity: .55; }
+.logistics-route-leg { transition: opacity 160ms ease-out; }
+.logistics-route-leg.selected { filter: drop-shadow(0 1px 2px #102f2655); }
+.logistics-map-popup { display: flex; flex-direction: column; align-items: flex-start; gap: 5px; min-width: 180px; font-family: inherit; }
+.logistics-map-popup strong { color: var(--ink); font-size: 13px; }
+.logistics-map-popup span { color: var(--muted); font-size: 11px; }
+.logistics-map-popup button { min-height: 34px; margin-top: 4px; padding: 5px 9px; border: 1px solid var(--line-strong); border-radius: 7px; background: var(--surface-raised); color: var(--green); font-size: 11px; font-weight: 750; }
+.logistics-map-legend { display: flex; align-items: center; gap: 10px 16px; flex-wrap: wrap; padding: 12px 16px; border-top: 1px solid var(--line); color: var(--muted); font-size: 10px; }
+.logistics-map-legend > span { display: inline-flex; align-items: center; gap: 6px; }
+.logistics-legend-node { display: inline-grid; place-items: center; width: 22px; height: 22px; border: 2px solid #fff; background: var(--green); color: #fff; box-shadow: 0 0 0 1px var(--line); font-size: 8px; font-style: normal; font-weight: 850; }
+.logistics-legend-node.market { border-radius: 50%; }
+.logistics-legend-node.sortation { border-radius: 3px; background: #9a6417; }
+.logistics-legend-node.consolidation { border-radius: 50% 50% 4px 4px; background: #485aa8; }
+.logistics-legend-line { display: inline-block; width: 28px; height: 0; border-top: 4px solid #176345; }
+.logistics-legend-line.second { border-top: 3px dashed #a46b16; }
+.logistics-legend-line.last { border-top: 3px dotted #485aa8; }
+
+.logistics-geometry-status { color: var(--muted); font-size: 11px; font-weight: 750; }
+.logistics-warning-list { display: flex; flex-direction: column; gap: 8px; }
+.logistics-leg-list { display: flex; flex-direction: column; gap: 12px; }
+.logistics-leg-card { min-width: 0; padding: 14px; border: 1px solid var(--line); border-left: 4px solid #176345; border-radius: 10px; }
+.logistics-leg-card.second { border-left-color: #a46b16; }
+.logistics-leg-card.last { border-left-color: #485aa8; }
+.logistics-leg-card > header { display: flex; align-items: flex-start; gap: 9px; }
+.logistics-leg-card > header > div { flex: 1; min-width: 0; }
+.logistics-leg-card > header > div > strong { display: block; margin-bottom: 4px; font-size: 13px; }
+.logistics-leg-card > header > span:last-child { color: var(--muted); font-size: 10px; font-weight: 750; text-transform: uppercase; }
+.logistics-leg-marker { display: inline-block; flex: none; width: 11px; height: 11px; margin-top: 3px; border-radius: 50%; background: #176345; }
+.logistics-leg-marker.second { border-radius: 2px; background: #a46b16; }
+.logistics-leg-marker.last { border-radius: 50% 50% 2px 2px; background: #485aa8; }
+.logistics-leg-endpoints { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 13px 0 4px; }
+.logistics-leg-endpoints > div { min-width: 0; padding: 10px; border-radius: 8px; background: var(--surface-subtle); }
+.logistics-leg-endpoints span, .logistics-leg-endpoints strong { display: block; }
+.logistics-leg-endpoints span { color: var(--muted); font-size: 9px; font-weight: 750; text-transform: uppercase; }
+.logistics-leg-endpoints strong { margin-top: 3px; font-size: 11px; overflow-wrap: anywhere; }
+.logistics-preference-field { display: flex; flex-direction: column; gap: 5px; margin-top: 12px; color: var(--ink); font-size: 11px; font-weight: 750; }
+.logistics-preference-field select { min-height: 42px; padding: 8px 10px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface-raised); color: var(--ink); font-size: 12px; }
+.logistics-geometry-details summary { min-height: 38px; padding-bottom: 4px; }
+.logistics-geometry-details ol { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 5px 12px; max-height: 260px; margin: 0; overflow-y: auto; padding: 10px 10px 10px 32px; border-radius: 8px; background: var(--surface-subtle); }
+.logistics-geometry-details li { padding-left: 3px; color: var(--muted); font-size: 10px; }
+.logistics-geometry-details code { overflow-wrap: anywhere; }
+.logistics-load-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.logistics-load-grid > div { min-width: 0; padding: 12px; border: 1px solid var(--line); border-radius: 9px; }
+.logistics-load-grid h4 { margin: 0 0 8px; font-size: 12px; }
+.logistics-load-grid ul { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.logistics-load-grid li { min-width: 0; padding-top: 8px; border-top: 1px solid #e7ede8; }
+.logistics-load-grid li > strong, .logistics-load-grid li > span:not(.copy-value) { display: block; }
+.logistics-load-grid li > strong { font-size: 11px; }
+.logistics-load-grid li > span:not(.copy-value) { margin-top: 3px; color: var(--muted); font-size: 9px; overflow-wrap: anywhere; }
+
+.logistics-discrepancy-list { display: flex; flex-direction: column; gap: 14px; padding: 16px; }
+.logistics-discrepancy-list > article { min-width: 0; padding: 15px; border: 1px solid var(--line); border-radius: 11px; }
+.logistics-discrepancy-list > article > header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.logistics-discrepancy-list > article > header > div { min-width: 0; }
+.logistics-discrepancy-list h3 { margin: 0 0 4px; font-size: 14px; }
+.logistics-measurement-table { min-width: 540px; border: 1px solid var(--line); border-radius: 9px; overflow: hidden; }
+.logistics-measurement-table tbody th { padding: 11px 13px; border-bottom: 1px solid #e7ede8; background: transparent; color: var(--ink); font-size: 11px; letter-spacing: 0; text-transform: none; }
+.logistics-measurement-delta { color: var(--warning) !important; font-weight: 800; }
+.logistics-exposure { display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; margin-top: 12px; padding: 12px; border-radius: 9px; background: #fdfaf3; }
+.logistics-exposure > div { flex: none; }
+.logistics-exposure span, .logistics-exposure strong { display: block; }
+.logistics-exposure span { color: var(--muted); font-size: 9px; font-weight: 750; text-transform: uppercase; }
+.logistics-exposure strong { margin-top: 3px; font-size: 18px; }
+.logistics-exposure p { max-width: 520px; margin: 0; color: var(--muted); font-size: 10px; line-height: 1.6; }
+
+.logistics-calculated-amount { font-size: 22px; }
+.logistics-formula { display: flex; flex-direction: column; gap: 5px; margin-top: 12px; padding: 11px; border-radius: 9px; background: var(--surface-subtle); }
+.logistics-formula > span { color: var(--muted); font-size: 9px; font-weight: 750; text-transform: uppercase; }
+.logistics-formula code { color: var(--ink); font-size: 11px; overflow-wrap: anywhere; }
+.logistics-worksheet-form fieldset { display: flex; flex-direction: column; gap: 13px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.logistics-worksheet-form fieldset:disabled { opacity: .72; }
+.logistics-worksheet-form .primary-button { margin-top: 0; }
+
+.logistics-policy-markets { display: flex; flex-direction: column; }
+.logistics-policy-markets > section { padding: 16px 18px; border-top: 1px solid var(--line); }
+.logistics-policy-markets > section > header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 11px; }
+.logistics-policy-markets h3 { margin: 0; font-size: 14px; }
+.logistics-policy-markets > section > header > div > span { display: block; margin-top: 2px; color: var(--muted); font-size: 10px; }
+.logistics-policy-list { display: flex; flex-direction: column; gap: 9px; }
+.logistics-policy-list > article { display: grid; grid-template-columns: minmax(100px, .65fr) minmax(150px, 1fr) minmax(170px, 1fr) minmax(170px, 1fr); gap: 12px; align-items: start; padding: 12px; border: 1px solid var(--line); border-radius: 10px; }
+.logistics-policy-leg { display: flex; align-items: center; gap: 8px; min-height: 42px; font-size: 12px; }
+.logistics-policy-leg .logistics-leg-marker { margin-top: 0; }
+.logistics-policy-list label { display: flex; flex-direction: column; gap: 5px; min-width: 0; color: var(--ink); font-size: 10px; font-weight: 750; }
+.logistics-policy-list input, .logistics-policy-list select { width: 100%; min-width: 0; min-height: 42px; padding: 8px 10px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface-raised); color: var(--ink); font-size: 12px; }
+.logistics-policy-list small { color: var(--muted); font-size: 9px; font-weight: 400; line-height: 1.45; }
+.logistics-readonly-note { margin: 0; padding: 11px 18px; border-top: 1px solid var(--line); color: var(--muted); font-size: 11px; }
+
+@media (max-width: 1120px) {
+  .logistics-load-grid { grid-template-columns: 1fr; }
+  .logistics-policy-list > article { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 760px) {
+  .logistics-map-wrap, .logistics-map-canvas { min-height: 420px; }
+  .logistics-map-legend { gap: 9px 12px; }
+  .logistics-leg-endpoints { grid-template-columns: 1fr; }
+  .logistics-exposure { flex-direction: column; gap: 8px; }
+}
+
+@media (max-width: 480px) {
+  .logistics-map-wrap, .logistics-map-canvas { min-height: 340px; }
+  .logistics-map-legend .status-pill { width: 100%; }
+  .logistics-discrepancy-list { padding: 10px; }
+  .logistics-discrepancy-list > article { padding: 11px; }
+  .logistics-discrepancy-list > article > header { flex-direction: column; }
+  .logistics-policy-list > article { grid-template-columns: 1fr; }
+}

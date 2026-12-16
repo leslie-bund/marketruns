@@ -1,0 +1,2 @@
+ALTER TABLE "user" DROP CONSTRAINT "ops_user_role_valid";--> statement-breakpoint
+ALTER TABLE "user" ADD CONSTRAINT "ops_user_role_valid" CHECK ("user"."role" IN ('viewer', 'operator', 'finance', 'admin'));

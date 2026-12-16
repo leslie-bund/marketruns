@@ -1,0 +1,822 @@
+import { sql, type SQL } from "drizzle-orm";
+import { LogisticsRouteSchema, type LogisticsRoute } from "@market-runs/proto";
+import type { FloorRateInputs } from "@market-runs/domain";
+import { runnerDispatchPolicy } from "./dispatch-policy.js";
+import type { LogisticsDatabase } from "./db.js";
+import type {
+  AutomationOutboxWrite,
+  AutomationSaveResult,
+  DispatchBroadcastWrite,
+  DispatchContract,
+  DispatchOfferHistory,
+  DispatchTripSnapshot,
+  LastMileTripWrite,
+  LastMileRouteRevisionWrite,
+  LogisticsAutomationRepository,
+  PlanningCart,
+  PlanningGroup,
+} from "./automation.js";
+
+type Row = Record<string, unknown>;
+type Transaction = Parameters<Parameters<LogisticsDatabase["transaction"]>[0]>[0];
+type Executor = LogisticsDatabase | Transaction;
+
+const BLOCKING_LAST_MILE_STATUSES = ["proposed", "dispatching", "assigned", "in-progress", "completed"] as const;
+
+async function rows(executor: Executor, query: SQL): Promise<Row[]> {
+  const result = await executor.execute(query);
+  return Array.isArray(result) ? result as Row[] : Array.from(result as unknown as Iterable<Row>);
+}
+
+async function one(executor: Executor, query: SQL): Promise<Row | null> {
+  return (await rows(executor, query))[0] ?? null;
+}
+
+function parseJson<T>(value: T): T {
+  if (typeof value !== "string") return value;
+  return JSON.parse(value) as T;
+}
+
+function text(value: unknown): string {
+  return String(value);
+}
+
+function numeric(value: unknown): number {
+  return Number(value);
+}
+
+function millis(value: unknown): number {
+  return value instanceof Date ? value.getTime() : new Date(String(value)).getTime();
+}
+
+function date(value: number | null): string | null {
+  return value === null ? null : new Date(value).toISOString();
+}
+
+function textArray(values: readonly string[]): string {
+  return `{${values.map((value) => `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`).join(",")}}`;
+}
+
+function contractProjection(row: Row): DispatchContract {
+  const floor = parseJson((row.floor_rate ?? null) as (NonNullable<DispatchContract["floorRate"]> & { bagCapacity?: number }) | null);
+  return {
+    id: text(row.id),
+    runnerId: text(row.runner_id),
+    leg: text(row.leg) as DispatchContract["leg"],
+    channel: text(row.channel) as DispatchContract["channel"],
+    ...(row.fixed_consignment_fee_kobo !== null ? { fixedConsignmentFeeKobo: numeric(row.fixed_consignment_fee_kobo) } : {}),
+    ...(row.rate_amount_kobo !== null ? {
+      rate: {
+        amountKobo: numeric(row.rate_amount_kobo),
+        weightAmount: numeric(row.rate_weight_amount),
+        weightUnitKg: numeric(row.rate_weight_unit_kg),
+        distanceKm: numeric(row.rate_distance_km),
+      },
+    } : {}),
+    ...(floor ? { floorRate: {
+      baseKobo: numeric(floor.baseKobo),
+      perKilometerKobo: numeric(floor.perKilometerKobo),
+      perMinuteKobo: numeric(floor.perMinuteKobo),
+    } } : {}),
+    ...(floor && "bagCapacity" in floor && floor.bagCapacity !== undefined ? { bagCapacity: numeric(floor.bagCapacity) } : {}),
+  };
+}
+
+function cartProjection(row: Row): PlanningCart {
+  return {
+    cartId: text(row.cart_id),
+    marketId: text(row.market_id),
+    buyerId: text(row.buyer_id),
+    paymentStatus: text(row.payment_status) as PlanningCart["paymentStatus"],
+    preparationStatus: text(row.preparation_status) as PlanningCart["preparationStatus"],
+    bagCount: numeric(row.bag_count),
+    declaredBagVolumeCm3: numeric(row.declared_bag_volume_cm3),
+  };
+}
+
+function stopProjection(row: Row): LogisticsRoute["stops"][number] {
+  return {
+    id: text(row.id),
+    sequence: numeric(row.sequence),
+    kind: text(row.kind) as LogisticsRoute["stops"][number]["kind"],
+    ...(row.point_id !== null ? { pointId: text(row.point_id) } : {}),
+    ...(row.delivery_group_id !== null ? { deliveryGroupId: text(row.delivery_group_id) } : {}),
+    location: { latitude: numeric(row.latitude), longitude: numeric(row.longitude) },
+    ...(row.instructions !== null ? { instructions: text(row.instructions) } : {}),
+  };
+}
+
+function standaloneFloorRate(group: Row): FloorRateInputs | null {
+  const charges = parseJson((group.charge_snapshot ?? {}) as Record<string, unknown>);
+  const routes = charges.standaloneLastMileRoutes;
+  if (!Array.isArray(routes) || routes.length !== 1) return null;
+  const entry = routes[0] as { floorRateInputs?: unknown };
+  if (!entry.floorRateInputs || typeof entry.floorRateInputs !== "object") return null;
+  const input = entry.floorRateInputs as Record<string, unknown>;
+  const projected = {
+    distanceMeters: numeric(input.distanceMeters),
+    estimatedDurationMs: numeric(input.estimatedDurationMs),
+    baseKobo: numeric(input.baseKobo),
+    perKilometerKobo: numeric(input.perKilometerKobo),
+    perMinuteKobo: numeric(input.perMinuteKobo),
+  };
+  return Object.values(projected).every((value) => Number.isFinite(value) && value >= 0) ? projected : null;
+}
+
+async function appendOutbox(executor: Executor, write: AutomationOutboxWrite): Promise<boolean> {
+  const inserted = await rows(executor, sql`
+    INSERT INTO fulfillment_outbox (
+      id, aggregate_type, aggregate_id, event_type, dedupe_key, payload, status, available_at, created_at
+    ) VALUES (
+      ${write.id}, ${write.aggregateType}, ${write.aggregateId}, ${write.eventType}, ${write.dedupeKey},
+      ${JSON.stringify(write.payload)}::jsonb, 'pending', ${date(write.now)}, ${date(write.now)}
+    ) ON CONFLICT (dedupe_key) DO NOTHING RETURNING id
+  `);
+  return inserted.length === 1;
+}
+
+export class PostgresLogisticsAutomationRepository implements LogisticsAutomationRepository {
+  constructor(private readonly db: LogisticsDatabase) {}
+
+  async planningGroups(_now: number): Promise<PlanningGroup[]> {
+    const groupRows = await rows(this.db, sql`
+      SELECT g.*, pg.plan_id, p.market_id AS point_market_id, p.latitude AS point_latitude,
+        p.longitude AS point_longitude, p.operational_state, p.verification, p.verification_due_at
+      FROM delivery_groups g
+      JOIN fulfillment_plan_groups pg ON pg.delivery_group_id = g.id
+      JOIN logistics_network_points p ON p.id = g.consolidation_point_id
+      WHERE g.mode = 'home' AND (
+        g.locked_at IS NOT NULL OR EXISTS (
+          SELECT 1 FROM fulfillment_carts ready WHERE ready.delivery_group_id = g.id
+            AND ready.preparation_status = 'ready-for-collection'
+        ) OR EXISTS (
+          SELECT 1 FROM fulfillment_outbox event WHERE event.aggregate_type = 'delivery-group'
+            AND event.aggregate_id = g.id AND event.event_type = 'logistics.delivery-group.locked'
+        )
+      ) AND NOT EXISTS (
+        SELECT 1 FROM fulfillment_trip_stops existing_stop
+        JOIN fulfillment_trips existing_trip ON existing_trip.id = existing_stop.trip_id
+        WHERE existing_stop.delivery_group_id = g.id AND existing_trip.leg = 'last-mile'
+          AND existing_trip.status = ANY(${textArray(BLOCKING_LAST_MILE_STATUSES)}::text[])
+      )
+      ORDER BY g.consolidation_point_id, g.locked_at NULLS LAST, g.id
+      LIMIT 200
+    `);
+    return this.projectGroups(this.db, groupRows);
+  }
+
+  private async projectGroups(executor: Executor, groupRows: Row[]): Promise<PlanningGroup[]> {
+    const groups: PlanningGroup[] = [];
+    for (const group of groupRows) {
+      const groupId = text(group.id);
+      const carts = (await rows(executor, sql`
+        SELECT * FROM fulfillment_carts WHERE delivery_group_id = ${groupId} ORDER BY cart_id
+      `)).map(cartProjection);
+      const cartIds = carts.map((cart) => cart.cartId);
+      const discrepancies = cartIds.length === 0 ? [] : await rows(executor, sql`
+        SELECT id FROM packaging_discrepancies
+        WHERE cart_id = ANY(${textArray(cartIds)}::text[]) AND status = 'open' ORDER BY id
+      `);
+      const quotes = await rows(executor, sql`
+        SELECT q.snapshot, m.config FROM fulfillment_checkout_quotes q
+        LEFT JOIN markets m ON m.id = q.market_id
+        WHERE q.delivery_group_id = ${groupId}
+      `);
+      let cutoffAt: number | null = null;
+      for (const quote of quotes) {
+        const snapshot = parseJson(quote.snapshot as Record<string, unknown>);
+        const config = parseJson((quote.config ?? {}) as Record<string, unknown>);
+        const rawCutoff = Number(snapshot.cutoffAt);
+        const buffer = numeric(config.bufferMs ?? 0);
+        const effective = rawCutoff - buffer;
+        if (Number.isSafeInteger(effective)) cutoffAt = cutoffAt === null ? effective : Math.min(cutoffAt, effective);
+      }
+      const destination = parseJson(group.destination as Record<string, unknown>);
+      let projectedDestination: PlanningGroup["destination"];
+      if (destination.mode === "home") {
+        const location = destination.location as { latitude?: unknown; longitude?: unknown } | undefined;
+        if (!location || !Number.isFinite(Number(location.latitude)) || !Number.isFinite(Number(location.longitude))) {
+          throw new Error(`Home Delivery Group ${groupId} has no resolved destination coordinates`);
+        }
+        projectedDestination = {
+          mode: "home",
+          address: text(destination.address),
+          ...(destination.plusCode !== undefined ? { plusCode: text(destination.plusCode) } : {}),
+          ...(destination.instructions !== undefined ? { instructions: text(destination.instructions) } : {}),
+          location: { latitude: numeric(location.latitude), longitude: numeric(location.longitude) },
+        };
+      } else if (destination.mode === "collection" && destination.collectionPointId !== undefined) {
+        projectedDestination = {
+          mode: "collection",
+          address: text(destination.address),
+          collectionPointId: text(destination.collectionPointId),
+          ...(destination.instructions !== undefined ? { instructions: text(destination.instructions) } : {}),
+        };
+      } else {
+        throw new Error(`Delivery Group ${groupId} has an invalid destination snapshot`);
+      }
+      groups.push({
+        id: groupId,
+        buyerId: text(group.buyer_id),
+        planId: text(group.plan_id),
+        consolidationPoint: {
+          id: text(group.consolidation_point_id),
+          marketId: text(group.point_market_id),
+          location: { latitude: numeric(group.point_latitude), longitude: numeric(group.point_longitude) },
+          operationalState: text(group.operational_state) as PlanningGroup["consolidationPoint"]["operationalState"],
+          verification: text(group.verification) as PlanningGroup["consolidationPoint"]["verification"],
+          verificationDueAt: group.verification_due_at === null ? null : millis(group.verification_due_at),
+        },
+        destination: projectedDestination,
+        serviceDay: text(parseJson((group.charge_snapshot ?? {}) as Record<string, unknown>).serviceDay),
+        ...(group.locked_at !== null ? { lockedAt: millis(group.locked_at) } : {}),
+        cutoffAt,
+        standaloneLastMile: standaloneFloorRate(group),
+        blockingDiscrepancyIds: discrepancies.map((row) => text(row.id)),
+        carts,
+      });
+    }
+    return groups;
+  }
+
+  async lastMileContracts(consolidationPointId: string, now: number): Promise<DispatchContract[]> {
+    const result = await rows(this.db, sql`
+      SELECT c.* FROM runner_contracts c
+      JOIN logistics_network_points point ON point.id = ${consolidationPointId}
+      JOIN dispatch_policies policy ON policy.market_id = point.market_id AND policy.leg = 'last-mile' AND policy.active = true
+      WHERE c.leg = 'last-mile' AND c.active = true AND c.effective_from <= ${date(now)}
+        AND (c.effective_to IS NULL OR c.effective_to > ${date(now)})
+        AND (c.channel = 'internal' OR (c.channel = 'gig' AND policy.gig_enabled = true))
+      ORDER BY c.runner_id, c.effective_from DESC, c.id DESC
+    `);
+    const latestByRunner = new Map<string, DispatchContract>();
+    for (const row of result) {
+      if (!latestByRunner.has(text(row.runner_id))) latestByRunner.set(text(row.runner_id), contractProjection(row));
+    }
+    return [...latestByRunner.values()];
+  }
+
+  async saveLastMileTrip(write: LastMileTripWrite): Promise<AutomationSaveResult> {
+    return this.db.transaction(async (tx) => {
+      const existing = await one(tx, sql`SELECT id FROM fulfillment_trips WHERE id = ${write.tripId} FOR UPDATE`);
+      if (existing) return "already-exists";
+      const groupIds = [...write.groupIds].sort();
+      const groupRows = await rows(tx, sql`
+        SELECT g.*, pg.plan_id FROM delivery_groups g
+        JOIN fulfillment_plan_groups pg ON pg.delivery_group_id = g.id
+        WHERE g.id = ANY(${textArray(groupIds)}::text[])
+        ORDER BY g.id FOR UPDATE OF g
+      `);
+      if (groupRows.length !== groupIds.length) return "no-longer-eligible";
+      const carts = await rows(tx, sql`
+        SELECT * FROM fulfillment_carts WHERE delivery_group_id = ANY(${textArray(groupIds)}::text[])
+        ORDER BY cart_id FOR UPDATE
+      `);
+      const cartsByGroup = new Map<string, Row[]>();
+      for (const cart of carts) {
+        const entries = cartsByGroup.get(text(cart.delivery_group_id)) ?? [];
+        entries.push(cart);
+        cartsByGroup.set(text(cart.delivery_group_id), entries);
+      }
+      const sourcePlanIds = [...new Set(groupRows.map((group) => text(group.plan_id)))].sort();
+      if (JSON.stringify(sourcePlanIds) !== JSON.stringify([...write.sourcePlanIds].sort()) || groupRows.some((group) => {
+        const groupCarts = cartsByGroup.get(text(group.id)) ?? [];
+        return group.mode !== "home" || group.locked_at === null || groupCarts.length === 0 || groupCarts.some((cart) =>
+          cart.buyer_id !== group.buyer_id || cart.payment_status !== "paid" || cart.preparation_status !== "ready-for-collection");
+      })) return "no-longer-eligible";
+      const blocking = await one(tx, sql`
+        SELECT d.id FROM packaging_discrepancies d
+        JOIN fulfillment_carts c ON c.cart_id = d.cart_id
+        WHERE c.delivery_group_id = ANY(${textArray(groupIds)}::text[]) AND d.status = 'open' LIMIT 1
+      `);
+      if (blocking) return "no-longer-eligible";
+      const point = await one(tx, sql`
+        SELECT id, operational_state, verification, verification_due_at FROM logistics_network_points
+        WHERE id = ${write.route.originPointId} FOR UPDATE
+      `);
+      if (!point || point.operational_state !== "active" || point.verification !== "verified" ||
+          (point.verification_due_at !== null && millis(point.verification_due_at) <= write.now)) {
+        return "no-longer-eligible";
+      }
+      const active = await one(tx, sql`
+        SELECT t.id FROM fulfillment_trips t
+        JOIN fulfillment_trip_stops s ON s.trip_id = t.id
+        WHERE s.delivery_group_id = ANY(${textArray(groupIds)}::text[]) AND t.leg = 'last-mile'
+          AND t.status = ANY(${textArray(BLOCKING_LAST_MILE_STATUSES)}::text[]) LIMIT 1
+      `);
+      if (active) return "no-longer-eligible";
+
+      const canonicalPlanId = text(groupRows[0]!.plan_id);
+      for (let index = 0; index < groupRows.length; index += 1) {
+        const group = groupRows[index]!;
+        const oldPlanId = text(group.plan_id);
+        if (oldPlanId !== canonicalPlanId) {
+          await tx.execute(sql`
+            UPDATE fulfillment_plan_groups SET plan_id = ${canonicalPlanId}, sequence = ${index + 1}
+            WHERE delivery_group_id = ${text(group.id)} AND plan_id = ${oldPlanId}
+          `);
+          await tx.execute(sql`UPDATE fulfillment_trips SET plan_id = ${canonicalPlanId} WHERE plan_id = ${oldPlanId}`);
+        }
+      }
+      await tx.execute(sql`
+        UPDATE fulfillment_plans SET status = 'locked', updated_at = ${date(write.now)} WHERE id = ${canonicalPlanId}
+      `);
+      await tx.execute(sql`
+        INSERT INTO logistics_routes (
+          id, version, leg, origin_point_id, destination_point_id, geometry, distance_meters, duration_ms,
+          stops, active, created_at
+        ) VALUES (
+          ${write.route.id}, ${write.route.version}, 'last-mile', ${write.route.originPointId}, NULL,
+          ${JSON.stringify(write.route.geometry)}::jsonb, ${write.route.distanceMeters}, ${write.route.durationMs},
+          ${JSON.stringify(write.route.stops)}::jsonb, true, ${date(write.now)}
+        ) ON CONFLICT (id, version) DO NOTHING
+      `);
+      await tx.execute(sql`
+        INSERT INTO fulfillment_trips (
+          id, plan_id, leg, route_id, route_version, proposed_geometry, proposed_distance_meters,
+          proposed_duration_ms, second_mile_load_id, status, created_at
+        ) VALUES (
+          ${write.tripId}, ${canonicalPlanId}, 'last-mile', ${write.route.id}, ${write.route.version},
+          ${JSON.stringify(write.route.geometry)}::jsonb, ${write.route.distanceMeters}, ${write.route.durationMs},
+          NULL, 'proposed', ${date(write.now)}
+        )
+      `);
+      for (const stop of write.route.stops) {
+        await tx.execute(sql`
+          INSERT INTO fulfillment_trip_stops (
+            id, trip_id, sequence, kind, point_id, delivery_group_id, latitude, longitude, instructions
+          ) VALUES (
+            ${stop.id}, ${write.tripId}, ${stop.sequence}, ${stop.kind}, ${stop.pointId ?? null},
+            ${stop.deliveryGroupId ?? null}, ${stop.location.latitude}, ${stop.location.longitude}, ${stop.instructions ?? null}
+          )
+        `);
+      }
+      await appendOutbox(tx, {
+        id: `outbox:last-mile-trip:${write.tripId}`,
+        aggregateType: "fulfillment-trip",
+        aggregateId: write.tripId,
+        eventType: "logistics.last-mile-trip.planned",
+        dedupeKey: `logistics.last-mile-trip.planned:${write.tripId}`,
+        payload: {
+          tripId: write.tripId,
+          planId: canonicalPlanId,
+          groupIds: write.groupIds,
+          sourcePlanIds: write.sourcePlanIds,
+          route: write.route,
+          capacity: write.capacity,
+          load: write.load,
+          earningSnapshot: write.earningSnapshot,
+          cutoffAt: write.cutoffAt,
+        },
+        now: write.now,
+      });
+      return "created";
+    });
+  }
+
+  async saveLastMileRouteRevision(write: LastMileRouteRevisionWrite): Promise<AutomationSaveResult> {
+    return this.db.transaction(async (tx) => {
+      const revisionId = `route-revision:${write.tripId}:${write.revision}`;
+      const existingRevision = await one(tx, sql`SELECT id FROM fulfillment_route_revisions WHERE id = ${revisionId}`);
+      if (existingRevision) return "already-exists";
+      const trip = await one(tx, sql`SELECT * FROM fulfillment_trips WHERE id = ${write.tripId} FOR UPDATE`);
+      if (!trip || (trip.status !== "proposed" && trip.status !== "dispatching") || trip.started_at !== null ||
+          numeric(trip.route_version) !== write.oldRoute.version || write.route.version !== write.oldRoute.version + 1) {
+        return "no-longer-eligible";
+      }
+      const assignment = await one(tx, sql`SELECT id FROM dispatch_assignments WHERE trip_id = ${write.tripId}`);
+      if (assignment) return "no-longer-eligible";
+      const groupIds = [...write.groupIds].sort();
+      const groupRows = await rows(tx, sql`
+        SELECT g.*, pg.plan_id FROM delivery_groups g
+        JOIN fulfillment_plan_groups pg ON pg.delivery_group_id = g.id
+        WHERE g.id = ANY(${textArray(groupIds)}::text[])
+        ORDER BY g.id FOR UPDATE OF g
+      `);
+      if (groupRows.length !== groupIds.length) return "no-longer-eligible";
+      const carts = await rows(tx, sql`
+        SELECT * FROM fulfillment_carts WHERE delivery_group_id = ANY(${textArray(groupIds)}::text[])
+        ORDER BY cart_id FOR UPDATE
+      `);
+      const cartsByGroup = new Map<string, Row[]>();
+      for (const cart of carts) {
+        const entries = cartsByGroup.get(text(cart.delivery_group_id)) ?? [];
+        entries.push(cart);
+        cartsByGroup.set(text(cart.delivery_group_id), entries);
+      }
+      const sourcePlanIds = [...new Set(groupRows.map((group) => text(group.plan_id)))].sort();
+      if (JSON.stringify(sourcePlanIds) !== JSON.stringify([...write.sourcePlanIds].sort()) || groupRows.some((group) => {
+        const groupCarts = cartsByGroup.get(text(group.id)) ?? [];
+        return group.mode !== "home" || group.locked_at === null || groupCarts.length === 0 || groupCarts.some((cart) =>
+          cart.buyer_id !== group.buyer_id || cart.payment_status !== "paid" || cart.preparation_status !== "ready-for-collection");
+      })) return "no-longer-eligible";
+      const blocking = await one(tx, sql`
+        SELECT d.id FROM packaging_discrepancies d JOIN fulfillment_carts c ON c.cart_id = d.cart_id
+        WHERE c.delivery_group_id = ANY(${textArray(groupIds)}::text[]) AND d.status = 'open' LIMIT 1
+      `);
+      if (blocking) return "no-longer-eligible";
+      const duplicate = await one(tx, sql`
+        SELECT t.id FROM fulfillment_trips t JOIN fulfillment_trip_stops s ON s.trip_id = t.id
+        WHERE s.delivery_group_id = ${write.addedDeliveryGroupId} AND t.leg = 'last-mile'
+          AND t.status = ANY(${textArray(BLOCKING_LAST_MILE_STATUSES)}::text[]) LIMIT 1
+      `);
+      if (duplicate) return "no-longer-eligible";
+      const point = await one(tx, sql`
+        SELECT id, operational_state, verification, verification_due_at FROM logistics_network_points
+        WHERE id = ${write.route.originPointId} FOR UPDATE
+      `);
+      if (!point || point.operational_state !== "active" || point.verification !== "verified" ||
+          (point.verification_due_at !== null && millis(point.verification_due_at) <= write.now)) {
+        return "no-longer-eligible";
+      }
+      const oldRoute = await one(tx, sql`
+        SELECT id, version FROM logistics_routes WHERE id = ${write.oldRoute.id} AND version = ${write.oldRoute.version} FOR UPDATE
+      `);
+      if (!oldRoute) return "no-longer-eligible";
+      const addedGroup = groupRows.find((group) => text(group.id) === write.addedDeliveryGroupId);
+      if (!addedGroup) return "no-longer-eligible";
+      const canonicalPlanId = text(trip.plan_id);
+      const oldPlanId = text(addedGroup.plan_id);
+      const sequence = await one(tx, sql`
+        SELECT COALESCE(MAX(sequence), 0)::int + 1 AS next FROM fulfillment_plan_groups WHERE plan_id = ${canonicalPlanId}
+      `);
+      await tx.execute(sql`
+        UPDATE fulfillment_plan_groups SET plan_id = ${canonicalPlanId}, sequence = ${numeric(sequence?.next)}
+        WHERE delivery_group_id = ${write.addedDeliveryGroupId} AND plan_id = ${oldPlanId}
+      `);
+      if (oldPlanId !== canonicalPlanId) {
+        await tx.execute(sql`UPDATE fulfillment_trips SET plan_id = ${canonicalPlanId} WHERE plan_id = ${oldPlanId}`);
+      }
+      await tx.execute(sql`
+        UPDATE logistics_routes SET active = false, retired_at = ${date(write.now)}
+        WHERE id = ${write.oldRoute.id} AND version = ${write.oldRoute.version}
+      `);
+      await tx.execute(sql`
+        INSERT INTO logistics_routes (
+          id, version, leg, origin_point_id, destination_point_id, geometry, distance_meters, duration_ms,
+          stops, active, created_at
+        ) VALUES (
+          ${write.route.id}, ${write.route.version}, 'last-mile', ${write.route.originPointId}, NULL,
+          ${JSON.stringify(write.route.geometry)}::jsonb, ${write.route.distanceMeters}, ${write.route.durationMs},
+          ${JSON.stringify(write.route.stops)}::jsonb, true, ${date(write.now)}
+        )
+      `);
+      const updatedTrip = await rows(tx, sql`
+        UPDATE fulfillment_trips SET route_id = ${write.route.id}, route_version = ${write.route.version},
+          proposed_geometry = ${JSON.stringify(write.route.geometry)}::jsonb,
+          proposed_distance_meters = ${write.route.distanceMeters}, proposed_duration_ms = ${write.route.durationMs}
+        WHERE id = ${write.tripId} AND route_version = ${write.oldRoute.version} AND started_at IS NULL
+          AND status IN ('proposed', 'dispatching') RETURNING id
+      `);
+      if (updatedTrip.length === 0) throw new Error("Last-Mile route changed during revision commit");
+      await tx.execute(sql`DELETE FROM fulfillment_trip_stops WHERE trip_id = ${write.tripId}`);
+      for (const stop of write.route.stops) {
+        await tx.execute(sql`
+          INSERT INTO fulfillment_trip_stops (
+            id, trip_id, sequence, kind, point_id, delivery_group_id, latitude, longitude, instructions
+          ) VALUES (
+            ${stop.id}, ${write.tripId}, ${stop.sequence}, ${stop.kind}, ${stop.pointId ?? null},
+            ${stop.deliveryGroupId ?? null}, ${stop.location.latitude}, ${stop.location.longitude}, ${stop.instructions ?? null}
+          )
+        `);
+      }
+      const expiredOffers = await rows(tx, sql`
+        UPDATE dispatch_offers SET status = 'expired' WHERE trip_id = ${write.tripId} AND status = 'open' RETURNING id
+      `);
+      await tx.execute(sql`
+        INSERT INTO fulfillment_route_revisions (
+          id, trip_id, revision, added_delivery_group_id, added_package_id,
+          old_route_id, old_route_version, new_route_id, new_route_version,
+          old_geometry, new_geometry, old_stops, new_stops,
+          old_distance_meters, new_distance_meters, old_duration_ms, new_duration_ms,
+          old_runner_payable_kobo, new_runner_payable_kobo,
+          old_economics_snapshot, new_economics_snapshot, old_capacity_snapshot, new_capacity_snapshot,
+          old_load_snapshot, new_load_snapshot, actor_id, reason, created_at
+        ) VALUES (
+          ${revisionId}, ${write.tripId}, ${write.revision}, ${write.addedDeliveryGroupId}, NULL,
+          ${write.oldRoute.id}, ${write.oldRoute.version}, ${write.route.id}, ${write.route.version},
+          ${JSON.stringify(write.oldRoute.geometry)}::jsonb, ${JSON.stringify(write.route.geometry)}::jsonb,
+          ${JSON.stringify(write.oldRoute.stops)}::jsonb, ${JSON.stringify(write.route.stops)}::jsonb,
+          ${write.oldRoute.distanceMeters}, ${write.route.distanceMeters}, ${write.oldRoute.durationMs}, ${write.route.durationMs},
+          ${write.oldEarningSnapshot.runnerPayableKobo}, ${write.earningSnapshot.runnerPayableKobo},
+          ${JSON.stringify(write.oldEarningSnapshot)}::jsonb, ${JSON.stringify(write.earningSnapshot)}::jsonb,
+          ${JSON.stringify(write.oldCapacity)}::jsonb, ${JSON.stringify(write.capacity)}::jsonb,
+          ${JSON.stringify(write.oldLoad)}::jsonb, ${JSON.stringify(write.load)}::jsonb,
+          ${write.actorId}, ${write.reason}, ${date(write.now)}
+        )
+      `);
+      await appendOutbox(tx, {
+        id: `outbox:${revisionId}`,
+        aggregateType: "fulfillment-trip",
+        aggregateId: write.tripId,
+        eventType: "logistics.last-mile-route.revised",
+        dedupeKey: `logistics.last-mile-route.revised:${revisionId}`,
+        payload: {
+          revisionId,
+          tripId: write.tripId,
+          revision: write.revision,
+          addedDeliveryGroupId: write.addedDeliveryGroupId,
+          oldRouteVersion: write.oldRoute.version,
+          newRouteVersion: write.route.version,
+          oldGeometry: write.oldRoute.geometry,
+          newGeometry: write.route.geometry,
+          oldStops: write.oldRoute.stops,
+          newStops: write.route.stops,
+          oldDistanceMeters: write.oldRoute.distanceMeters,
+          newDistanceMeters: write.route.distanceMeters,
+          oldDurationMs: write.oldRoute.durationMs,
+          newDurationMs: write.route.durationMs,
+          oldRunnerPayableKobo: write.oldEarningSnapshot.runnerPayableKobo,
+          newRunnerPayableKobo: write.earningSnapshot.runnerPayableKobo,
+          actorId: write.actorId,
+          reason: write.reason,
+          expiredOfferIds: expiredOffers.map((offer) => text(offer.id)),
+        },
+        now: write.now,
+      });
+      return "created";
+    });
+  }
+
+  async appendOutbox(write: AutomationOutboxWrite): Promise<void> {
+    await appendOutbox(this.db, write);
+  }
+
+  async dispatchTrips(now: number): Promise<DispatchTripSnapshot[]> {
+    const tripRows = await rows(this.db, sql`
+      SELECT t.* FROM fulfillment_trips t
+      WHERE t.status IN ('proposed', 'dispatching')
+        AND NOT EXISTS (SELECT 1 FROM dispatch_assignments a WHERE a.trip_id = t.id)
+      ORDER BY t.created_at, t.id LIMIT 100
+    `);
+    const trips: DispatchTripSnapshot[] = [];
+    for (const trip of tripRows) trips.push(await this.dispatchTrip(this.db, trip, now));
+    return trips;
+  }
+
+  async replanningTrips(now: number): Promise<DispatchTripSnapshot[]> {
+    const tripRows = await rows(this.db, sql`
+      SELECT * FROM fulfillment_trips WHERE leg = 'last-mile'
+        AND status IN ('proposed', 'dispatching', 'assigned', 'in-progress')
+      ORDER BY created_at, id LIMIT 100
+    `);
+    const trips: DispatchTripSnapshot[] = [];
+    for (const trip of tripRows) trips.push(await this.dispatchTrip(this.db, trip, now));
+    return trips;
+  }
+
+  private async dispatchTrip(executor: Executor, trip: Row, now: number): Promise<DispatchTripSnapshot> {
+    const tripId = text(trip.id);
+    const [stopRows, routeRow, offerRows, plannedEvent, openedEvent, latestRevision] = await Promise.all([
+      rows(executor, sql`SELECT * FROM fulfillment_trip_stops WHERE trip_id = ${tripId} ORDER BY sequence, id`),
+      one(executor, sql`SELECT * FROM logistics_routes WHERE id = ${text(trip.route_id)} AND version = ${numeric(trip.route_version)}`),
+      rows(executor, sql`SELECT * FROM dispatch_offers WHERE trip_id = ${tripId} ORDER BY offered_at, id`),
+      one(executor, sql`
+        SELECT payload FROM fulfillment_outbox WHERE aggregate_type = 'fulfillment-trip' AND aggregate_id = ${tripId}
+          AND event_type = 'logistics.last-mile-trip.planned'
+      `),
+      one(executor, sql`
+        SELECT payload FROM fulfillment_outbox WHERE aggregate_type = 'fulfillment-trip' AND aggregate_id = ${tripId}
+          AND event_type = 'logistics.trip.dispatch-opened'
+      `),
+      one(executor, sql`
+        SELECT * FROM fulfillment_route_revisions WHERE trip_id = ${tripId} ORDER BY revision DESC LIMIT 1
+      `),
+    ]);
+    let baseRoute: LogisticsRoute | null = null;
+    let marketId: string | null = null;
+    if (routeRow) {
+      baseRoute = LogisticsRouteSchema.parse({
+        id: text(routeRow.id),
+        version: numeric(routeRow.version),
+        leg: text(routeRow.leg),
+        originPointId: text(routeRow.origin_point_id),
+        ...(routeRow.destination_point_id !== null ? { destinationPointId: text(routeRow.destination_point_id) } : {}),
+        geometry: parseJson(routeRow.geometry),
+        distanceMeters: numeric(routeRow.distance_meters),
+        durationMs: numeric(routeRow.duration_ms),
+        stops: parseJson(routeRow.stops),
+        active: Boolean(routeRow.active),
+      });
+      const origin = await one(executor, sql`SELECT market_id FROM logistics_network_points WHERE id = ${text(routeRow.origin_point_id)}`);
+      marketId = origin ? text(origin.market_id) : null;
+    } else {
+      const quote = await one(executor, sql`
+        SELECT market_id, snapshot FROM fulfillment_checkout_quotes
+        WHERE snapshot->'firstMileRoute'->>'id' = ${text(trip.route_id)}
+          OR snapshot->'secondMileRoute'->>'id' = ${text(trip.route_id)}
+        ORDER BY created_at LIMIT 1
+      `);
+      if (quote) {
+        marketId = text(quote.market_id);
+        const snapshot = parseJson(quote.snapshot as Record<string, unknown>);
+        const candidate = text(trip.leg) === "first-mile" ? snapshot.firstMileRoute : snapshot.secondMileRoute;
+        const parsed = LogisticsRouteSchema.safeParse(candidate);
+        if (parsed.success) baseRoute = parsed.data;
+      }
+    }
+    const route = baseRoute ? LogisticsRouteSchema.parse({
+      ...baseRoute,
+      geometry: parseJson(trip.proposed_geometry),
+      distanceMeters: numeric(trip.proposed_distance_meters),
+      durationMs: numeric(trip.proposed_duration_ms),
+      stops: stopRows.map(stopProjection),
+      active: true,
+    }) : null;
+    if (!marketId && route) {
+      const origin = await one(executor, sql`SELECT market_id FROM logistics_network_points WHERE id = ${route.originPointId}`);
+      marketId = origin ? text(origin.market_id) : null;
+    }
+    const policyRow = marketId ? await one(executor, sql`
+      SELECT * FROM dispatch_policies WHERE market_id = ${marketId} AND leg = ${text(trip.leg)} AND active = true
+    `) : null;
+    const contractRows = await rows(executor, sql`
+      SELECT * FROM runner_contracts WHERE leg = ${text(trip.leg)} AND active = true
+        AND effective_from <= ${date(now)} AND (effective_to IS NULL OR effective_to > ${date(now)})
+      ORDER BY runner_id, effective_from DESC, id DESC
+    `);
+    const contracts: DispatchContract[] = [];
+    const seenRunners = new Set<string>();
+    for (const row of contractRows) {
+      if (seenRunners.has(text(row.runner_id))) continue;
+      seenRunners.add(text(row.runner_id));
+      contracts.push(contractProjection(row));
+    }
+    const groupRows = await rows(executor, sql`
+      SELECT g.*, pg.plan_id, p.market_id AS point_market_id, p.latitude AS point_latitude,
+        p.longitude AS point_longitude, p.operational_state, p.verification, p.verification_due_at
+      FROM fulfillment_plan_groups pg
+      JOIN delivery_groups g ON g.id = pg.delivery_group_id
+      JOIN logistics_network_points p ON p.id = g.consolidation_point_id
+      WHERE pg.plan_id = ${text(trip.plan_id)} ORDER BY pg.sequence, g.id
+    `);
+    const groups = await this.projectGroups(executor, groupRows);
+    let secondMileLoad: DispatchTripSnapshot["secondMileLoad"] = null;
+    if (text(trip.leg) === "second-mile") {
+      const load = await one(executor, sql`
+        SELECT l.*, COALESCE((SELECT jsonb_agg(lc.cart_id ORDER BY lc.sequence)
+          FROM second_mile_load_carts lc WHERE lc.load_id = l.id), '[]'::jsonb) AS cart_ids,
+          COALESCE((SELECT SUM(p.reference_weight_kg * p.bag_count)
+            FROM second_mile_load_carts lc JOIN fulfillment_product_packaging p ON p.cart_id = lc.cart_id
+            WHERE lc.load_id = l.id), 0)::float AS reference_weight_kg
+        FROM second_mile_loads l WHERE l.id = ${trip.second_mile_load_id}
+      `);
+      if (load) secondMileLoad = {
+        id: text(load.id),
+        palletId: text(load.pallet_id),
+        cartIds: parseJson(load.cart_ids as string[]),
+        bagCount: numeric(load.declared_bag_count),
+        bagCapacity: numeric(load.bag_capacity),
+        declaredVolumeCm3: groups.reduce((sum, group) => sum + group.carts.reduce((inner, cart) => inner + cart.declaredBagVolumeCm3, 0), 0),
+        referenceWeightKg: numeric(load.reference_weight_kg),
+      };
+    }
+    let lastMilePlan: DispatchTripSnapshot["lastMilePlan"] = null;
+    if (latestRevision) {
+      lastMilePlan = {
+        groupIds: groups.map((group) => group.id),
+        capacity: parseJson(latestRevision.new_capacity_snapshot as NonNullable<DispatchTripSnapshot["lastMilePlan"]>["capacity"]),
+        load: parseJson(latestRevision.new_load_snapshot as Record<string, unknown>),
+        earningSnapshot: parseJson(latestRevision.new_economics_snapshot as NonNullable<DispatchTripSnapshot["lastMilePlan"]>["earningSnapshot"]),
+      };
+    } else if (plannedEvent) {
+      const payload = parseJson(plannedEvent.payload as Record<string, unknown>);
+      lastMilePlan = {
+        groupIds: payload.groupIds as string[],
+        capacity: payload.capacity as NonNullable<DispatchTripSnapshot["lastMilePlan"]>["capacity"],
+        load: payload.load as Record<string, unknown>,
+        earningSnapshot: payload.earningSnapshot as NonNullable<DispatchTripSnapshot["lastMilePlan"]>["earningSnapshot"],
+      };
+    }
+    const opened = openedEvent ? parseJson(openedEvent.payload as Record<string, unknown>) : null;
+    const offers: DispatchOfferHistory[] = offerRows.map((offer) => {
+      const snapshot = parseJson(offer.route_snapshot as { route?: { version?: number } });
+      return {
+        id: text(offer.id),
+        runnerId: text(offer.runner_id),
+        status: text(offer.status) as DispatchOfferHistory["status"],
+        offeredAt: millis(offer.offered_at),
+        routeVersion: numeric(snapshot.route?.version ?? 1),
+      };
+    });
+    return {
+      id: tripId,
+      planId: text(trip.plan_id),
+      leg: text(trip.leg) as DispatchTripSnapshot["leg"],
+      status: text(trip.status) as DispatchTripSnapshot["status"],
+      marketId,
+      route,
+      policy: policyRow ? runnerDispatchPolicy({
+        marketId: marketId!,
+        leg: text(trip.leg) as DispatchTripSnapshot["leg"],
+        preferredChannel: text(policyRow.preferred_channel) as "internal" | "gig",
+        gigEnabled: Boolean(policyRow.gig_enabled),
+        advantageWindowMs: numeric(policyRow.preferred_window_ms),
+        openWindowMs: numeric(policyRow.all_runner_window_ms),
+      }) : null,
+      contracts,
+      offers,
+      broadcastAt: opened && Number.isSafeInteger(Number(opened.broadcastAt)) ? numeric(opened.broadcastAt) : null,
+      ...(trip.started_at !== null ? { manifestLockedAt: millis(trip.started_at) } : {}),
+      groups,
+      secondMileLoad,
+      lastMilePlan,
+    };
+  }
+
+  async saveDispatchBroadcast(write: DispatchBroadcastWrite): Promise<{
+    offersCreated: number;
+    offersExpired: number;
+    exceptionCreated: boolean;
+  }> {
+    return this.db.transaction(async (tx) => {
+      const trip = await one(tx, sql`
+        SELECT * FROM fulfillment_trips WHERE id = ${write.tripId}
+          AND status IN ('proposed', 'dispatching') FOR UPDATE
+      `);
+      if (!trip) return { offersCreated: 0, offersExpired: 0, exceptionCreated: false };
+      const assignment = await one(tx, sql`SELECT id FROM dispatch_assignments WHERE trip_id = ${write.tripId}`);
+      if (assignment) return { offersCreated: 0, offersExpired: 0, exceptionCreated: false };
+      const opened = await one(tx, sql`
+        SELECT payload FROM fulfillment_outbox WHERE event_type = 'logistics.trip.dispatch-opened'
+          AND aggregate_type = 'fulfillment-trip' AND aggregate_id = ${write.tripId} FOR UPDATE
+      `);
+      if (opened) {
+        const payload = parseJson(opened.payload as Record<string, unknown>);
+        if (numeric(payload.broadcastAt) !== write.broadcastAt) throw new Error("Dispatch broadcast timestamp is immutable");
+      } else {
+        await appendOutbox(tx, {
+          id: `outbox:dispatch-opened:${write.tripId}`,
+          aggregateType: "fulfillment-trip",
+          aggregateId: write.tripId,
+          eventType: "logistics.trip.dispatch-opened",
+          dedupeKey: `logistics.trip.dispatch-opened:${write.tripId}`,
+          payload: { tripId: write.tripId, leg: text(trip.leg), broadcastAt: write.broadcastAt },
+          now: write.broadcastAt,
+        });
+      }
+      const existingOffers = await rows(tx, sql`SELECT * FROM dispatch_offers WHERE trip_id = ${write.tripId} FOR UPDATE`);
+      const offeredWork = new Set(existingOffers.map((offer) => {
+        const snapshot = parseJson(offer.route_snapshot as { route?: { version?: number } });
+        return `${text(offer.runner_id)}:${numeric(snapshot.route?.version ?? 1)}`;
+      }));
+      let offersCreated = 0;
+      for (const offer of write.offers) {
+        const workKey = `${offer.runnerId}:${numeric((offer.routeSnapshot.route as { version?: unknown }).version ?? 1)}`;
+        if (offeredWork.has(workKey)) continue;
+        const inserted = await rows(tx, sql`
+          INSERT INTO dispatch_offers (
+            id, trip_id, runner_id, runner_channel, channel_preference, route_snapshot, status, offered_at, expires_at
+          ) VALUES (
+            ${offer.id}, ${offer.tripId}, ${offer.runnerId}, ${offer.runnerChannel}, ${offer.channelPreference},
+            ${JSON.stringify(offer.routeSnapshot)}::jsonb, 'open', ${date(offer.offeredAt)}, ${date(offer.expiresAt)}
+          ) ON CONFLICT (id) DO NOTHING RETURNING id
+        `);
+        if (inserted.length === 0) continue;
+        offeredWork.add(workKey);
+        offersCreated += 1;
+        await appendOutbox(tx, {
+          id: `outbox:runner-offer-created:${offer.id}`,
+          aggregateType: "fulfillment-trip",
+          aggregateId: offer.tripId,
+          eventType: "logistics.runner-offer.created",
+          dedupeKey: `logistics.runner-offer.created:${offer.id}`,
+          payload: {
+            offerId: offer.id,
+            tripId: offer.tripId,
+            runnerId: offer.runnerId,
+            runnerChannel: offer.runnerChannel,
+            offeredAt: offer.offeredAt,
+            expiresAt: offer.expiresAt,
+          },
+          now: write.now,
+        });
+      }
+      await tx.execute(sql`UPDATE fulfillment_trips SET status = 'dispatching' WHERE id = ${write.tripId}`);
+      let offersExpired = 0;
+      let exceptionCreated = false;
+      if (write.expireUnassigned) {
+        const expired = await rows(tx, sql`
+          UPDATE dispatch_offers SET status = 'expired' WHERE trip_id = ${write.tripId} AND status = 'open' RETURNING id
+        `);
+        offersExpired = expired.length;
+        exceptionCreated = await appendOutbox(tx, {
+          id: `outbox:dispatch-unassigned:${write.tripId}`,
+          aggregateType: "fulfillment-trip",
+          aggregateId: write.tripId,
+          eventType: "logistics.dispatch.unassigned",
+          dedupeKey: `logistics.dispatch.unassigned:${write.tripId}`,
+          payload: {
+            tripId: write.tripId,
+            leg: text(trip.leg),
+            reason: "allocation-window-expired",
+            opsException: true,
+            expiredAt: write.now,
+          },
+          now: write.now,
+        });
+      }
+      return { offersCreated, offersExpired, exceptionCreated };
+    });
+  }
+}

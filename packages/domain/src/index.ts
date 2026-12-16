@@ -9,3 +9,6 @@ export * from "./session-token.js";
 export * from "./geofence.js";
 export * from "./payment-execution.js";
 export * from "./presence.js";
+export * from "./fulfillment.js";
+export * from "./fulfillment-pricing.js";
+export * from "./logistics-network.js";

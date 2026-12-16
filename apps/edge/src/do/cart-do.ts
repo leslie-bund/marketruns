@@ -1,7 +1,8 @@
 import { DurableObject } from "cloudflare:workers";
+import { z } from "zod";
 import { TelemetryReporter } from "./telemetry.js";
 import { cartDeadline, floorRate, plusCodeToLocation } from "@market-runs/domain";
-import type { Cart, CartQuoteRequest, CheckoutRequested, Delivery, GeoPointValue, MusterPointSnapshot, PaymentHoldView, Product, RunDeliveryPricing, ServerEvent } from "@market-runs/proto";
+import type { Cart, CartPaymentState, CartQuoteRequest, CheckoutRequested, Delivery, GeoPointValue, MusterPointSnapshot, PaymentHoldView, Product, RunDeliveryPricing, ServerEvent } from "@market-runs/proto";
 import { CartQuoteRequestSchema, PaymentHoldViewSchema, TRIP_AUCTION_EXPIRY_MS } from "@market-runs/proto";
 import type { Env } from "../config/env.js";
 import {
@@ -23,14 +24,17 @@ import {
   serializeEvent,
 } from "./runtime/index.js";
 import { STATE_KEY } from "./state.js";
-import type { CartAppendRequest, GeoPoint, MarketConfig, RetireProductRequest } from "./schemas.js";
-import { CartAppendRequestSchema, CloseGateResponseSchema, MarketConfigSchema } from "./schemas.js";
+import type { CancelCartRequest, CartAppendRequest, CartPaymentStateRequest, CartProductPackagingRequest, GeoPoint, MarketConfig, RetireProductRequest } from "./schemas.js";
+import { CancelCartRequestSchema, CartAppendRequestSchema, CartPaymentStateRequestSchema, CartProductPackagingRequestSchema, CloseGateResponseSchema, MarketConfigSchema } from "./schemas.js";
 import { fetchInternal, internalPost } from "./transport.js";
 import { routeTrip } from "./routing.js";
 import type { TripRoute } from "./routing.js";
 import { cartIdForBuyer, runIdForCart } from "../config/ids.js";
 import { paymentsAuthConfigured, paymentsServiceHeaders } from "../config/payments-auth.js";
 import { coreRegistry } from "../registry/index.js";
+import { createLogisticsDatabase, logisticsDatabaseConfigured } from "../logistics/db.js";
+import { PostgresCheckoutRepository, type StoredCheckoutQuote } from "../logistics/checkout-repository.js";
+import type { FulfillmentCheckoutFinalization } from "../logistics/checkout-service.js";
 
 /** Dev default for the payments worker; override with PAYMENTS_URL. */
 const PAYMENTS_URL_DEFAULT = "http://localhost:8790";
@@ -50,6 +54,42 @@ export interface CartTombstone {
   cartId: string;
   runId: string;
   retiredAt: number;
+}
+
+export const FULFILLMENT_TOMBSTONE_KEY = "cart:fulfillment-tombstone";
+const FulfillmentCheckoutFinalizeSchema = z.object({
+  type: z.literal("fulfillment.checkout.finalize"),
+  cartId: z.string().min(1).max(200),
+  buyerId: z.string().min(1).max(200),
+  quoteId: z.string().min(1).max(200),
+  deliveryGroupId: z.string().min(1).max(200),
+  planId: z.string().min(1).max(200),
+  paymentRefs: z.array(z.string().min(1).max(200)).min(1).max(20),
+  goodsKobo: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+  deliveryKobo: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+  totalKobo: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+  durableCommittedAt: z.number().int().positive(),
+}).strict();
+
+export interface FulfillmentCartTombstone extends FulfillmentCheckoutFinalization {
+  finalizedAt: number;
+}
+
+function samePaymentRefs(left: string[], right: string[]): boolean {
+  return left.length === right.length && new Set(left).size === left.length && new Set(right).size === right.length &&
+    left.every((reference) => right.includes(reference));
+}
+
+function fulfillmentCartFingerprint(cart: Cart): string {
+  return JSON.stringify({
+    id: cart.id,
+    market: cart.market,
+    buyerId: cart.buyerId,
+    deadline: cart.deadline,
+    status: cart.status,
+    paymentStatus: cart.paymentStatus,
+    products: cart.products,
+  });
 }
 
 /**
@@ -102,6 +142,14 @@ interface StoredCartQuote extends CartPricing {
   quoteId: string;
   delivery: Delivery;
   expiresAt: number;
+  packagingFingerprint?: string;
+}
+
+function packagingFingerprint(entries: CartEntry[]): string {
+  return JSON.stringify(entries.map((entry) => ({
+    productId: entry.product.id,
+    packaging: entry.product.packaging ?? null,
+  })));
 }
 
 interface CartState {
@@ -116,6 +164,10 @@ interface CartState {
   /** The shared lap-timer deadline (domain cartDeadline). */
   deadline?: number;
   status: "open" | "checked-out" | "retired";
+  paymentStatus?: CartPaymentState;
+  releaseReason?: "aborted" | "deadline-expired";
+  /** Durable cleanup progress after the replacement service has committed. */
+  fulfillmentFinalization?: FulfillmentCartTombstone;
   /** Latest short-lived routed quote; invalidated whenever the cart changes. */
   quote?: StoredCartQuote;
   /** Deterministic-time seam: epoch offset added to Date.now(). 0 in production. */
@@ -132,6 +184,7 @@ export class CartDO extends DurableObject<Env> {
   private state: CartState = { entries: [], acceptanceCount: 0, status: "open" };
   /** The checkout tombstone, when this DO's previous cart was checked out (null otherwise). */
   private tombstone: CartTombstone | null = null;
+  private fulfillmentTombstone: FulfillmentCartTombstone | null = null;
   private telemetry: TelemetryReporter;
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -148,6 +201,7 @@ export class CartDO extends DurableObject<Env> {
     this.state =
       (await this.ctx.storage.get<CartState>(STATE_KEY)) ?? { entries: [], acceptanceCount: 0, status: "open" };
     this.tombstone = (await this.ctx.storage.get<CartTombstone>(TOMBSTONE_KEY)) ?? null;
+    this.fulfillmentTombstone = (await this.ctx.storage.get<FulfillmentCartTombstone>(FULFILLMENT_TOMBSTONE_KEY)) ?? null;
     const url = new URL(request.url);
     const path = url.pathname.endsWith("/") && url.pathname.length > 1 ? url.pathname.slice(0, -1) : url.pathname;
 
@@ -161,6 +215,21 @@ export class CartDO extends DurableObject<Env> {
       if (!parsed.ok) return parsed.response;
       return internalErrorGuard(() => this.acceptProduct(parsed.data));
     }
+    if (request.method === "POST" && path === "/product-packaging") {
+      const parsed = await parseInternal(request, CartProductPackagingRequestSchema);
+      if (!parsed.ok) return parsed.response;
+      return internalErrorGuard(() => this.updateProductPackaging(parsed.data));
+    }
+    if (request.method === "POST" && path === "/payment-state") {
+      const parsed = await parseInternal(request, CartPaymentStateRequestSchema);
+      if (!parsed.ok) return parsed.response;
+      return internalErrorGuard(() => this.updatePaymentState(parsed.data));
+    }
+    if (request.method === "POST" && path === "/cancel") {
+      const parsed = await parseInternal(request, CancelCartRequestSchema);
+      if (!parsed.ok) return parsed.response;
+      return internalErrorGuard(() => this.cancelUnpaid(parsed.data));
+    }
     if (request.method === "POST" && path === "/quote") {
       const parsed = await parseInternal(request, CartQuoteRequestSchema);
       if (!parsed.ok) return parsed.response;
@@ -168,6 +237,11 @@ export class CartDO extends DurableObject<Env> {
     }
     if (request.method === "GET" && path === "/delivery-options") {
       return internalErrorGuard(() => this.deliveryOptions());
+    }
+    if (request.method === "POST" && path === "/fulfillment-checkout") {
+      const parsed = await parseInternal(request, FulfillmentCheckoutFinalizeSchema);
+      if (!parsed.ok) return parsed.response;
+      return internalErrorGuard(() => this.finalizeFulfillmentCheckout(parsed.data));
     }
     if (request.method === "POST" && path === "/checkout") {
       const parsed = await parseClientCommand(request);
@@ -191,6 +265,9 @@ export class CartDO extends DurableObject<Env> {
     if (this.state.status !== "open") {
       return conflict(`cart is ${this.state.status}; new acceptances are refused`);
     }
+    if (this.state.paymentStatus !== undefined && this.state.paymentStatus !== "unpaid") {
+      return conflict(`cart payment is ${this.state.paymentStatus}; new acceptances are locked`);
+    }
     if (this.state.cartId && this.state.cartId !== data.cartId) {
       return conflict(`cart id mismatch: this cart is ${this.state.cartId}`);
     }
@@ -199,6 +276,10 @@ export class CartDO extends DurableObject<Env> {
     }
     if (this.state.entries.some((entry) => entry.product.id === data.product.id)) {
       return conflict(`product ${data.product.id} is already in this cart`);
+    }
+    if (!this.state.cartId && this.fulfillmentTombstone) {
+      await this.ctx.storage.delete(FULFILLMENT_TOMBSTONE_KEY);
+      this.fulfillmentTombstone = null;
     }
 
     const now = this.now();
@@ -218,6 +299,45 @@ export class CartDO extends DurableObject<Env> {
     return jsonResponse(event);
   }
 
+  private async updateProductPackaging(data: CartProductPackagingRequest): Promise<Response> {
+    if (this.state.status !== "open") return conflict(`cart is ${this.state.status}; packaging corrections are refused`);
+    if (this.state.paymentStatus !== undefined && this.state.paymentStatus !== "unpaid") {
+      return conflict(`cart payment is ${this.state.paymentStatus}; packaging is locked`);
+    }
+    if (this.state.deadline !== undefined && this.now() >= this.state.deadline) return refusal("cart-deadline", "the cart deadline has lapsed");
+    const entry = this.state.entries.find((candidate) => candidate.product.id === data.product.id);
+    if (!entry) return notFound("Product is not in this Cart");
+    if (data.product.status !== "accepted") return conflict("a Cart packaging correction must retain accepted status");
+    entry.product = data.product;
+    delete this.state.quote;
+    await this.ctx.storage.put(STATE_KEY, this.state);
+    const event: ServerEvent = { type: "cart.updated", cart: this.cartView() };
+    broadcast(this.ctx, this.env, event);
+    return jsonResponse(event);
+  }
+
+  private async updatePaymentState(data: CartPaymentStateRequest): Promise<Response> {
+    if (this.state.status !== "open") return conflict(`cart is ${this.state.status}; payment state cannot change`);
+    if (this.state.paymentStatus === "paid" && data.paymentStatus !== "paid") return conflict("a paid Cart cannot return to an unpaid state");
+    this.state.paymentStatus = data.paymentStatus;
+    await this.ctx.storage.put(STATE_KEY, this.state);
+    if (data.paymentStatus === "unpaid" && this.state.deadline !== undefined) await this.ctx.storage.setAlarm(this.state.deadline);
+    return jsonResponse({ type: "cart.updated", cart: this.cartView() } satisfies ServerEvent);
+  }
+
+  private async cancelUnpaid(data: CancelCartRequest): Promise<Response> {
+    if (this.state.cartId !== data.cartId) return conflict("cancellation addresses a different Cart");
+    if (data.buyerId !== undefined && this.state.buyerId !== data.buyerId) {
+      return errorResponse(403, "forbidden", "only the Cart owner can cancel it");
+    }
+    if (this.state.status === "retired" && this.state.releaseReason === "aborted") return this.releaseUnpaid("aborted");
+    if (this.state.status !== "open") return conflict(`cart is ${this.state.status}; cancellation is refused`);
+    if (this.state.paymentStatus !== undefined && this.state.paymentStatus !== "unpaid") {
+      return errorResponse(409, "payment-state-locked", `cart payment is ${this.state.paymentStatus}; Products remain locked pending authoritative resolution`);
+    }
+    return this.releaseUnpaid("aborted");
+  }
+
   /** Authenticated collection quote: no holds, charges, runs, or retirement side effects. */
   private async quote(input: CartQuoteRequest, buyerId?: string): Promise<Response> {
     const state = this.state;
@@ -233,7 +353,7 @@ export class CartDO extends DurableObject<Env> {
     if (pricing instanceof Response) return pricing;
     const quoteId = crypto.randomUUID();
     const expiresAt = Math.min(this.now() + 5 * 60_000, state.deadline);
-    this.state.quote = { quoteId, delivery: input.delivery, expiresAt, ...pricing };
+    this.state.quote = { quoteId, delivery: input.delivery, expiresAt, packagingFingerprint: packagingFingerprint(state.entries), ...pricing };
     await this.ctx.storage.put(STATE_KEY, this.state);
     return jsonResponse({
       quoteId,
@@ -264,6 +384,17 @@ export class CartDO extends DurableObject<Env> {
   private async calculatePricing(delivery: Delivery): Promise<CartPricing | Response> {
     const state = this.state;
     if (!state.market) return notFound("cart is empty or retired");
+    for (const entry of state.entries) {
+      const product = entry.product;
+      if (!product.sellerListingId) continue;
+      if (!product.packaging || !product.bagCategoryId || !product.bagCount || !product.fulfillment ||
+          product.packaging.bagCategoryId !== product.bagCategoryId || product.packaging.bagCount !== product.bagCount) {
+        return refusal(
+          "packaging-required",
+          `Product ${product.id} requires complete packaging and runner-pickup or seller-self-submit details before quote, payment, or custody codes`,
+        );
+      }
+    }
     const marketStub = this.env.MARKET_DO.get(this.env.MARKET_DO.idFromName(state.market));
     const config = await this.marketConfig(marketStub);
     if (config instanceof Response) return config;
@@ -345,6 +476,117 @@ export class CartDO extends DurableObject<Env> {
       ...(deliveryPricing ? { deliveryPricing } : {}),
       ...(musterPoint ? { musterPoint } : {}),
     };
+  }
+
+  private async replacementCheckoutQuote(cartId: string): Promise<StoredCheckoutQuote | null | Response> {
+    if (!logisticsDatabaseConfigured(this.env)) {
+      return errorResponse(503, "durable-commit-unavailable", "The replacement checkout commit cannot be verified without its durable database");
+    }
+    const resources = createLogisticsDatabase(this.env);
+    try {
+      return await new PostgresCheckoutRepository(resources.db).quoteByCart(cartId);
+    } catch (error) {
+      return errorResponse(503, "durable-commit-unavailable", error instanceof Error ? error.message : String(error));
+    } finally {
+      await resources.client.end().catch(() => undefined);
+    }
+  }
+
+  private sameFulfillmentFinalization(
+    stored: FulfillmentCartTombstone,
+    request: FulfillmentCheckoutFinalization,
+  ): boolean {
+    return stored.cartId === request.cartId && stored.buyerId === request.buyerId &&
+      stored.quoteId === request.quoteId && stored.deliveryGroupId === request.deliveryGroupId &&
+      stored.planId === request.planId && stored.goodsKobo === request.goodsKobo &&
+      stored.deliveryKobo === request.deliveryKobo && stored.totalKobo === request.totalKobo &&
+      samePaymentRefs(stored.paymentRefs, request.paymentRefs);
+  }
+
+  private fulfillmentRetryMismatch(): Response {
+    return errorResponse(
+      409,
+      "fulfillment-checkout-retry-mismatch",
+      "A fulfillment Cart retry must reuse its original Buyer, quote, Delivery Group, Fulfillment Plan, amounts, and payment references",
+    );
+  }
+
+  private async finalizeFulfillmentCheckout(request: FulfillmentCheckoutFinalization): Promise<Response> {
+    const tombstone = this.fulfillmentTombstone;
+    if (tombstone) {
+      if (tombstone.cartId !== request.cartId) return notFound("fulfillment Cart is retired or unknown");
+      if (!this.sameFulfillmentFinalization(tombstone, request)) return this.fulfillmentRetryMismatch();
+      return jsonResponse({ cartId: tombstone.cartId, status: "finalized", finalizedAt: tombstone.finalizedAt });
+    }
+
+    const state = this.state;
+    const inFlight = state.fulfillmentFinalization;
+    if (inFlight && !this.sameFulfillmentFinalization(inFlight, request)) return this.fulfillmentRetryMismatch();
+    if (!state.cartId || !state.market) return notFound("cart is empty or retired");
+    if (state.cartId !== request.cartId) return conflict("fulfillment finalization addresses a different Cart");
+    if (state.buyerId !== request.buyerId) return errorResponse(403, "cart-forbidden", "The Cart belongs to another Buyer");
+    if ((!inFlight && state.status !== "open") || (inFlight && state.status !== "checked-out")) {
+      return conflict(`cart is ${state.status}; fulfillment finalization is refused`);
+    }
+    if (!inFlight && state.paymentStatus !== undefined && state.paymentStatus !== "unpaid") {
+      return errorResponse(409, "payment-state-locked", "Only an open unpaid Cart can begin fulfillment finalization");
+    }
+
+    const quote = await this.replacementCheckoutQuote(request.cartId);
+    if (quote instanceof Response) return quote;
+    if (!quote || (quote.status !== "committed" && quote.status !== "finalized") ||
+        quote.quoteId !== request.quoteId || quote.cartId !== request.cartId || quote.buyerId !== request.buyerId ||
+        quote.marketId !== state.market || quote.deliveryGroupId !== request.deliveryGroupId || quote.planId !== request.planId ||
+        !samePaymentRefs(quote.paymentRefs, request.paymentRefs)) {
+      return errorResponse(409, "durable-commit-mismatch", "The replacement checkout has no matching durable committed quote and payment receipt");
+    }
+    const goodsKobo = state.entries.reduce((sum, entry) => sum + entry.product.priceKobo, 0);
+    if (quote.goodsKobo !== request.goodsKobo || quote.deliveryKobo !== request.deliveryKobo ||
+        quote.totalKobo !== request.totalKobo || goodsKobo !== request.goodsKobo ||
+        request.goodsKobo + request.deliveryKobo !== request.totalKobo) {
+      return errorResponse(409, "fulfillment-amount-mismatch", "Fulfillment finalization amounts do not match the live Cart and committed quote");
+    }
+    if (request.durableCommittedAt < quote.createdAt) {
+      return errorResponse(409, "durable-commit-mismatch", "durableCommittedAt predates the replacement quote");
+    }
+    if (!inFlight && fulfillmentCartFingerprint(this.cartView()) !== quote.snapshot.cartFingerprint) {
+      return errorResponse(409, "quote-mismatch", "The live Cart changed after the replacement quote was issued");
+    }
+
+    const finalization: FulfillmentCartTombstone = inFlight ?? { ...request, finalizedAt: this.now() };
+    if (!inFlight) {
+      state.paymentStatus = "paid";
+      state.status = "checked-out";
+      state.fulfillmentFinalization = finalization;
+      delete state.quote;
+      await this.ctx.storage.put(STATE_KEY, state);
+    }
+
+    for (const entry of state.entries) {
+      const retired = await this.env.PRODUCT_DO.get(this.env.PRODUCT_DO.idFromName(entry.product.id)).fetch(
+        internalPost("/retire", { reason: "sold" } satisfies RetireProductRequest),
+      );
+      if (!retired.ok) {
+        return errorResponse(502, "fulfillment-finalization-retryable", `Product ${entry.product.id} could not be retired; durable fulfillment remains committed`);
+      }
+    }
+
+    const cartRetired: ServerEvent = {
+      type: "cart.retired",
+      cartId: state.cartId,
+      market: state.market,
+      reason: "checked-out",
+      retiredAt: finalization.finalizedAt,
+      snapshot: { ...this.cartView(), status: "checked-out", paymentStatus: "paid" },
+    };
+    broadcast(this.ctx, this.env, cartRetired);
+    await this.env.ARCHIVE_QUEUE.send(serializeEvent(cartRetired));
+
+    await this.ctx.storage.deleteAll();
+    if (this.tombstone) await this.ctx.storage.put(TOMBSTONE_KEY, this.tombstone);
+    await this.ctx.storage.put(FULFILLMENT_TOMBSTONE_KEY, finalization);
+    this.fulfillmentTombstone = finalization;
+    return jsonResponse({ cartId: state.cartId, status: "finalized", finalizedAt: finalization.finalizedAt });
   }
 
   /**
@@ -429,6 +671,9 @@ export class CartDO extends DurableObject<Env> {
       if (this.now() >= quoted.expiresAt) {
         return refusal("quote-expired", "the routed quote expired; request a fresh quote before checkout");
       }
+      if (quoted.packagingFingerprint !== undefined && quoted.packagingFingerprint !== packagingFingerprint(state.entries)) {
+        return refusal("quote-mismatch", "packaging changed after this quote; request a fresh quote");
+      }
       pricing = quoted;
     } else {
       const calculated = await this.calculatePricing(command.delivery);
@@ -471,6 +716,10 @@ export class CartDO extends DurableObject<Env> {
     // references are exact top-ups after a reroute/shortfall, never re-charges
     // of an existing hold. The gate only reads and binds verified holds.
     const paymentRefs = [...new Set([...(command.paymentRef ? [command.paymentRef] : []), ...(command.paymentRefs ?? [])])];
+    if (paymentsRequired(this.env.PAYMENTS_REQUIRED) && paymentRefs.length > 0) {
+      state.paymentStatus = "pending";
+      await this.ctx.storage.put(STATE_KEY, state);
+    }
     const verifiedHolds = new Map<string, PaymentHoldView>();
     let heldKobo: number | undefined;
     if (paymentsRequired(this.env.PAYMENTS_REQUIRED)) {
@@ -536,6 +785,8 @@ export class CartDO extends DurableObject<Env> {
     // Bind verified holds before exposing a live Run. Expiry and refunds can then
     // discover only real bound buyer funds; a bind failure leaves checkout retryable.
     if (paymentsRequired(this.env.PAYMENTS_REQUIRED)) {
+      state.paymentStatus = "ambiguous";
+      await this.ctx.storage.put(STATE_KEY, state);
       for (const paymentRef of paymentRefs) {
         const verified = verifiedHolds.get(paymentRef)!;
         if (verified.runId === runId) continue;
@@ -570,6 +821,8 @@ export class CartDO extends DurableObject<Env> {
     if (!seedReceipt.deliveryCode || seedReceipt.deliveryCodeExpiresAt === undefined) {
       return errorResponse(502, "bad-run-response", "run did not issue a delivery code");
     }
+    state.paymentStatus = "paid";
+    await this.ctx.storage.put(STATE_KEY, state);
 
     // Announce the live Run so the archive consumer can maintain the
     // live_runs index (admin ops dashboard). Fire-and-forget: a queue
@@ -791,14 +1044,65 @@ export class CartDO extends DurableObject<Env> {
       deadline: state.deadline ?? 0,
       status: state.status,
       ...(state.buyerId ? { buyerId: state.buyerId } : {}),
+      ...(state.paymentStatus ? { paymentStatus: state.paymentStatus } : {}),
     };
+  }
+
+  private async releaseUnpaid(reason: "aborted" | "deadline-expired"): Promise<Response> {
+    if (!this.state.cartId || !this.state.market || this.state.deadline === undefined) return notFound("cart is empty or retired");
+    this.state.status = "retired";
+    this.state.releaseReason = reason;
+    await this.ctx.storage.put(STATE_KEY, this.state);
+    const retiredAt = this.now();
+    const retiredProducts = this.state.entries.map((entry) => ({ ...entry.product, status: "retired" as const }));
+
+    const retireRequest: RetireProductRequest = { reason: "cart-retired" };
+    for (const entry of this.state.entries) {
+      const productStub = this.env.PRODUCT_DO.get(this.env.PRODUCT_DO.idFromName(entry.product.id));
+      const retired = await productStub.fetch(internalPost("/retire", retireRequest));
+      if (!retired.ok) throw new Error(`Product ${entry.product.id} could not be retired (${retired.status}); Cart release remains retryable`);
+    }
+
+    const cartRetired: ServerEvent = {
+      type: "cart.retired",
+      cartId: this.state.cartId,
+      market: this.state.market,
+      reason,
+      retiredAt,
+      snapshot: {
+        id: this.state.cartId,
+        market: this.state.market,
+        products: retiredProducts,
+        firstAcceptedAt: this.state.firstAcceptedAt ?? 0,
+        acceptanceCount: this.state.acceptanceCount,
+        deadline: this.state.deadline,
+        status: "retired",
+        ...(this.state.buyerId ? { buyerId: this.state.buyerId } : {}),
+        ...(this.state.paymentStatus ? { paymentStatus: this.state.paymentStatus } : {}),
+      },
+    };
+    broadcast(this.ctx, this.env, cartRetired);
+    await this.env.ARCHIVE_QUEUE.send(serializeEvent(cartRetired));
+    const tombstone = (await this.ctx.storage.get<CartTombstone>(TOMBSTONE_KEY)) ?? null;
+    await this.ctx.storage.deleteAll();
+    if (tombstone) await this.ctx.storage.put(TOMBSTONE_KEY, tombstone);
+    return jsonResponse(cartRetired);
   }
 
   async alarm(): Promise<void> {
     // Doctrine: load state from storage at the start of the alarm.
     this.state =
       (await this.ctx.storage.get<CartState>(STATE_KEY)) ?? { entries: [], acceptanceCount: 0, status: "open" };
+    if (this.state.status === "retired" && this.state.releaseReason === "deadline-expired") {
+      await this.releaseUnpaid("deadline-expired");
+      return;
+    }
     if (this.state.status !== "open" || this.state.deadline === undefined) {
+      await this.ctx.storage.deleteAlarm();
+      return;
+    }
+    if (this.state.paymentStatus !== undefined && this.state.paymentStatus !== "unpaid") {
+      // A lapsed deadline never overrides payment pending/ambiguous/paid state.
       await this.ctx.storage.deleteAlarm();
       return;
     }
@@ -808,48 +1112,7 @@ export class CartDO extends DurableObject<Env> {
       await this.ctx.storage.setAlarm(this.state.deadline);
       return;
     }
-
-    // Deadline lapsed: the whole cart retires atomically (ADR-0003). Retire
-    // every product object first — inside this single alarm handler — so no
-    // product is resurrectable afterwards.
-    this.state.status = "retired";
-    const retiredAt = now;
-    const retiredProducts = this.state.entries.map((entry) => ({ ...entry.product, status: "retired" as const }));
-
-    const retireRequest: RetireProductRequest = { reason: "cart-retired" };
-    for (const entry of this.state.entries) {
-      const productStub = this.env.PRODUCT_DO.get(this.env.PRODUCT_DO.idFromName(entry.product.id));
-      await productStub.fetch(internalPost("/retire", retireRequest)).catch(() => {
-        // A failed notification leaves the product to its own TTL clock; the
-        // cart snapshot below still records it as retired.
-      });
-    }
-
-    const cartRetired: ServerEvent = {
-      type: "cart.retired",
-      cartId: this.state.cartId ?? "unknown",
-      market: this.state.market ?? "unknown",
-      reason: "deadline-expired",
-      retiredAt,
-      snapshot: {
-        id: this.state.cartId ?? "unknown",
-        market: this.state.market ?? "unknown",
-        products: retiredProducts,
-        firstAcceptedAt: this.state.firstAcceptedAt ?? 0,
-        acceptanceCount: this.state.acceptanceCount,
-        deadline: this.state.deadline,
-        status: "retired",
-        ...(this.state.buyerId ? { buyerId: this.state.buyerId } : {}),
-      },
-    };
-    broadcast(this.ctx, this.env, cartRetired);
-    await this.env.ARCHIVE_QUEUE.send(serializeEvent(cartRetired));
-    // Expiry retirement deletes cart state (ADR-0010) — but never a prior
-    // checkout tombstone: that receipt belongs to the checked-out cart and is
-    // what lets a lost checkout retry recover its runId.
-    const tombstone = (await this.ctx.storage.get<CartTombstone>(TOMBSTONE_KEY)) ?? null;
-    await this.ctx.storage.deleteAll();
-    if (tombstone) await this.ctx.storage.put(TOMBSTONE_KEY, tombstone);
+    await this.releaseUnpaid("deadline-expired");
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {

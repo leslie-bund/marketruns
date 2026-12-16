@@ -9,10 +9,11 @@ const ONBOARDING_CONSENT_VERSION = "kyc-onboarding-v1";
 
 /** Document-only KYC onboarding. Fresh biometric frames go directly to identity on the next step. */
 export default function OnboardingKyc() {
-  const params = useLocalSearchParams<{ role?: string; displayName?: string; market?: string }>();
+  const params = useLocalSearchParams<{ role?: string; displayName?: string; market?: string; participantId?: string }>();
   const role = (params.role ?? "buyer") as "buyer" | "seller" | "runner";
   const { participant: cached } = useActiveParticipant();
   const pending = cached?.role === role && cached.kycStatus === "pending" ? cached : null;
+  const credentialParticipantId = pending?.id ?? (typeof params.participantId === "string" ? params.participantId : "");
   const [docType, setDocType] = useState<"bvn" | "nin">(pending?.idDocumentType ?? "bvn");
   const [docNumber, setDocNumber] = useState("");
   const [givenNames, setGivenNames] = useState("");
@@ -59,7 +60,7 @@ export default function OnboardingKyc() {
         idDocumentType: docType,
         idDocument: docNumber,
         market: pending?.markets[0] ?? params.market ?? "Balogun",
-        ...(pending ? { participantId: pending.id } : {}),
+        ...(credentialParticipantId ? { participantId: credentialParticipantId } : {}),
       });
       const { participant, enrollmentProof } = recorded;
       // Pending is durable device state too: retries and relaunches reuse this id.
@@ -93,6 +94,10 @@ export default function OnboardingKyc() {
     setEmail((current) => current || pending.email || "");
     setStatus("Document verification is ready to continue. Re-enter the same document to resume; retries reuse your saved participant.");
   }, [pending?.id]);
+
+  if (!pending && !credentialParticipantId) {
+    return <Page title="Email account required"><Card><Text style={s.body}>Create or sign in with your email credential before starting identity enrollment. Trusted-device recovery still uses a fresh face.</Text></Card><Button title="Continue with email" onPress={() => router.replace({ pathname: "/signin", params: { mode: "sign-up", onboarding: "1", role } })} /></Page>;
+  }
 
   return (
     <Page eyebrow={`${role.toUpperCase()} · ${(pending?.markets[0] ?? params.market ?? "").toUpperCase()}`} title="Verify your identity">
@@ -133,7 +138,7 @@ export default function OnboardingKyc() {
       </Section>
 
       <Section title="Receipts and security notices">
-        <Label>Email is never used for account recovery</Label>
+        <Label>Email signs in to your basic account; trusted-device recovery still requires fresh face verification</Label>
         <Field value={email} onChangeText={setEmail} keyboardType="email-address" autoCapitalize="none" placeholder="you@example.com" />
         <Pressable onPress={() => setConsented((value) => !value)}>
           <Card style={{ borderColor: consented ? colors.green : colors.line }}>

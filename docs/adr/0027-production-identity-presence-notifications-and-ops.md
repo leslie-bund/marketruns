@@ -1,5 +1,7 @@
 # Production identity, presence, notifications, and operations decisions
 
+> **Superseded in part for the replacement by ADR-0039 through ADR-0043.** Buyer auctions/Muster assignment, Better-Auth-ops-only, email-only off-session participant notification, legacy recovery, and RunDO operations are replaced as specified there. Production KYC gating, hybrid 1:1 biometrics, least-privilege internal reads, money/evidence immutability, dedicated Ops, and Consumer Policy separation survive. Push plus in-app/email and no SMS are the target notification channels; none of the replacement is thereby claimed deployed.
+
 This ADR records a set of owner decisions made together before production launch. They refine ADR-0013's MVP posture and supersede conflicting interim or amended implementation notes without rewriting the historical record. The boundary remains the one set by ADR-0007 through ADR-0012: identity and payment vendors stay behind seams, money moves only through settlement, and each kind of state has one home.
 
 ## Verification states and the production KYC gate

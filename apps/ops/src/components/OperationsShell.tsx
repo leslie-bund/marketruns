@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Activity, Archive, BookOpenText, ChevronRight, ClipboardList, CreditCard, Gauge, History, KeyRound, LogOut, Map, Menu, PackageSearch, RadioTower, Scale, ScanFace, Store, UserCog, Users, UsersRound, X } from "lucide-react";
+import { Activity, Archive, BookOpenText, ChevronRight, ClipboardList, CreditCard, Gauge, History, KeyRound, LogOut, Map, Menu, PackageSearch, RadioTower, Scale, ScanFace, Store, UserCog, Users, UsersRound, Waypoints, X } from "lucide-react";
 import { NavLink, Outlet, useLocation } from "react-router";
 import { signOut, type OpsUser } from "../lib/ops-api";
 import BrandMark from "./BrandMark";
@@ -25,6 +25,7 @@ const groups = [
     label: "Network",
     items: [
       { to: "/markets", label: "Markets", icon: Map },
+      { to: "/logistics", label: "Logistics", icon: Waypoints },
       { to: "/stores", label: "Stores", icon: Store },
       { to: "/runner-pools", label: "Runner pools", icon: UsersRound },
       { to: "/participants", label: "Participants", icon: Users },

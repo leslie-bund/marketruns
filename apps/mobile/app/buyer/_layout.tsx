@@ -68,6 +68,7 @@ function BuyerTabs() {
       <Tabs.Screen name="products" options={{ href: null, title: "Products" }} />
       <Tabs.Screen name="negotiation" options={{ href: null, title: "Negotiation" }} />
       <Tabs.Screen name="checkout" options={{ href: null, title: "Checkout" }} />
+      <Tabs.Screen name="fulfillment" options={{ href: null, title: "Delivery Status" }} />
     </Tabs>
   );
 }

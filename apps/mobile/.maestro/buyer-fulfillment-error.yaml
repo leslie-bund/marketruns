@@ -1,0 +1,23 @@
+# Invalid fulfillment ids fail safely and offer retry without exposing buyer data.
+appId: ng.marketruns.app
+tags: [smoke, ci, buyer, logistics]
+---
+- tapOn:
+    text: "Open"
+    optional: true
+- extendedWaitUntil:
+    visible: "Delivery status"
+    timeout: 10000
+- extendedWaitUntil:
+    visible:
+      text: "Could not load fulfillment status:.*"
+    timeout: 15000
+- assertVisible: "Retry"
+- assertNotVisible: "Charges"
+- assertNotVisible: "Destination"
+- takeScreenshot: 01-invalid-fulfillment
+- tapOn: "Retry"
+- extendedWaitUntil:
+    visible:
+      text: "Could not load fulfillment status:.*"
+    timeout: 15000

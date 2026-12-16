@@ -32,6 +32,12 @@ export function authRoute(): Hono<{ Bindings: Env }> {
   return app;
 }
 
+export function participantAuthRoute(): Hono<{ Bindings: Env }> {
+  const app = new Hono<{ Bindings: Env }>();
+  app.all("/*", (c) => proxyIdentity(c, { forwardInboundHeaders: true }));
+  return app;
+}
+
 /**
  * /callbacks/* proxy → the identity worker's provider-callback route
  * (POST /callbacks/:provider, e.g. Smile ID). Mounted separately from /auth/*
@@ -75,7 +81,8 @@ function isInternalRoute(pathname: string, method: string): boolean {
     pathname === "/auth/face/enroll" ||
     pathname === "/auth/face/capture-config" ||
     (pathname === "/auth/device-reset" && method === "GET") ||
-    (pathname.startsWith("/auth/device-reset/") && pathname.endsWith("/decision"))
+    (pathname.startsWith("/auth/device-reset/") && pathname.endsWith("/decision")) ||
+    pathname === "/participant-auth/internal/link"
   );
 }
 
@@ -127,11 +134,12 @@ async function proxyIdentity(
   } catch {
     return errorResponse(503, "identity-unavailable", `identity service at ${base} did not respond`);
   }
+  const responseHeaders = new Headers(upstream.headers);
+  responseHeaders.delete("content-length");
+  responseHeaders.set("x-request-id", upstream.headers.get("x-request-id") ?? c.get("requestId"));
   return new Response(upstream.body, {
     status: upstream.status,
-    headers: {
-      "content-type": upstream.headers.get("content-type") ?? "application/json",
-      "x-request-id": upstream.headers.get("x-request-id") ?? c.get("requestId"),
-    },
+    statusText: upstream.statusText,
+    headers: responseHeaders,
   });
 }

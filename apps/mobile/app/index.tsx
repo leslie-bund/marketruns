@@ -82,6 +82,7 @@ export default function Launch() {
 
   return (
     <Page eyebrow={`Market Runs · ${market}`} title="Market Runs">
+      {!loading && !sessionLoading ? <View testID="auth-loaded" style={{ width: 1, height: 1 }} /> : null}
       <Card style={{ backgroundColor: colors.ink, borderColor: colors.ink, padding: 22 }}>
         <View style={{ flexDirection: "row", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
           <Pill active>{market.toUpperCase()} · LAGOS</Pill>
@@ -103,7 +104,8 @@ export default function Launch() {
 
       {!loading && !participant ? (
         <>
-          <Link href="/onboarding" asChild><Button title="Get started — verify your identity" /></Link>
+          <Link href={{ pathname: "/signin", params: { mode: "sign-up", onboarding: "1" } } as never} asChild><Button title="Get started — create your account" /></Link>
+          <Link href="/signin" asChild><Button title="Sign in with email or face" secondary /></Link>
           <Pressable onPress={() => router.push("/device-reset")} style={{ alignSelf: "center", paddingVertical: 6 }}>
             <Text style={{ color: colors.muted, fontSize: 12, textDecorationLine: "underline" }}>Recover existing account</Text>
           </Pressable>
@@ -126,6 +128,7 @@ export default function Launch() {
           <Pill active>SIGNED OUT</Pill>
           <Text style={{ color: colors.ink, fontSize: 17, fontWeight: "800" }}>Welcome back, {participant.displayName}.</Text>
           <Button title="Sign in with face" onPress={() => router.push("/signin")} />
+          <Button title="Sign in with email" secondary onPress={() => router.push({ pathname: "/signin", params: { mode: "sign-in" } })} />
           {credential?.participantId === participant.id ? (
             <Button title={signingIn ? "Signing in…" : "Use this device's key instead"} secondary onPress={deviceKeySignIn} />
           ) : null}

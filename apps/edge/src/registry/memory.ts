@@ -27,6 +27,7 @@ import {
   RunnerReferralCodeSchema,
   ScaleCalibrationRecordSchema,
   SellerReferralAttributionSchema,
+  SellerListingSnapshotSchema,
   ShopItemRecordSchema,
   StoreRevisionSchema,
   TransportVerificationPolicySchema,
@@ -67,6 +68,7 @@ import type {
   RunnerReferralCode,
   ScaleCalibrationRecord,
   SellerReferralAttribution,
+  SellerListingSnapshot,
   ShopItemRecord,
   Store,
   StoreRevision,
@@ -86,6 +88,7 @@ interface MemoryState {
   participants: Map<string, Participant>;
   consumerPolicyAcceptances: Map<string, ConsumerPolicyAcceptance>;
   stores: Map<string, Store>;
+  sellerListings: Map<string, SellerListingSnapshot>;
   runners: Set<string>;
   presence: Map<string, PresenceRecord>;
   capabilities: Map<string, ParticipantCapability>;
@@ -129,6 +132,7 @@ const state: MemoryState = globalRegistry[key] ??= {
   participants: new Map(),
   consumerPolicyAcceptances: new Map(),
   stores: new Map(),
+  sellerListings: new Map(),
   runners: new Set(),
   presence: new Map(),
   capabilities: new Map(),
@@ -166,6 +170,7 @@ const state: MemoryState = globalRegistry[key] ??= {
 };
 
 // Existing hot-reload global state predates the ADR-0033–0037 maps.
+state.sellerListings ??= new Map();
 state.capabilities ??= new Map();
 state.capabilityHistory ??= new Map();
 state.riderAssociations ??= new Map();
@@ -330,6 +335,51 @@ export class MemoryCoreRegistry implements CoreRegistry {
     }
     for (const item of desired.values()) await this.saveShopItem(item);
     syncStoreProjection(store.id);
+  }
+
+  async saveSellerListing(listing: SellerListingSnapshot) {
+    const value = SellerListingSnapshotSchema.parse(listing);
+    const existing = state.sellerListings.get(value.id);
+    state.sellerListings.set(value.id, clone({
+      ...value,
+      activeProductId: existing?.activeProductId ?? value.activeProductId ?? null,
+    }));
+  }
+  async sellerListing(listingId: string) {
+    const value = state.sellerListings.get(listingId);
+    return value ? clone(value) : null;
+  }
+  async listSellerListings(filter: { sellerId?: string; storeId?: string; marketId?: string } = {}) {
+    return [...state.sellerListings.values()]
+      .filter((value) => (!filter.sellerId || value.sellerId === filter.sellerId) &&
+        (!filter.storeId || value.storeId === filter.storeId) && (!filter.marketId || value.marketId === filter.marketId))
+      .sort(byCreated).map(clone);
+  }
+  async acquireSellerListing(input: { listingId: string; productId: string; marketId: string; sellerId: string; storeId: string }, now: number) {
+    const value = state.sellerListings.get(input.listingId);
+    if (!value || value.marketId !== input.marketId || value.sellerId !== input.sellerId || value.storeId !== input.storeId) return null;
+    if (value.activeProductId === input.productId) return clone(value);
+    if (value.activeProductId || (value.state !== "active" && value.state !== "restock")) return null;
+    const acquired = { ...value, activeProductId: input.productId, state: "active" as const, updatedAt: now };
+    state.sellerListings.set(value.id, acquired);
+    return clone(acquired);
+  }
+  async releaseSellerListing(listingId: string, productId: string, now: number) {
+    const value = state.sellerListings.get(listingId);
+    if (value?.activeProductId !== productId) return;
+    state.sellerListings.set(listingId, { ...value, activeProductId: null, state: "restock", updatedAt: now });
+  }
+  async completeSellerListing(listingId: string, productId: string, now: number) {
+    const value = state.sellerListings.get(listingId);
+    if (value?.activeProductId !== productId) return;
+    state.sellerListings.set(listingId, { ...value, activeProductId: null, state: "inactive", updatedAt: now });
+  }
+  async reactivateSellerListing(listingId: string, sellerId: string, now: number) {
+    const value = state.sellerListings.get(listingId);
+    if (!value || value.sellerId !== sellerId || value.activeProductId || value.state !== "inactive") return null;
+    const reactivated = { ...value, state: "restock" as const, updatedAt: now };
+    state.sellerListings.set(listingId, reactivated);
+    return clone(reactivated);
   }
 
   async isInternalRunner(marketId: string, participantId: string) {

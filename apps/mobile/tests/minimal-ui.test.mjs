@@ -58,7 +58,7 @@ test("long option lists use shared comboboxes and binary choices use compact opt
   assert.match(controls, /export function OptionGroup/);
   assert.match(post, /<ComboBox/);
   assert.match(checkout, /<ComboBox/);
-  assert.equal(checkout.match(/<OptionGroup/g)?.length, 2);
+  assert.equal(checkout.match(/<OptionGroup/g)?.length, 1);
 });
 
 test("concise UI preserves evidence, consent, and availability meaning", () => {

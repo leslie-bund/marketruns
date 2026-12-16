@@ -1,0 +1,64 @@
+import type { OperatorPermission } from "../lib/permissions";
+
+export interface OperatorScope {
+  organizationId: string;
+  pointId: string;
+}
+
+export interface OperatorPathParameters {
+  deliveryGroupId?: string;
+  loadId?: string;
+}
+
+export interface OperatorContract {
+  method: "GET" | "POST";
+  permission: OperatorPermission | null;
+  path(scope: OperatorScope, parameters?: OperatorPathParameters): string;
+}
+
+const pointPath = (scope: OperatorScope, suffix: string) =>
+  `/operator/logistics/points/${encodeURIComponent(scope.pointId)}${suffix}?organizationId=${encodeURIComponent(scope.organizationId)}`;
+
+export const operatorContracts = {
+  dashboard: { method: "GET", permission: null, path: (scope) => pointPath(scope, "/dashboard") },
+  "incoming-carts": { method: "GET", permission: null, path: (scope) => pointPath(scope, "/carts/incoming") },
+  inventory: { method: "GET", permission: null, path: (scope) => pointPath(scope, "/inventory") },
+  "inventory-movements": { method: "POST", permission: "inventory:manage", path: (scope) => pointPath(scope, "/inventory/movements") },
+  "second-mile-load-seal": {
+    method: "POST",
+    permission: "inventory:manage",
+    path: (scope, parameters) => {
+      if (!parameters?.loadId) throw new Error("loadId is required for Second-Mile load sealing");
+      return pointPath(scope, `/loads/${encodeURIComponent(parameters.loadId)}/seal`);
+    },
+  },
+  routes: { method: "GET", permission: null, path: (scope) => pointPath(scope, "/routes") },
+  runs: { method: "GET", permission: null, path: (scope) => pointPath(scope, "/runs") },
+  "runner-associations": { method: "GET", permission: null, path: (scope) => pointPath(scope, "/runner-associations") },
+  "dispatch-offers": { method: "POST", permission: "dispatch:manage", path: (scope) => pointPath(scope, "/dispatch/offers") },
+  discrepancies: { method: "GET", permission: null, path: (scope) => pointPath(scope, "/discrepancies") },
+  "discrepancy-record": { method: "POST", permission: "inventory:manage", path: (scope) => pointPath(scope, "/discrepancies") },
+  "delivery-group-lock": {
+    method: "POST",
+    permission: "point:manage",
+    path: (scope, parameters) => {
+      if (!parameters?.deliveryGroupId) throw new Error("deliveryGroupId is required for readiness locking");
+      return pointPath(scope, `/delivery-groups/${encodeURIComponent(parameters.deliveryGroupId)}/lock`);
+    },
+  },
+  permissions: { method: "GET", permission: null, path: (scope) => pointPath(scope, "/permissions") },
+  "verification-documents": { method: "GET", permission: null, path: (scope) => pointPath(scope, "/verification/documents") },
+  "verification-document-create": { method: "POST", permission: "point:manage", path: (scope) => pointPath(scope, "/verification/documents") },
+  "verification-premises": { method: "GET", permission: null, path: (scope) => pointPath(scope, "/verification/premises") },
+  "verification-premises-create": { method: "POST", permission: "point:manage", path: (scope) => pointPath(scope, "/verification/premises") },
+  "custody-challenge": { method: "POST", permission: "custody:confirm", path: (scope) => pointPath(scope, "/custody/challenges") },
+  "custody-verify": { method: "POST", permission: "custody:confirm", path: (scope) => pointPath(scope, "/custody/verify") },
+  "custody-confirm": { method: "POST", permission: "custody:confirm", path: (scope) => pointPath(scope, "/custody/confirm") },
+  "custody-pending": { method: "POST", permission: "custody:confirm", path: (scope) => pointPath(scope, "/custody/pending") },
+} satisfies Record<string, OperatorContract>;
+
+export type OperatorOperation = keyof typeof operatorContracts;
+
+export function isOperatorOperation(value: string): value is OperatorOperation {
+  return Object.hasOwn(operatorContracts, value);
+}

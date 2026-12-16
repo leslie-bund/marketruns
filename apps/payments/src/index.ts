@@ -48,6 +48,17 @@ import {
   platformPayableView,
   type PlatformPayableStore,
 } from "./platform-payables.js";
+import {
+  CompositeSettlementStore,
+  DrizzleFinalOrderSettlementStore,
+  DrizzleFulfillmentSettlementStore,
+  handleFulfillmentDispatchRequested,
+  redriveFulfillmentSettlement,
+  replayFulfillmentDispatch,
+  validateFulfillmentPaymentRequest,
+  type FulfillmentExecutionUpdate,
+  type FulfillmentSettlementStore,
+} from "./logistics-settlements.js";
 
 /**
  * apps/payments — the payment-dispatch worker (queue consumer + ops reads +
@@ -116,6 +127,8 @@ export interface PaymentsAppOptions {
   participantAuth?: { internalToken?: string; allowHeaderAuth?: boolean };
   /** Durable settlement authorization required before any queue execution or manual replay. */
   settlements?: SettlementStore;
+  /** Replacement First/Last-Mile Settlement authority and execution reconciliation. */
+  fulfillmentSettlements?: FulfillmentSettlementStore;
   /** Manual platform-funded delivery obligations; resolution never invokes the dispatcher. */
   payables?: PlatformPayableStore;
   /** Existing payment queue used to re-enqueue canonical settlement execution requests. */
@@ -239,13 +252,16 @@ async function routeRequest(
 
   const redriveMatch = /^\/settlements\/([^/]+)\/redrive$/.exec(url.pathname);
   if (request.method === "POST" && redriveMatch) {
+    const settlementRecordId = decodeURIComponent(redriveMatch[1] ?? "");
+    if (options.fulfillmentSettlements && await options.fulfillmentSettlements.byId(settlementRecordId)) {
+      return redriveFulfillmentSettlement(options.fulfillmentSettlements, options.paymentQueue, settlementRecordId);
+    }
     if (!options.settlements) {
       return Response.json(
         { error: "settlement-store-unconfigured", message: "durable settlement authorization is required" },
         { status: 503 },
       );
     }
-    const settlementRecordId = decodeURIComponent(redriveMatch[1] ?? "");
     const authorization = await options.settlements.byId(settlementRecordId);
     if (!authorization) {
       return Response.json(
@@ -346,6 +362,10 @@ async function routeRequest(
         { status: 409 },
       );
     }
+    const fulfillmentAuthorization = await options.fulfillmentSettlements?.byId(row.settlementRecordId);
+    if (options.fulfillmentSettlements && fulfillmentAuthorization) {
+      return replayFulfillmentDispatch(options.fulfillmentSettlements, store, dispatcher, row, fulfillmentAuthorization);
+    }
     if (!options.settlements) {
       return Response.json(
         { error: "settlement-authorization-unconfigured", message: "durable settlement authorization is required" },
@@ -433,6 +453,13 @@ async function routeRequest(
     }
     const result = await syncDispatchStatus(store, dispatcher, row, options.notify);
     const current = result === "updated" ? await store.byId(row.id) : row;
+    if (result === "updated" && current) {
+      await recordFulfillmentProviderOutcome(options, current.settlementRecordId, {
+        status: current.status,
+        providerRef: current.providerRef,
+        failureReason: current.failureReason,
+      });
+    }
     console.error(JSON.stringify({ event: "payment.sync_single", dispatchId: row.id, result }));
     return Response.json({ status: result === "updated" ? "applied" : result, dispatch: current ? dispatchView(current) : null });
   }
@@ -501,6 +528,11 @@ async function routeRequest(
       status: outcome.status,
       failureReason: outcome.status === "failed" ? outcome.completeMessage ?? "provider reported failure" : null,
     });
+    await recordFulfillmentProviderOutcome(options, row.settlementRecordId, {
+      status: outcome.status,
+      providerRef: outcome.providerRef ?? row.providerRef,
+      failureReason: outcome.status === "failed" ? outcome.completeMessage ?? "provider reported failure" : null,
+    });
     if (options.notify && row.account !== "platform") {
       await options.notify(paymentNotification({
         sourceEventId: `payment.dispatch-status:${row.id}:${outcome.status}`,
@@ -552,8 +584,17 @@ async function routeRequest(
     let unmatched = 0;
     for (const row of rows) {
       const result = await syncDispatchStatus(store, dispatcher, row, options.notify);
-      if (result === "updated") updated += 1;
-      else if (result === "unchanged") unchanged += 1;
+      if (result === "updated") {
+        updated += 1;
+        const current = await store.byId(row.id);
+        if (current) {
+          await recordFulfillmentProviderOutcome(options, current.settlementRecordId, {
+            status: current.status,
+            providerRef: current.providerRef,
+            failureReason: current.failureReason,
+          });
+        }
+      } else if (result === "unchanged") unchanged += 1;
       else unmatched += 1;
     }
     console.error(
@@ -1124,6 +1165,16 @@ async function readOptionalJson(request: Request): Promise<unknown> {
   }
 }
 
+async function recordFulfillmentProviderOutcome(
+  options: PaymentsAppOptions,
+  settlementRecordId: string,
+  update: FulfillmentExecutionUpdate,
+): Promise<void> {
+  const store = options.fulfillmentSettlements;
+  if (!store || !(await store.byId(settlementRecordId))) return;
+  await store.recordExecution(settlementRecordId, update);
+}
+
 async function handleQueue(
   store: DispatchStore,
   dispatcher: PaymentDispatcher,
@@ -1140,54 +1191,83 @@ async function handleQueue(
       continue;
     }
     try {
-      if (!options.settlements) throw new Error("durable settlement authorization is not configured");
-      const validation = await validatePaymentRequest(options.settlements, result.data);
-      if (validation.status === "missing") {
-        // Archive and payment queues are independent: retry until the durable
-        // authorization appears, without inserting rows or calling a provider.
-        console.error(JSON.stringify({
-          event: "payment.settlement_pending",
-          messageId: message.id,
-          settlementRecordId: result.data.settlementRecordId,
-        }));
-        message.retry({ delaySeconds: 30 });
-        continue;
-      }
-      if (validation.status === "mismatch") {
-        // The immutable settlement exists and does not authorize this request.
-        console.error(JSON.stringify({
-          event: "payment.settlement_mismatch",
-          messageId: message.id,
-          settlementRecordId: result.data.settlementRecordId,
-        }));
-        message.ack();
-        continue;
-      }
-      const authorization = await options.settlements.byId(result.data.settlementRecordId);
-      if (!authorization) throw new Error("durable settlement disappeared after authorization");
-      if (result.data.type === "payment.dispatch-requested") {
-        await handleDispatchRequested(
-          store,
-          dispatcher,
-          message,
-          result.data,
-          options.collections?.holds,
-          options.notify,
-          authorization,
-        );
-      } else {
-        // payment.refund-requested — the refund rail against the run's hold.
-        if (!options.collections) {
-          throw new Error("payment.refund-requested received but collection stores are not configured");
+      let fulfillmentHandled = false;
+      if (result.data.type === "payment.dispatch-requested" && options.fulfillmentSettlements) {
+        const authorization = await options.fulfillmentSettlements.byId(result.data.settlementRecordId);
+        if (authorization) {
+          const validation = await validateFulfillmentPaymentRequest(options.fulfillmentSettlements, result.data);
+          if (validation.status === "mismatch") {
+            console.error(JSON.stringify({
+              event: "payment.fulfillment_settlement_mismatch",
+              messageId: message.id,
+              settlementRecordId: result.data.settlementRecordId,
+            }));
+            message.ack();
+            continue;
+          }
+          if (validation.status !== "valid") throw new Error("fulfillment Settlement authorization changed during validation");
+          await handleFulfillmentDispatchRequested(
+            options.fulfillmentSettlements,
+            store,
+            dispatcher,
+            message,
+            result.data,
+            validation.authorization,
+            options.notify,
+          );
+          fulfillmentHandled = true;
         }
-        await handleRefundRequested(
-          options.collections.holds,
-          options.collections.refunds,
-          options.collections.gateway,
-          message,
-          result.data,
-          options.notify,
-        );
+      }
+      if (!fulfillmentHandled) {
+        if (!options.settlements) throw new Error("durable settlement authorization is not configured");
+        const validation = await validatePaymentRequest(options.settlements, result.data);
+        if (validation.status === "missing") {
+          // Archive and payment queues are independent: retry until the durable
+          // authorization appears, without inserting rows or calling a provider.
+          console.error(JSON.stringify({
+            event: "payment.settlement_pending",
+            messageId: message.id,
+            settlementRecordId: result.data.settlementRecordId,
+          }));
+          message.retry({ delaySeconds: 30 });
+          continue;
+        }
+        if (validation.status === "mismatch") {
+          // The immutable settlement exists and does not authorize this request.
+          console.error(JSON.stringify({
+            event: "payment.settlement_mismatch",
+            messageId: message.id,
+            settlementRecordId: result.data.settlementRecordId,
+          }));
+          message.ack();
+          continue;
+        }
+        const authorization = await options.settlements.byId(result.data.settlementRecordId);
+        if (!authorization) throw new Error("durable settlement disappeared after authorization");
+        if (result.data.type === "payment.dispatch-requested") {
+          await handleDispatchRequested(
+            store,
+            dispatcher,
+            message,
+            result.data,
+            options.collections?.holds,
+            options.notify,
+            authorization,
+          );
+        } else {
+          // payment.refund-requested — the refund rail against the run's hold.
+          if (!options.collections) {
+            throw new Error("payment.refund-requested received but collection stores are not configured");
+          }
+          await handleRefundRequested(
+            options.collections.holds,
+            options.collections.refunds,
+            options.collections.gateway,
+            message,
+            result.data,
+            options.notify,
+          );
+        }
       }
     } catch (error) {
       // Unexpected (store/infra) failure: retry the message — acked legs are
@@ -1275,7 +1355,11 @@ export default {
         ...(integration.webhook !== undefined ? { webhook: integration.webhook } : {}),
         collections: { holds, refunds, gateway: integration.gateway ?? null },
         payouts: { accounts: payoutAccounts, gateway: integration.gateway ?? null },
-        settlements: new DrizzleSettlementStore(db),
+        settlements: new CompositeSettlementStore([
+          new DrizzleSettlementStore(db),
+          new DrizzleFinalOrderSettlementStore(db),
+        ]),
+        fulfillmentSettlements: new DrizzleFulfillmentSettlementStore(db),
         payables: new DrizzlePlatformPayableStore(db),
         ...(env.PAYMENT_QUEUE !== undefined ? { paymentQueue: env.PAYMENT_QUEUE } : {}),
         participantAuth: {
@@ -1299,7 +1383,11 @@ export default {
           refunds: new DrizzleRefundStore(db),
           gateway: integration.gateway ?? null,
         },
-        settlements: new DrizzleSettlementStore(db),
+        settlements: new CompositeSettlementStore([
+          new DrizzleSettlementStore(db),
+          new DrizzleFinalOrderSettlementStore(db),
+        ]),
+        fulfillmentSettlements: new DrizzleFulfillmentSettlementStore(db),
         notify: queuePaymentNotifications(env.NOTIFICATION_QUEUE),
       });
     } finally {

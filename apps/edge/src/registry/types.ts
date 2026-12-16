@@ -32,6 +32,7 @@ import type {
   RunnerReferralCode,
   ScaleCalibrationRecord,
   SellerReferralAttribution,
+  SellerListingSnapshot,
   ShopItemRecord,
   Store,
   StoreRevision,
@@ -76,6 +77,13 @@ export interface CoreRegistry {
   store(storeId: string): Promise<Store | null>;
   storeForSeller(marketId: string, participantId: string): Promise<Store | null>;
   saveStore(store: Store): Promise<void>;
+  saveSellerListing(listing: SellerListingSnapshot): Promise<void>;
+  sellerListing(listingId: string): Promise<SellerListingSnapshot | null>;
+  listSellerListings(filter?: { sellerId?: string; storeId?: string; marketId?: string }): Promise<SellerListingSnapshot[]>;
+  acquireSellerListing(input: { listingId: string; productId: string; marketId: string; sellerId: string; storeId: string }, now: number): Promise<SellerListingSnapshot | null>;
+  releaseSellerListing(listingId: string, productId: string, now: number): Promise<void>;
+  completeSellerListing(listingId: string, productId: string, now: number): Promise<void>;
+  reactivateSellerListing(listingId: string, sellerId: string, now: number): Promise<SellerListingSnapshot | null>;
   isInternalRunner(marketId: string, participantId: string): Promise<boolean>;
   /** Legacy dev admission only. New Internal Runners use application + pool approval records. */
   joinInternalRunner(marketId: string, participantId: string): Promise<void>;

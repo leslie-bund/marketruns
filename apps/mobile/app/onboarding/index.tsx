@@ -1,4 +1,4 @@
-import { router } from "expo-router";
+import { router, useLocalSearchParams } from "expo-router";
 import { Pressable, Text, View } from "react-native";
 import { Button, Card, Page, Section, colors, s } from "../../src/ui";
 
@@ -13,12 +13,23 @@ const roles = [
  * verification before transacting (ADR-0004) — buyers included.
  */
 export default function OnboardingRole() {
+  const params = useLocalSearchParams<{ participantId?: string }>();
+  const participantId = typeof params.participantId === "string" ? params.participantId : "";
+
+  const chooseRole = (role: "buyer" | "seller" | "runner") => {
+    if (!participantId) {
+      router.push({ pathname: "/signin", params: { mode: "sign-up", onboarding: "1", role } });
+      return;
+    }
+    router.push({ pathname: "/onboarding/profile", params: { role, participantId } });
+  };
+
   return (
     <Page eyebrow="MARKET RUNS" title="Who are you?">
       <Card style={{ backgroundColor: colors.ink, borderColor: colors.ink }}>
         <Text style={{ color: "#DAF26B", fontWeight: "800" }}>EVERYONE VERIFIES</Text>
         <Text style={{ color: "#D3DDD5", fontSize: 13, lineHeight: 19 }}>
-          Buyers, sellers, and runners all complete BVN/NIN verification with a facial capture.
+          Buyers, sellers, and runners create an email credential, then complete BVN/NIN verification with a facial capture.
         </Text>
       </Card>
       <Section title="Continue as">
@@ -28,7 +39,7 @@ export default function OnboardingRole() {
               key={entry.role}
               accessibilityRole="link"
               accessibilityLabel={`Continue as ${entry.name}`}
-              onPress={() => router.push({ pathname: "/onboarding/profile", params: { role: entry.role } })}
+              onPress={() => chooseRole(entry.role)}
             >
               <Card>
                 <View style={s.row}>

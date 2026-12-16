@@ -1,0 +1,27 @@
+.verification-notice { margin: 14px 18px 0; }
+.verification-metrics { padding: 16px 18px; border-top: 1px solid var(--line); }
+.verification-point-list, .verification-review-list { display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; }
+.verification-point-list > article, .verification-review-list > article { min-width: 0; padding: 13px; border: 1px solid var(--line); border-radius: 10px; }
+.verification-point-list article > header, .verification-review-list article > header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
+.verification-point-list article > header > div, .verification-review-list article > header > div { min-width: 0; }
+.verification-point-list header strong, .verification-review-list header strong { display: block; margin-bottom: 4px; font-size: 12px; }
+.verification-private-evidence { display: flex; flex-direction: column; gap: 5px; margin: 5px 0 0; padding: 0; list-style: none; }
+.verification-private-evidence li { display: flex; align-items: flex-start; gap: 6px; min-width: 0; color: var(--green); }
+.verification-private-evidence svg { flex: none; margin-top: 2px; }
+.verification-private-evidence code { color: #405b4e; font-size: 9px; overflow-wrap: anywhere; }
+.verification-requirements-met { color: var(--positive); font-weight: 750; }
+.verification-requirements-missing { color: var(--warning); font-weight: 750; }
+.verification-review-form { margin-top: 8px; padding: 13px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface-subtle); }
+.verification-review-form .primary-button, .verification-direct-form .primary-button { align-self: flex-start; margin-top: 0; }
+.verification-direct-form > label > small { color: var(--muted); font-size: 10px; font-weight: 400; }
+.verification-register-table { min-width: 980px; }
+.verification-table-ref { display: block; max-width: 260px; color: #405b4e; font-size: 9px; overflow-wrap: anywhere; }
+
+@media (max-width: 760px) {
+  .verification-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 480px) {
+  .verification-metrics { grid-template-columns: 1fr; }
+  .verification-point-list, .verification-review-list { padding: 10px; }
+}

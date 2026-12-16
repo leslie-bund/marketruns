@@ -29,6 +29,7 @@ export default function SellerNegotiations() {
               <Pill active>{money(product.priceKobo)}</Pill>
             </View>
             {product.status === "accepted" ? <Button title="View Run" secondary onPress={() => openProduct(product)} /> : null}
+            {product.status === "accepted" ? <Button title="Packaging" secondary onPress={() => router.push({ pathname: "/seller/packaging" as never, params: { productId: product.id } })} /> : null}
           </Card>
         </Pressable>
       ))}

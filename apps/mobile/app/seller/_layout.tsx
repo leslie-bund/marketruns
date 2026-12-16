@@ -68,6 +68,7 @@ function SellerTabs() {
       {/* Phase-detail screens: reachable, never tabs. */}
       <Tabs.Screen name="respond" options={{ href: null, title: "Respond to Intent" }} />
       <Tabs.Screen name="negotiation" options={{ href: null, title: "Negotiation" }} />
+      <Tabs.Screen name="packaging" options={{ href: null, title: "Packaging" }} />
       <Tabs.Screen name="join" options={{ href: null, title: "Join the Market" }} />
       <Tabs.Screen name="store" options={{ href: null, title: "Manage Store" }} />
     </Tabs>

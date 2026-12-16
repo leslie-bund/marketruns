@@ -1,0 +1,23 @@
+# Invalid Product packaging fails safely and exposes no seller or Bag Category data.
+appId: ng.marketruns.app
+tags: [smoke, ci, seller, logistics]
+---
+- tapOn:
+    text: "Open"
+    optional: true
+- extendedWaitUntil:
+    visible: "Packaging"
+    timeout: 10000
+- extendedWaitUntil:
+    visible:
+      text: "Could not load packaging:.*"
+    timeout: 15000
+- assertVisible: "Retry"
+- assertNotVisible: "Save packaging"
+- assertNotVisible: "Bag category"
+- takeScreenshot: 01-invalid-packaging
+- tapOn: "Retry"
+- extendedWaitUntil:
+    visible:
+      text: "Could not load packaging:.*"
+    timeout: 15000

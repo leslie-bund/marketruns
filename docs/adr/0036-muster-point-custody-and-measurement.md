@@ -1,5 +1,7 @@
 # Muster Point custody and measurement
 
+> **Superseded for the replacement by ADR-0040 through ADR-0043.** Sortation/Consolidation Points, whole-Cart logical Pallets, and Buyer Delivery Groups replace the Muster Run topology. All custody requires fresh challenge/code plus photo with no auto-confirm; there is no designated receiver. Final dispute clocks are per Cart, and retention follows ADR-0042. The separate Muster operator app in ADR-0043 is a point-operations surface, not a continuation of the legacy Muster Point Run described here.
+
 The owner has confirmed that a Muster Point Run ends when authorized point staff receive the goods, while Buyer Collection remains a later custody event. Point configuration, delivery charging, evidence, and measurement preserve that boundary: operations can resolve real-world exceptions without rewriting the Run or moving money outside the established Settlement decision. The current code implements these controls; this ADR does not claim deployment or live staging verification.
 
 ## Points, assignment, and quotes

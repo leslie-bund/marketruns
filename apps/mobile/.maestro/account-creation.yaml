@@ -1,0 +1,39 @@
+# Real credential creation against the local edge, followed by Runner onboarding.
+appId: ng.marketruns.app
+tags: [smoke, ci]
+env:
+  TEST_PASSWORD: "LocalMaestroIntegration!2026"
+---
+- extendedWaitUntil:
+    visible: "Your account"
+    timeout: 10000
+- runScript: scripts/create-test-email.js
+- tapOn:
+    id: signup-name-input
+- inputText: "Maestro Integration Runner"
+- assertVisible: "Maestro Integration Runner"
+- tapOn:
+    id: auth-email-input
+- inputText: ${output.TEST_EMAIL}
+- assertVisible: ${output.TEST_EMAIL}
+- tapOn:
+    id: auth-password-input
+- inputText: ${TEST_PASSWORD}
+- tapOn: "Email account"
+- takeScreenshot: 01-account-form
+- tapOn: "Create account and continue"
+- tapOn:
+    text: "Not Now"
+    optional: true
+- extendedWaitUntil:
+    visible: "Who are you?"
+    timeout: 25000
+- tapOn:
+    text: "Not Now"
+    optional: true
+- tapOn: "Continue as Runner"
+- extendedWaitUntil:
+    visible: "Your profile"
+    timeout: 10000
+- assertVisible: "Continue to verification"
+- takeScreenshot: 02-runner-profile

@@ -13,6 +13,7 @@ const SettlementsPage = lazy(() => import("./pages/SettlementsPage"));
 const LedgerPage = lazy(() => import("./pages/LedgerPage"));
 const PaymentsPage = lazy(() => import("./pages/PaymentsPage"));
 const MarketsPage = lazy(() => import("./pages/MarketsPage"));
+const LogisticsPage = lazy(() => import("./pages/LogisticsPage"));
 const StoresPage = lazy(() => import("./pages/StoresPage"));
 const RunnerPoolsPage = lazy(() => import("./pages/RunnerPoolsPage"));
 const ParticipantsPage = lazy(() => import("./pages/ParticipantsPage"));
@@ -52,6 +53,7 @@ export default function App() {
           <Route path="ledger" element={<LedgerPage />} />
           <Route path="payments" element={<PaymentsPage />} />
           <Route path="markets" element={<MarketsPage />} />
+          <Route path="logistics" element={<LogisticsPage />} />
           <Route path="stores" element={<StoresPage />} />
           <Route path="runner-pools" element={<RunnerPoolsPage />} />
           <Route path="participants" element={<ParticipantsPage />} />

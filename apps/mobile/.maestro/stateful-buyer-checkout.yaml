@@ -1,0 +1,26 @@
+# Stateful paid checkout using a reserved quote and synthetic server-confirmed hold.
+appId: ng.marketruns.app
+tags: [stateful, buyer, checkout, money]
+---
+- tapOn:
+    text: "Open"
+    optional: true
+- extendedWaitUntil:
+    visible: "Checkout"
+    timeout: 15000
+- extendedWaitUntil:
+    visible: "Reserved checkout quote"
+    timeout: 15000
+- assertVisible: "Confirmed holds"
+- extendedWaitUntil:
+    visible: "Complete checkout"
+    timeout: 15000
+- tapOn: "Complete checkout"
+- extendedWaitUntil:
+    visible: "Delivery status"
+    timeout: 30000
+- assertVisible: "Destination"
+- assertVisible: "Charges"
+- assertNotVisible: "Pallet"
+- assertNotVisible: "Cart Path"
+- takeScreenshot: 01-stateful-paid-checkout

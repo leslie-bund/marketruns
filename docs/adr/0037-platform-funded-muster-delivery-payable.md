@@ -1,5 +1,7 @@
 # Platform-funded Muster delivery is a manual payable, not Dispatch
 
+> **Superseded for the replacement by ADR-0040 and ADR-0041.** The replacement has no platform-funded Muster Run or Trip Auction expiry. Upfront Delivery Group quotes, one optimized Last-Mile trip Floor Rate, automatic weekly First/Last-Mile Dispatch, manually approved Second-Mile and consolidation finance, external sortation compensation, and separate Seller Penalties replace this model. Commit-before-enqueue and write-once manual evidence remain applicable; this ADR does not claim the replacement finance has shipped.
+
 Muster Point routing always produces a routed Floor Rate Runner delivery basis, independently of the buyer-charging policy. When charging is on, the buyer pays that delivery charge; when it is off, the buyer delivery charge is ₦0 and the platform funds the Runner amount. Platform funding is an explicit platform obligation, never a phantom buyer charge and never authorization for an automatic Flutterwave debit.
 
 ## Settlement and ledger amounts

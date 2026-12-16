@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { RequestIdSchema, TimestampSchema } from "./primitives.js";
-import { ProductSchema } from "./negotiation.js";
+import { ProductSchema, SellerListingSnapshotSchema } from "./negotiation.js";
+import { PackagingSnapshotSchema } from "./fulfillment.js";
 import { CartSchema } from "./cart.js";
 import { DeliverySchema, KoboSchema } from "./primitives.js";
 import { RunHandoffSchema, RunKindSchema, RunStatusSchema, RunStopSchema } from "./run.js";
@@ -25,6 +26,9 @@ export const ProductRetiredSchema = z.object({
   reason: ProductRetirementReasonSchema,
   retiredAt: TimestampSchema,
   snapshot: ProductSchema,
+  /** Persistent Listing and final packaging remain attributable after the ProductDO is deleted. */
+  sellerListing: SellerListingSnapshotSchema.optional(),
+  packaging: PackagingSnapshotSchema.optional(),
   /** The product's market and buyer (when the intent carried one) for archive attribution. */
   market: z.string().min(1).optional(),
   buyerId: z.string().min(1).optional(),

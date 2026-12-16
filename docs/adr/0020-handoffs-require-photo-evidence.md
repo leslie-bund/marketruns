@@ -1,5 +1,7 @@
 # A handoff confirms only with photo evidence
 
+> **Amended for the replacement by ADR-0042.** Fresh evidence remains mandatory, but seller-silence pickup auto-confirm is removed: no custody transfer auto-confirms. QR or a one-time short code plus a fresh photo, offline-pending state, Product/Cart/Pallet scope, and append-only events are the target contract. Ops triage cannot fabricate a missing confirmation.
+
 ADR-0019 put handoff evidence on the wire and left one question open: whether a photo should be *required* to confirm. The owner has now decided — required. The rationale, recorded verbatim in spirit: "confirms cannot be photoless, it gives way for cheating." A photoless confirm is the hole a dishonest runner needs: the QR challenge proves a code was scanned, not that goods changed hands, and ADR-0007's evidence-first economics only work if every exchange point produces evidence. This ADR records the new confirm semantics; ADR-0019 is amended inline.
 
 ## The confirm state machine

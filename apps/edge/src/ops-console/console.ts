@@ -25,6 +25,7 @@ import { runnerAdminRoutes } from "./runner-admin.js";
 import { runnerOversightRoutes } from "./runner-oversight.js";
 import { biometricDiagnosticRoutes } from "./biometric-diagnostics.js";
 import { maskRunRecipient } from "../app/recipient-privacy.js";
+import { musterOrganizationRoutes } from "./muster-organizations.js";
 
 /**
  * Operator JSON API mounted at /ops. The dedicated apps/ops Worker owns every
@@ -227,6 +228,7 @@ export function opsConsole(): Hono<{ Bindings: Env }> {
     }
   });
 
+  app.route("/api/logistics", musterOrganizationRoutes());
   app.route("/api", archiveAdminRoutes());
   app.route("/api", identityAdminRoutes());
   app.route("/api", biometricDiagnosticRoutes());

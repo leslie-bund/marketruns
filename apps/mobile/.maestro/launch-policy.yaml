@@ -1,0 +1,32 @@
+# Launch, local-edge health, and consumer-policy navigation.
+appId: ng.marketruns.app
+tags: [smoke, ci]
+---
+- launchApp
+- swipe:
+    direction: DOWN
+    duration: 100
+- extendedWaitUntil:
+    visible:
+      id: auth-loaded
+    timeout: 15000
+- assertVisible: "Market Runs"
+- assertVisible: "● LIVE"
+- takeScreenshot: 01-launch-live
+- tapOn: "Consumer, returns and refund policy"
+- extendedWaitUntil:
+    visible: "Your statutory rights continue"
+    timeout: 5000
+- assertVisible: "Version"
+- takeScreenshot: 02-consumer-policy
+- swipe:
+    direction: UP
+    duration: 500
+- swipe:
+    direction: UP
+    duration: 500
+- tapOn: "Back"
+- extendedWaitUntil:
+    visible:
+      id: auth-loaded
+    timeout: 5000

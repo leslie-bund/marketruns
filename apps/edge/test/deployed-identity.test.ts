@@ -29,6 +29,9 @@ const deployedSecrets = {
   IDENTITY_SESSION_SECRET: SESSION_SECRET,
   IDENTITY_INTERNAL_TOKEN: INTERNAL_TOKEN,
   OPS_AUTH_SECRET: "deployed-ops-auth-test-secret-at-least-32-chars",
+  CUSTODY_CHALLENGE_SECRET: "deployed-custody-challenge-secret-at-least-32-chars",
+  MUSTER_INTERNAL_TOKEN: "deployed-muster-internal-test-token-at-least-32-chars",
+  RECOMMERCE_INTERNAL_TOKEN: "deployed-recommerce-internal-test-token-at-least-32-chars",
 };
 
 function deployedEnv(overrides: Record<string, unknown> = {}): Env {

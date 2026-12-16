@@ -4,12 +4,16 @@ import { useEffect, useState } from "react";
 import { Platform } from "react-native";
 import type { BiometricConsent, FaceCaptureConfigResponse, FaceUserDetails, IdentityDocument, SealedFaceJob } from "@market-runs/proto";
 import { EDGE_URL } from "./config";
+import { clearParticipantCredential } from "./participant-credential-store";
 
 /**
  * Identity sessions and device credentials — the client side of the identity
  * worker, reached through the edge's /auth/* proxy. Three pieces of device
  * state, each with exactly one home:
  *
+ * - Participant email credential (SecureStore `market-runs.participant-credential`):
+ *   basic credential access only. It is exchanged with a fresh face bearer before
+ *   marketplace use or trusted-device registration; web uses a marked dev-only fallback.
  * - Auth session (AsyncStorage `market-runs:auth-session`): the bearer token
  *   returned by face verify or device-key authenticate. The wire client
  *   attaches it as `Authorization: Bearer` on every request while it's cached
@@ -207,19 +211,23 @@ export async function clearDeviceCredentialCache(): Promise<void> {
 }
 
 /**
- * Normal local sign-out: remove this device's key and bearer session without
- * resetting the onboarded participant or inventing a server revocation call.
+ * Normal local sign-out: remove the participant credential, this device's key,
+ * and bearer session without resetting the onboarded participant or inventing
+ * a server revocation call.
  * Native SecureStore failure aborts before any auth state is cleared.
  */
 export async function signOut(): Promise<void> {
-  try {
-    await SecureStore.deleteItemAsync(SECRET_KEY);
-    if (Platform.OS === "web") await AsyncStorage.removeItem(SECRET_FALLBACK_KEY).catch(() => undefined);
-  } catch {
-    if (Platform.OS !== "web") {
-      throw new AuthError(500, "secure-store-unavailable", "Sign out could not remove this device's key. You are still signed in; check device security settings and try again.");
-    }
+  if (Platform.OS === "web") {
+    await clearParticipantCredential();
     await AsyncStorage.removeItem(SECRET_FALLBACK_KEY).catch(() => undefined);
+    await SecureStore.deleteItemAsync(SECRET_KEY).catch(() => undefined);
+  } else {
+    try {
+      await clearParticipantCredential();
+      await SecureStore.deleteItemAsync(SECRET_KEY);
+    } catch {
+      throw new AuthError(500, "secure-store-unavailable", "Sign out could not remove your secure credentials. You are still signed in; check device security settings and try again.");
+    }
   }
   await clearDeviceCredentialCache();
   await clearSession();

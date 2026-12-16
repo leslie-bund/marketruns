@@ -1,0 +1,12 @@
+.logistics-page-intro { display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 11px; background: #edf3e7; color: #405b4e; }
+.logistics-page-intro > svg { flex: none; margin-top: 2px; color: var(--green); }
+.logistics-page-intro p { margin: 0; font-size: 12px; line-height: 1.6; }
+.logistics-page > .tab-list { max-width: 100%; }
+.logistics-selection-bar { justify-content: flex-start; }
+.logistics-selection-bar .select-field { width: min(620px, 100%); }
+.logistics-selection-bar .select-field select { width: 100%; }
+.logistics-page > .logistics-map-panel, .logistics-page > .logistics-panel { width: 100%; }
+
+@media (max-width: 560px) {
+  .logistics-selection-bar .select-field { flex: 1 1 100%; }
+}

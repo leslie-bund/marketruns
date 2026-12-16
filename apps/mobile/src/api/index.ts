@@ -1,12 +1,15 @@
 /** The API layer barrel — screens never reach into client files directly. */
 export * from "./config";
 export * from "./client";
+export * from "./logistics";
 export * from "./hooks";
 export * from "./live";
 export * from "./active-store";
 export * from "./active-market";
 export * from "./participant";
 export * from "./auth";
+export * from "./participant-auth";
+export * from "./native-callback-handoff";
 export * from "./capture";
 export * from "./cart-state";
 export * from "./payments";

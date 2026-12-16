@@ -10,7 +10,7 @@ import { Button, Card, Field, Label, Page, Pill, Section, colors } from "../../s
  * edge's markets index.
  */
 export default function OnboardingProfile() {
-  const { role } = useLocalSearchParams<{ role: string }>();
+  const { role, participantId } = useLocalSearchParams<{ role: string; participantId?: string }>();
   const markets = usePoll(listMarkets, 30000);
   const [name, setName] = useState("");
   const [market, setMarket] = useState("Balogun");
@@ -18,9 +18,13 @@ export default function OnboardingProfile() {
   const proceed = () => {
     const registeredMarket = markets.data?.find((entry) => entry.id === market);
     if (!name.trim() || !registeredMarket) return;
+    if (!participantId) {
+      router.replace({ pathname: "/signin", params: { mode: "sign-up", onboarding: "1", role: role ?? "buyer" } });
+      return;
+    }
     router.push({
       pathname: "/onboarding/kyc",
-      params: { role: role ?? "buyer", displayName: name.trim(), market: registeredMarket.id },
+      params: { role: role ?? "buyer", displayName: name.trim(), market: registeredMarket.id, ...(participantId ? { participantId } : {}) },
     });
   };
 

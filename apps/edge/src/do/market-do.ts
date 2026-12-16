@@ -44,6 +44,10 @@ import {
   RunnerAssignmentRequestSchema,
   RunnerReleaseRequestSchema,
   MusterFollowUpRequestSchema,
+  RematchListingCommandSchema,
+  RematchListingRequestSchema,
+  type RematchListingCommand,
+  type RematchListingRequest,
 } from "./schemas.js";
 
 interface StoredIntent {
@@ -85,6 +89,8 @@ interface MarketState {
   runnerCompletedRuns?: Record<string, number>;
   /** Persistent 24/72-hour collection clocks survive RunDO deletion. */
   musterFollowUps?: Record<string, MusterFollowUp>;
+  /** Durable fresh-Product commands awaiting the explicit rematch consumer. */
+  rematchOutbox?: Record<string, RematchListingCommand>;
   /** Deterministic-time seam: epoch offset added to Date.now(). 0 in production. */
   timeOffsetMs?: number;
 }
@@ -109,6 +115,7 @@ function emptyMarketState(): MarketState {
     activeRunnerRuns: {},
     runnerCompletedRuns: {},
     musterFollowUps: {},
+    rematchOutbox: {},
   };
 }
 
@@ -140,6 +147,7 @@ export class MarketDO extends DurableObject<Env> {
     this.state.activeRunnerRuns ??= {};
     this.state.runnerCompletedRuns ??= {};
     this.state.musterFollowUps ??= {};
+    this.state.rematchOutbox ??= {};
     const url = new URL(request.url);
     const path = url.pathname.endsWith("/") && url.pathname.length > 1 ? url.pathname.slice(0, -1) : url.pathname;
 
@@ -220,6 +228,20 @@ export class MarketDO extends DurableObject<Env> {
       const runId = url.searchParams.get("runId");
       const followUp = runId ? this.state.musterFollowUps?.[runId] : undefined;
       return jsonResponse({ followUp: followUp ?? null });
+    }
+
+    if (request.method === "POST" && path === "/rematch-outbox") {
+      const parsed = await parseInternal(request, RematchListingCommandSchema);
+      if (!parsed.ok) return parsed.response;
+      return internalErrorGuard(() => this.enqueueRematch(parsed.data));
+    }
+    if (request.method === "GET" && path === "/rematch-outbox") {
+      return jsonResponse({ commands: Object.values(this.state.rematchOutbox ?? {}) });
+    }
+    if (request.method === "POST" && path === "/rematch") {
+      const parsed = await parseInternal(request, RematchListingRequestSchema);
+      if (!parsed.ok) return parsed.response;
+      return internalErrorGuard(() => this.consumeRematches(parsed.data));
     }
 
     if (request.method === "POST" && path === "/ops/store") {
@@ -331,6 +353,97 @@ export class MarketDO extends DurableObject<Env> {
       return jsonResponse(this.state.config);
     }
     return notFound(`MarketDO route not found: ${request.method} ${path}`);
+  }
+
+  private async enqueueRematch(command: RematchListingCommand): Promise<Response> {
+    if (this.state.marketId && this.state.marketId !== command.market) return conflict("rematch cannot cross Market boundaries");
+    this.state.marketId ??= command.market;
+    const existing = this.state.rematchOutbox![command.sellerListingId];
+    if (existing) {
+      if (JSON.stringify(existing) !== JSON.stringify(command)) return conflict("Seller Listing already has a different pending rematch command");
+      return jsonResponse({ queued: true, sellerListingId: command.sellerListingId, idempotent: true });
+    }
+    this.state.rematchOutbox![command.sellerListingId] = command;
+    await this.ctx.storage.put(STATE_KEY, this.state);
+    return jsonResponse({ queued: true, sellerListingId: command.sellerListingId });
+  }
+
+  private async consumeRematches(data: RematchListingRequest): Promise<Response> {
+    const commands = Object.values(this.state.rematchOutbox ?? {})
+      .filter((command) => !data.sellerListingId || command.sellerListingId === data.sellerListingId)
+      .sort((left, right) => left.product.id.localeCompare(right.product.id));
+    const results = [];
+    for (const command of commands) results.push(await this.consumeRematch(command));
+    return jsonResponse({ results });
+  }
+
+  private async consumeRematch(command: RematchListingCommand): Promise<Record<string, unknown>> {
+    const now = this.now();
+    const intent = this.state.intents
+      .filter((stored) => stored.expiresAt > now && stored.intent.id !== command.previousIntentId &&
+        sameShopItem(stored.intent.shopItem, command.product.shopItem))
+      .sort((left, right) => left.intent.createdAt - right.intent.createdAt)[0]?.intent;
+    if (!intent) {
+      return {
+        sellerListingId: command.sellerListingId,
+        previousProductId: command.previousProductId,
+        rematched: false,
+        reason: "no-open-intent",
+      };
+    }
+
+    const previous = command.product;
+    const productId = `product:${command.sellerListingId}:recommerce:${command.previousProductId}`;
+    const offered = await this.env.PRODUCT_DO.get(this.env.PRODUCT_DO.idFromName(productId)).fetch(internalPost("/offer", {
+      productId,
+      intentId: intent.id,
+      market: command.market,
+      shopItem: previous.shopItem,
+      quantity: previous.quantity,
+      unit: previous.unit,
+      priceKobo: previous.priceKobo,
+      sellerName: previous.sellerName,
+      ...(previous.storeId ? { storeId: previous.storeId } : {}),
+      ...(previous.sellerParticipantId ? { sellerParticipantId: previous.sellerParticipantId } : {}),
+      sellerListingId: command.sellerListingId,
+      ...(previous.bagCategoryId ? { bagCategoryId: previous.bagCategoryId } : {}),
+      ...(previous.bagCount ? { bagCount: previous.bagCount } : {}),
+      ...(previous.packaging ? { packaging: previous.packaging } : {}),
+      ...(previous.fulfillment ? { fulfillment: previous.fulfillment } : {}),
+      exchangePoint: previous.exchangePoint,
+      ...(previous.photoCaptureRef ? { photoCaptureRef: previous.photoCaptureRef } : {}),
+      ...(previous.videoCaptureRef ? { videoCaptureRef: previous.videoCaptureRef } : {}),
+    }));
+    const raw: unknown = await offered.json();
+    if (!offered.ok) {
+      return {
+        sellerListingId: command.sellerListingId,
+        previousProductId: command.previousProductId,
+        rematched: false,
+        reason: "offer-refused",
+        status: offered.status,
+        refusal: raw,
+      };
+    }
+    const parsed = ProductOfferedSchema.safeParse(raw);
+    if (!parsed.success) {
+      return {
+        sellerListingId: command.sellerListingId,
+        previousProductId: command.previousProductId,
+        rematched: false,
+        reason: "bad-product-response",
+      };
+    }
+    delete this.state.rematchOutbox![command.sellerListingId];
+    await this.ctx.storage.put(STATE_KEY, this.state);
+    return {
+      sellerListingId: command.sellerListingId,
+      previousProductId: command.previousProductId,
+      rematched: true,
+      productId,
+      intentId: intent.id,
+      product: parsed.data.product,
+    };
   }
 
   /** Buyer posts an intent. `intentId` is the client idempotency key. */

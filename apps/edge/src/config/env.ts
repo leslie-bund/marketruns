@@ -17,6 +17,7 @@ export interface Env {
   RUN_DO: DurableObjectNamespace<RunDO>;
   PARTICIPANT_DO: DurableObjectNamespace<ParticipantDO>;
   ARCHIVE_QUEUE: Queue;
+  PAYMENT_QUEUE: Queue;
   /** Trusted lifecycle events → durable notifications worker. Optional in legacy unit-test envs. */
   NOTIFICATION_QUEUE?: Queue;
   ARCHIVE_BUCKET: R2Bucket;
@@ -73,11 +74,18 @@ export interface Env {
    */
   IDENTITY_INTERNAL_TOKEN?: string;
   /**
-   * OSRM base URL for routing at checkout. Dev points at the free public demo
-   * server (infra/osrm/README.md); production points at the self-hosted
-   * deployment. Unset = routing disabled, static floor-rate estimates apply.
+   * OSRM base URL for replacement routing at checkout and Runner proposals.
+   * Local development may opt into the public demo server; replacement acceptance
+   * requires local OSRM. Unavailable or expired routes produce no quote, never a
+   * straight-line or static fallback.
    */
   OSRM_BASE_URL?: string;
+  /** Shared secret for scheduled/internal Seller Listing rematch drains. */
+  RECOMMERCE_INTERNAL_TOKEN?: string;
+  /** Shared secret that authenticates the Muster BFF; edge still checks Participant and Point scopes. */
+  MUSTER_INTERNAL_TOKEN?: string;
+  /** HMAC secret for one-time logistics custody challenges; plaintext codes are never stored. */
+  CUSTODY_CHALLENGE_SECRET?: string;
   /** Better Auth secret, minimum 32 characters; OPS ONLY, never participant auth. */
   OPS_AUTH_SECRET?: string;
   /** Public edge origin used by Better Auth for cookies/origin checks. */

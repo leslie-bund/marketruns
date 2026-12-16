@@ -11,12 +11,19 @@
     "dev:stop": "bash infra/dev-servers.sh --stop",
     "test": "pnpm --filter @market-runs/domain test && pnpm --filter @market-runs/proto test",
     "test:e2e": "node infra/e2e-session.mjs",
-    "test:stack": "node infra/rehearse-stack.mjs"
+    "test:e2e:web": "playwright test",
+    "test:e2e:web:live": "E2E_LIVE=1 playwright test --grep @live",
+    "test:e2e:stateful": "bash e2e/stateful/run-batches.sh",
+    "test:e2e:stateful:batch": "bash e2e/stateful/run-batch.sh",
+    "test:stack": "node infra/rehearse-stack.mjs",
+    "db:migrate": "node infra/drizzle/migrate-bundles.mjs"
   },
   "devDependencies": {
+    "@playwright/test": "1.56.1",
     "@types/node": "^26.6.5",
     "drizzle-kit": "^0.31.11",
-    "drizzle-orm": "^0.45.4"
+    "drizzle-orm": "^0.45.4",
+    "postgres": "^3.4.5"
   },
   "pnpm": {
     "overrides": {

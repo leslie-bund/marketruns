@@ -232,6 +232,13 @@
       "when": 1796641702576,
       "tag": "0032_biometric_diagnostic_sessions",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1797242501462,
+      "tag": "0033_premium_reavers",
+      "breakpoints": true
     }
   ]
 }

@@ -1,0 +1,26 @@
+# Unauthenticated Runner proposals fail closed independently for all three Delivery Legs.
+appId: ng.marketruns.app
+tags: [smoke, ci, runner, logistics]
+---
+- tapOn:
+    text: "Open"
+    optional: true
+- extendedWaitUntil:
+    visible: "Runner Trips"
+    timeout: 10000
+- extendedWaitUntil:
+    visible:
+      text: "Could not load First-Mile Trips:.*"
+    timeout: 15000
+- assertVisible:
+    text: "Could not load Second-Mile Trips:.*"
+- assertVisible:
+    text: "Could not load Last-Mile Trips:.*"
+- assertNotVisible: "Accept proposal"
+- assertNotVisible: "Seller pickup details"
+- takeScreenshot: 01-runner-proposals-auth-error
+- tapOn: "Refresh proposals"
+- extendedWaitUntil:
+    visible:
+      text: "Could not load First-Mile Trips:.*"
+    timeout: 15000

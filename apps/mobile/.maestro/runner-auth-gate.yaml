@@ -1,0 +1,12 @@
+# Runner logistics remains inaccessible before a Participant completes onboarding and verification.
+appId: ng.marketruns.app
+tags: [smoke, ci]
+---
+- extendedWaitUntil:
+    visible:
+      id: auth-loaded
+    timeout: 10000
+- assertVisible: "Market Runs"
+- assertNotVisible: "Runner Trips"
+- assertNotVisible: "No proposed First-Mile Trips."
+- takeScreenshot: 01-runner-auth-gate

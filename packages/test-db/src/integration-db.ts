@@ -26,8 +26,8 @@ const POLL_INTERVAL_MS = 5_000;
 const MIGRATION_GRACE_MS = 30_000;
 const MIGRATION_RETRY_DELAY_MS = 10_000;
 
-/** `infra/drizzle`, resolved from this module — suites run with different cwds. */
-const DRIZZLE_DIR = fileURLToPath(new URL("../../../infra/drizzle", import.meta.url));
+/** Ordered core → fulfillment → identity/auth migrations. */
+const MIGRATE_BUNDLES = fileURLToPath(new URL("../../../infra/drizzle/migrate-bundles.mjs", import.meta.url));
 
 const START_HINT =
   "ensure Postgres is running — for the local dev container: npx pnpm@9.15.4 dev:all or docker start market-runs-postgres";
@@ -138,16 +138,16 @@ async function ensureTestDatabase(): Promise<void> {
 }
 
 async function applyMigrations(databaseUrl: string): Promise<void> {
-  const args = ["drizzle-kit", "migrate"];
-  const options = { cwd: DRIZZLE_DIR, env: { ...process.env, DATABASE_URL: databaseUrl } };
+  const args = [MIGRATE_BUNDLES];
+  const options = { env: { ...process.env, DATABASE_URL: databaseUrl } };
   try {
-    await execFileAsync("npx", args, options);
+    await execFileAsync(process.execPath, args, options);
   } catch (first) {
     // Two suites (or a teammate's dev-all) can migrate concurrently: the loser
     // hits a relation-exists race. Wait for the winner, then retry once.
     await sleep(MIGRATION_RETRY_DELAY_MS);
     try {
-      await execFileAsync("npx", args, options);
+      await execFileAsync(process.execPath, args, options);
     } catch (second) {
       const stderr = (second as { stderr?: string }).stderr?.trim();
       throw new Error(`integration test DB: drizzle-kit migrate failed${stderr ? ` — ${stderr}` : ""}. ${START_HINT}`, {

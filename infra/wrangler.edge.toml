@@ -28,9 +28,16 @@ queue = "archive-snapshots"
 binding = "NOTIFICATION_QUEUE"
 queue = "notification-events"
 
+[[queues.producers]]
+binding = "PAYMENT_QUEUE"
+queue = "payment-dispatch"
+
 [[r2_buckets]]
 binding = "ARCHIVE_BUCKET"
 bucket_name = "market-runs-archive"
+
+[triggers]
+crons = ["* * * * *"]
 
 [vars]
 # Dev-only: base URL of the archive service for the ops console reputation
@@ -107,6 +114,10 @@ queue = "archive-snapshots-staging"
 [[env.staging.queues.producers]]
 binding = "NOTIFICATION_QUEUE"
 queue = "notification-events-staging"
+
+[[env.staging.queues.producers]]
+binding = "PAYMENT_QUEUE"
+queue = "payment-dispatch-staging"
 
 [[env.staging.r2_buckets]]
 binding = "ARCHIVE_BUCKET"

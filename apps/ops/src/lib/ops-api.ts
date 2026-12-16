@@ -6,7 +6,7 @@ export interface OpsUser {
   id: string;
   email: string;
   name: string;
-  role: "viewer" | "operator" | "admin";
+  role: "viewer" | "operator" | "finance" | "admin";
   mustChangePassword: boolean;
 }
 

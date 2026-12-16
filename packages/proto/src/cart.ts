@@ -14,6 +14,9 @@ import { MusterPointSnapshotSchema } from "./muster.js";
 export const CartStatusSchema = z.enum(["open", "checked-out", "retired"]);
 export type CartStatus = z.infer<typeof CartStatusSchema>;
 
+export const CartPaymentStateSchema = z.enum(["unpaid", "pending", "ambiguous", "paid"]);
+export type CartPaymentState = z.infer<typeof CartPaymentStateSchema>;
+
 export const CartSchema = z.object({
   id: z.string().min(1),
   market: z.string().min(1),
@@ -24,6 +27,8 @@ export const CartSchema = z.object({
   status: CartStatusSchema,
   /** Edge-resolved cart owner; optional only for legacy anonymous carts. */
   buyerId: z.string().min(1).optional(),
+  /** Server-authoritative payment lock; absent on legacy stored carts means unpaid. */
+  paymentStatus: CartPaymentStateSchema.optional(),
 });
 export type Cart = z.infer<typeof CartSchema>;
 

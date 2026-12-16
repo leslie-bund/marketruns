@@ -1,5 +1,7 @@
 # Finite private media retention
 
+> **Superseded for the replacement by ADR-0042.** Seller Listing media lasts until listing deletion, ordinary custody evidence lasts 90 days after final handoff, property documents last through point activity plus 90 days after closure, and Runner breadcrumbs last seven days, all subject to narrow lawful/evidence holds and safe account-deletion obligations. The legacy Product/Intent and Muster schedules below remain historical implementation records.
+
 Immediate deletion at Product retirement minimizes R2 storage but destroys useful description/support context before a run's dispute process finishes. Indefinite retention is likewise rejected: it increases cost and cannot satisfy a data-minimisation policy. Retired product and expired intent media therefore become private, finite retained records rather than either disappearing immediately or becoming permanent evidence.
 
 `retained_media` is the durable deletion schedule. Retirement/expiry queue messages carry the capture references; ordinary product/cart history snapshots still omit them. Unaccepted product and expired intent media are deleted after seven days. Sold media receives a 97-day checkout backstop and resets to 90 days from run close, with the archive handling either queue-arrival order. An hourly archive Cron Trigger claims due rows and deletes their private R2 objects; failures return the row to `retained` with an error for a later sweep. An admin hold pauses deletion for a documented incident/legal reason, and release restores the existing deadline.

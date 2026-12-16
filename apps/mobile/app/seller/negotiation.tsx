@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useLocalSearchParams } from "expo-router";
+import { Link, useLocalSearchParams } from "expo-router";
 import { Alert, Text, View } from "react-native";
 import { getProduct, sellerOffer, useLiveEvents, usePoll } from "../../src/api";
 import { Button, Card, Field, Label, Page, Pill, Section, colors, money, s, timeAgo } from "../../src/ui";
@@ -73,7 +73,12 @@ export default function SellerNegotiation() {
       </Section>
 
       {current?.status === "accepted" ? (
-        <Pill active>Accepted · in buyer's Cart</Pill>
+        <Section title="Fulfillment">
+          <Pill active>Accepted · in buyer's Cart</Pill>
+          <Link href={{ pathname: "/seller/packaging" as never, params: { productId: current.id } }} asChild>
+            <Button title="Manage packaging" secondary />
+          </Link>
+        </Section>
       ) : (
         <Section title="Adjust the price">
           <Label>Your counter (₦)</Label>

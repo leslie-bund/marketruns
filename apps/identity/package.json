@@ -8,6 +8,7 @@
     "@market-runs/domain": "workspace:*",
     "@market-runs/proto": "workspace:*",
     "@market-runs/test-db": "workspace:*",
+    "better-auth": "^1.7.12",
     "drizzle-orm": "^0.45.4",
     "hono": "^4.13.13",
     "postgres": "^3.4.5",

@@ -21,6 +21,7 @@ export default function BuyerHome() {
         />
         {intents.error ? <Text style={s.body}>Could not load Intents: {intents.error}</Text> : null}
         <Link href="/buyer/post" asChild><Button title="Post an Intent" /></Link>
+        <Link href={"/buyer/fulfillment" as never} asChild><Button title="Delivery Group status" secondary /></Link>
       </Card>
 
       <Section title="Open Intents" action={<Link href="/buyer/post"><Text style={{ color: colors.green, fontWeight: "700" }}>New</Text></Link>}>

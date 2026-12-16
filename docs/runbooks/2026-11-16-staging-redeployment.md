@@ -1,5 +1,7 @@
 # Staging redeployment record — 16 November 2026
 
+> **Historical legacy deployment only.** This record predates ADR-0039–0043 and is not evidence of replacement deployment or data migration. The confirmed overhaul is a clean full replacement with no production-data migration.
+
 ## Change set and commits
 
 | Commit | Scope | Deployment significance |

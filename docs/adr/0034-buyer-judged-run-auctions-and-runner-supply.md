@@ -1,6 +1,8 @@
 # Buyer-judged Run auctions and Runner supply
 
-**Status: accepted.**
+**Status: superseded for the replacement by ADR-0040; retained as legacy implementation history.**
+
+> The replacement has no buyer Runner auction or one-Run-per-Cart assignment. It uses independent Delivery Legs, a two-minute preferred-runner right of first refusal, an eight-minute all-enabled-channel window, internal-only defaults until Gig enablement, and map-bearing Second/Last-Mile proposals. Presence remains evidence rather than automatic reassignment authority. This ADR's implementation statements do not describe the target or imply its deployment.
 
 Trip Auction and Gig Runner onboarding are launch scope, superseding their deferral in ADR-0013. Launch delivery distinguishes buyer-judged buyer-location Runs from internally assigned Muster Point Runs, while presence, battery, and privacy rules constrain new work without silently rewriting work already assigned. The current code implements these controls; this ADR does not claim deployment or live staging verification.
 

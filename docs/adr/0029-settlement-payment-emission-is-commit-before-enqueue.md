@@ -1,5 +1,7 @@
 # Settlement payment emission is commit-before-enqueue, with canonical re-drive
 
+> **Amended for the replacement by ADR-0039 and ADR-0041.** Commit-before-enqueue, canonical idempotent re-drive, and no client-supplied legs survive, but a Postgres transactional outbox replaces the archive-message/RunDO emission mechanism. First/Last-Mile automatic weekly legs use Dispatch; approved Second-Mile/consolidation finance does not, and sortation compensation stays entirely outside Settlement/Dispatch.
+
 ADR-0023 made payment dispatch execution-only, but RunDO originally sent archive and payment messages independently and swallowed payment-enqueue failures before deleting its storage. That created a permanent lost-payment path. ADR-0029 makes the existing archive queue the durable emission record: **the settlement commits before its payment requests are enqueued, and the archive message is acknowledged only after enqueue succeeds.**
 
 ## Commit → enqueue → acknowledge

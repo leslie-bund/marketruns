@@ -1,0 +1,12 @@
+# Seller packaging remains inaccessible before verified Participant onboarding.
+appId: ng.marketruns.app
+tags: [smoke, ci]
+---
+- extendedWaitUntil:
+    visible:
+      id: auth-loaded
+    timeout: 10000
+- assertVisible: "Market Runs"
+- assertNotVisible: "Packaging"
+- assertNotVisible: "No Product selected. Open packaging from a seller Product."
+- takeScreenshot: 01-seller-auth-gate

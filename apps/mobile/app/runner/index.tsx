@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { router, useLocalSearchParams } from "expo-router";
+import { Link, router, useLocalSearchParams } from "expo-router";
 import { Alert, Text } from "react-native";
 import { buyerIdForRun, finalDelivery, initiateHandoff, newId } from "../../src/api";
 import { canRunnerMutate, HandoffList, MusterRunStatus, RunMap, StopList, TripSummaryCard, useRunnerLocationStream, useRunnerPool } from "../../src/features/run";
@@ -45,6 +45,7 @@ export default function RunnerHome() {
     run.refreshDiscovery();
   };
 
+  const proposedTrips = <Link href={"/runner/trips" as never} asChild><Button title="Review proposed Trips" /></Link>;
   const queue = <>
     <Section title="Available Runs">
       {run.available.map((entry) => <Card key={entry.runId}>
@@ -70,7 +71,8 @@ export default function RunnerHome() {
     return <Page title="Runner">
       {run.error ? <Card><Text style={s.body}>Could not load the selected Run: {run.error}</Text><Button title="Retry" onPress={run.refresh} /></Card> : null}
       {run.discoveryError || run.warning ? <Card><Text style={s.body}>{run.discoveryError ?? run.warning}</Text><Button title="Retry" onPress={run.refreshDiscovery} /></Card> : null}
-      <RunnerPresenceCard activeRunId={activeRunId} controller={presence} />
+      {proposedTrips}
+    <RunnerPresenceCard activeRunId={activeRunId} controller={presence} />
       {payoutAccount}
       {queue}
     </Page>;
@@ -78,7 +80,8 @@ export default function RunnerHome() {
 
   if (!claimed) {
     return <Page title="Review delivery">
-      <RunnerPresenceCard activeRunId={activeRunId} controller={presence} />
+      {proposedTrips}
+    <RunnerPresenceCard activeRunId={activeRunId} controller={presence} />
       <RunnerWorkCard run={current} hasActiveRun={Boolean(activeAssignment)} presence={presence} onChanged={changed} />
       {payoutAccount}
       {queue}
@@ -96,6 +99,7 @@ export default function RunnerHome() {
 
   return <Page title="Run">
     {run.discoveryError || run.warning ? <Card><Text style={s.muted}>{run.discoveryError ?? run.warning}</Text></Card> : null}
+    {proposedTrips}
     <RunnerPresenceCard activeRunId={activeRunId} controller={presence} />
     <RunMap run={current} />
     <TripSummaryCard run={current} />

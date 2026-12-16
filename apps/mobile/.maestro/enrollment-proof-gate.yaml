@@ -1,0 +1,14 @@
+# Face enrollment cannot be entered by guessing its deep link without an in-memory proof.
+appId: ng.marketruns.app
+tags: [smoke, ci, auth, onboarding]
+---
+- extendedWaitUntil:
+    visible: "Enrollment proof required"
+    timeout: 10000
+- assertVisible: "The short-lived enrollment proof is held only in app memory. Return to document verification to continue without putting credentials or document numbers in the route."
+- assertNotVisible: "Continue to consent and face scan"
+- takeScreenshot: 01-enrollment-proof-gate
+- tapOn: "Return to document verification"
+- extendedWaitUntil:
+    visible: "Email account required"
+    timeout: 5000

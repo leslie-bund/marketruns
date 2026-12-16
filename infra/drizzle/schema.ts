@@ -1175,7 +1175,7 @@ export const notificationOutbox = pgTable(
 /* Participant face/device auth above is deliberately unrelated.            */
 /* ------------------------------------------------------------------------ */
 
-export const OPS_ROLES = ["viewer", "operator", "admin"] as const;
+export const OPS_ROLES = ["viewer", "operator", "finance", "admin"] as const;
 
 export const opsUsers = pgTable("user", {
   id: text("id").primaryKey(),
@@ -1190,7 +1190,7 @@ export const opsUsers = pgTable("user", {
   mustChangePassword: boolean("must_change_password").notNull().default(true),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
-}, (table) => [check("ops_user_role_valid", sql`${table.role} IN ('viewer', 'operator', 'admin')`)]);
+}, (table) => [check("ops_user_role_valid", sql`${table.role} IN ('viewer', 'operator', 'finance', 'admin')`)]);
 
 export const opsSessions = pgTable("session", {
   id: text("id").primaryKey(),

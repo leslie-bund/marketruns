@@ -30,12 +30,15 @@ import { STATE_KEY } from "./state.js";
 import type {
   CartAppendRequest,
   OfferProductRequest,
+  ProductPackagingRequest,
+  RematchListingCommand,
   RetireProductRequest,
 } from "./schemas.js";
-import { IntentLookupResponseSchema, OfferProductRequestSchema, RetireProductRequestSchema } from "./schemas.js";
+import { IntentLookupResponseSchema, OfferProductRequestSchema, ProductPackagingRequestSchema, RetireProductRequestSchema } from "./schemas.js";
 import { fetchInternal, internalPost } from "./transport.js";
 import { cartIdForBuyer } from "../config/ids.js";
 import { headerAuthAllowed } from "../registry/index.js";
+import { coreRegistry } from "../registry/index.js";
 import { validateCaptureMedia } from "../media.js";
 import { checkProductStoreEligibility } from "../app/routes/store-governance.js";
 
@@ -44,6 +47,8 @@ interface PriceMove {
   priceKobo: number;
   at: number;
 }
+
+const PRODUCT_TOMBSTONE_KEY = "product:tombstone";
 
 interface ProductState {
   product?: Product;
@@ -80,6 +85,7 @@ export class ProductDO extends DurableObject<Env> {
     // Doctrine: load state from storage at the start of every fetch.
     this.state =
       (await this.ctx.storage.get<ProductState>(STATE_KEY)) ?? { priceHistory: [], retired: false };
+    if (await this.ctx.storage.get(PRODUCT_TOMBSTONE_KEY)) this.state.retired = true;
     const url = new URL(request.url);
     const path = url.pathname.endsWith("/") && url.pathname.length > 1 ? url.pathname.slice(0, -1) : url.pathname;
 
@@ -98,6 +104,11 @@ export class ProductDO extends DurableObject<Env> {
       const command = expectCommand(parsed, "negotiation.price-adjusted");
       if (command instanceof Response) return command;
       return internalErrorGuard(() => this.adjustPrice(command));
+    }
+    if (request.method === "POST" && path === "/packaging") {
+      const parsed = await parseInternal(request, ProductPackagingRequestSchema);
+      if (!parsed.ok) return parsed.response;
+      return internalErrorGuard(() => this.updatePackaging(parsed.data));
     }
     if (request.method === "POST" && path === "/accept") {
       const parsed = await parseClientCommand(request);
@@ -152,6 +163,28 @@ export class ProductDO extends DurableObject<Env> {
     });
     if (invalidMedia) return invalidMedia;
 
+    const registry = coreRegistry(this.env);
+    const sellerListing = data.sellerListingId ? await registry.sellerListing(data.sellerListingId) : null;
+    if (data.sellerListingId && !sellerListing) return notFound(`Seller Listing ${data.sellerListingId} is unknown`);
+    if (sellerListing) {
+      if (sellerListing.marketId !== data.market) return conflict("Seller Listing and Product must belong to the same Market");
+      if (data.storeId !== undefined && data.storeId !== sellerListing.storeId) return conflict("Product Store does not match its Seller Listing");
+      if (data.sellerParticipantId !== undefined && data.sellerParticipantId !== sellerListing.sellerId) return conflict("Product Seller does not match its Seller Listing");
+      if (sellerListing.activeProductId && sellerListing.activeProductId !== data.productId) {
+        return conflict(`Seller Listing ${sellerListing.id} already has an active Product offer`);
+      }
+      if (sellerListing.state !== "active" && sellerListing.state !== "restock") {
+        return conflict(`Seller Listing ${sellerListing.id} is ${sellerListing.state}; explicit restock is required`);
+      }
+    }
+    const listingData = sellerListing ? {
+      ...data,
+      storeId: sellerListing.storeId,
+      sellerParticipantId: sellerListing.sellerId,
+      bagCategoryId: data.bagCategoryId ?? sellerListing.bagCategoryId,
+      fulfillment: sellerListing.fulfillment,
+    } : data;
+
     // The intent must be live in the product's market; its expiry bounds the product's TTL.
     const marketStub = this.env.MARKET_DO.get(this.env.MARKET_DO.idFromName(data.market));
     const lookup = await fetchInternal(
@@ -167,13 +200,32 @@ export class ProductDO extends DurableObject<Env> {
     const eligibility = await checkProductStoreEligibility(this.env, {
       market: data.market,
       shopItem: lookup.intent.shopItem,
-      storeId: data.storeId,
-      sellerParticipantId: data.sellerParticipantId,
+      storeId: listingData.storeId,
+      sellerParticipantId: listingData.sellerParticipantId,
     }, now);
     if (eligibility instanceof Response) return eligibility;
     const offerData = eligibility
-      ? { ...data, sellerName: eligibility.store.name, exchangePoint: eligibility.store.exchangePoint }
-      : data;
+      ? { ...listingData, sellerName: eligibility.store.name, exchangePoint: eligibility.store.exchangePoint }
+      : listingData;
+
+    if (offerData.packaging) {
+      if (offerData.bagCategoryId !== undefined && offerData.packaging.bagCategoryId !== offerData.bagCategoryId) {
+        return conflict("bagCategoryId does not match the packaging snapshot");
+      }
+      if (offerData.bagCount !== undefined && offerData.packaging.bagCount !== offerData.bagCount) {
+        return conflict("bagCount does not match the packaging snapshot");
+      }
+    }
+    if (sellerListing) {
+      const acquired = await registry.acquireSellerListing({
+        listingId: sellerListing.id,
+        productId: data.productId,
+        marketId: data.market,
+        sellerId: sellerListing.sellerId,
+        storeId: sellerListing.storeId,
+      }, now);
+      if (!acquired) return conflict("Seller Listing is unavailable or already has an active Product offer");
+    }
 
     const intentExpiresAt = lookup.expiresAt;
     const createdAt = now;
@@ -188,6 +240,13 @@ export class ProductDO extends DurableObject<Env> {
       sellerName: offerData.sellerName,
       ...(offerData.storeId !== undefined ? { storeId: offerData.storeId } : {}),
       ...(offerData.sellerParticipantId !== undefined ? { sellerParticipantId: offerData.sellerParticipantId } : {}),
+      ...(offerData.sellerListingId !== undefined ? { sellerListingId: offerData.sellerListingId } : {}),
+      ...((offerData.packaging?.bagCategoryId ?? offerData.bagCategoryId) !== undefined
+        ? { bagCategoryId: offerData.packaging?.bagCategoryId ?? offerData.bagCategoryId! } : {}),
+      ...((offerData.packaging?.bagCount ?? offerData.bagCount) !== undefined
+        ? { bagCount: offerData.packaging?.bagCount ?? offerData.bagCount! } : {}),
+      ...(offerData.packaging !== undefined ? { packaging: offerData.packaging } : {}),
+      ...(offerData.fulfillment !== undefined ? { fulfillment: offerData.fulfillment } : {}),
       exchangePoint: offerData.exchangePoint,
       expiresAt,
       status: "available",
@@ -248,6 +307,43 @@ export class ProductDO extends DurableObject<Env> {
       at: command.at,
       ...(this.state.intentBuyerId ? { buyerId: this.state.intentBuyerId } : {}),
       ...(product.sellerParticipantId ? { sellerParticipantId: product.sellerParticipantId } : {}),
+    };
+    broadcast(this.ctx, this.env, event);
+    return jsonResponse(event);
+  }
+
+  private async updatePackaging(data: ProductPackagingRequest): Promise<Response> {
+    const product = this.state.product;
+    if (!product || this.state.retired) return notFound("product is retired or unknown — packaging is immutable after payment");
+    if (product.id !== data.productId) return conflict("packaging addresses a different Product");
+    if (product.status !== "available" && product.status !== "negotiating" && product.status !== "accepted") {
+      return conflict(`product ${product.id} is ${product.status}; packaging cannot change`);
+    }
+    const previousProduct = { ...product };
+    product.bagCategoryId = data.packaging.bagCategoryId;
+    product.bagCount = data.packaging.bagCount;
+    product.packaging = data.packaging;
+    if (data.submissionMethod) product.fulfillment = data.submissionMethod;
+    await this.ctx.storage.put(STATE_KEY, this.state);
+
+    if (product.status === "accepted" && this.state.market) {
+      const cartId = cartIdForBuyer(this.state.market, this.state.intentBuyerId ?? "buyer:anonymous");
+      const updated = await this.env.CART_DO.get(this.env.CART_DO.idFromName(cartId)).fetch(
+        internalPost("/product-packaging", { product }),
+      );
+      if (!updated.ok) {
+        this.state.product = previousProduct;
+        await this.ctx.storage.put(STATE_KEY, this.state);
+        return conflict("the unpaid Cart refused the packaging correction; the previous packaging was restored");
+      }
+      return jsonResponse(await updated.json());
+    }
+
+    const event: ServerEvent = {
+      type: "product.offered",
+      product,
+      priceHistory: this.state.priceHistory,
+      ...(this.state.intentBuyerId ? { buyerId: this.state.intentBuyerId } : {}),
     };
     broadcast(this.ctx, this.env, event);
     return jsonResponse(event);
@@ -322,14 +418,17 @@ export class ProductDO extends DurableObject<Env> {
     return this.retire({ reason: "withdrawn" }, this.now(), requestId);
   }
 
-  /** Retirement snapshots media references for finite archive retention, notifies sockets, then deletes DO storage. */
+  /** Retirement snapshots Listing and packaging, releases unpaid templates, then retains only a no-resurrection tombstone. */
   private async retire(request: RetireProductRequest, now: number, requestId?: string): Promise<Response> {
     const product = this.state.product;
     if (product) {
+      const registry = coreRegistry(this.env);
+      const sellerListing = product.sellerListingId ? await registry.sellerListing(product.sellerListingId) : null;
       const cartId = product.status === "accepted" && this.state.market
         ? cartIdForBuyer(this.state.market, this.state.intentBuyerId ?? "buyer:anonymous")
         : undefined;
       product.status = "retired";
+      if (sellerListing) product.sellerListing = sellerListing;
       const event: ServerEvent = {
         type: "product.retired",
         productId: product.id,
@@ -337,6 +436,8 @@ export class ProductDO extends DurableObject<Env> {
         reason: request.reason,
         retiredAt: now,
         snapshot: product,
+        ...(sellerListing ? { sellerListing } : {}),
+        ...(product.packaging ? { packaging: product.packaging } : {}),
         ...(this.state.market !== undefined ? { market: this.state.market } : {}),
         ...(this.state.intentBuyerId !== undefined ? { buyerId: this.state.intentBuyerId } : {}),
         ...(cartId !== undefined ? { cartId } : {}),
@@ -344,9 +445,28 @@ export class ProductDO extends DurableObject<Env> {
       };
       broadcast(this.ctx, this.env,event);
       await this.env.ARCHIVE_QUEUE.send(serializeEvent(event));
+
+      if (sellerListing) {
+        if (request.reason === "sold") await registry.completeSellerListing(sellerListing.id, product.id, now);
+        else await registry.releaseSellerListing(sellerListing.id, product.id, now);
+        if (request.reason === "cart-retired" && this.state.market) {
+          const command: RematchListingCommand = {
+            market: this.state.market,
+            sellerListingId: sellerListing.id,
+            previousProductId: product.id,
+            previousIntentId: product.intentId,
+            product,
+          };
+          const queued = await this.env.MARKET_DO.get(this.env.MARKET_DO.idFromName(this.state.market)).fetch(
+            internalPost("/rematch-outbox", command),
+          );
+          if (!queued.ok) throw new Error(`could not durably queue Seller Listing rematch (${queued.status})`);
+        }
+      }
     }
     this.state.retired = true;
     await this.ctx.storage.deleteAll();
+    await this.ctx.storage.put(PRODUCT_TOMBSTONE_KEY, { retired: true, productId: product?.id ?? this.ctx.id.name, retiredAt: now });
     return jsonResponse({ retired: true, reason: request.reason });
   }
 

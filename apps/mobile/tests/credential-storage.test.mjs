@@ -34,6 +34,11 @@ function loadAuth({ platform = "ios", secureStore = {}, asyncStorage = {}, fetch
       if (id === "react") return { useEffect() {}, useState: (value) => [value, () => undefined] };
       if (id === "react-native") return { Platform: { OS: platform } };
       if (id === "./config") return { EDGE_URL: "http://identity.test" };
+      if (id === "./participant-credential-store") return {
+        clearParticipantCredential: async () => platform === "web"
+          ? storage.removeItem("market-runs:participant-credential-INSECURE-dev-web")
+          : secure.deleteItemAsync("market-runs.participant-credential"),
+      };
       throw new Error(`Unexpected auth dependency: ${id}`);
     },
     fetch: fetchImpl ?? (async () => { throw new Error("Unexpected fetch"); }),
@@ -168,12 +173,12 @@ test("face-job polling sends its participant-bound proof in a POST body, never t
 
 test("successful native sign-out removes device auth and bearer session state", async () => {
   const removed = [];
-  let deletedSecret = false;
+  const deletedSecrets = [];
   const session = { token: "bearer-token", tokenId: "token:one", expiresAt: Date.now() + 60_000 };
   const credential = { participantId: "participant:one", credentialId: "credential:one" };
   const { auth } = loadAuth({
     platform: "android",
-    secureStore: { deleteItemAsync: async (key) => { deletedSecret = key === "market-runs.device-secret"; } },
+    secureStore: { deleteItemAsync: async (key) => { deletedSecrets.push(key); } },
     asyncStorage: {
       getItem: async (key) => key === "market-runs:auth-session" ? JSON.stringify(session) : key === "market-runs:device-credential" ? JSON.stringify(credential) : null,
       removeItem: async (key) => { removed.push(key); },
@@ -183,7 +188,7 @@ test("successful native sign-out removes device auth and bearer session state", 
   await auth.loadDeviceCredential();
 
   await auth.signOut();
-  assert.equal(deletedSecret, true);
+  assert.deepEqual(deletedSecrets, ["market-runs.participant-credential", "market-runs.device-secret"]);
   assert.equal(auth.getSession(), null);
   assert.equal(auth.getCachedDeviceCredential(), null);
   assert.deepEqual(new Set(removed), new Set(["market-runs:device-credential", "market-runs:auth-session"]));
