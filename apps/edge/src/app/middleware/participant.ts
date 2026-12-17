@@ -58,6 +58,10 @@ export function participant(): MiddlewareHandler<{ Bindings: Env }> {
       await next();
       return;
     }
+    if (pathname === "/operator/logistics" || pathname.startsWith("/operator/logistics/")) {
+      await next();
+      return;
+    }
     try {
       c.set("participant", await resolveParticipantWithSession(c));
     } catch {

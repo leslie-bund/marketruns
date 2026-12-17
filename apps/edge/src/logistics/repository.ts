@@ -1229,6 +1229,8 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
       FROM fulfillment_trips t
       JOIN fulfillment_plan_groups plan_group ON plan_group.plan_id = t.plan_id
       JOIN fulfillment_carts cart ON cart.delivery_group_id = plan_group.delivery_group_id
+      JOIN fulfillment_checkout_quotes quote ON quote.cart_id = cart.cart_id
+        AND quote.snapshot->'firstMileRoute'->>'id' = t.route_id
       JOIN fulfillment_product_packaging packaging ON packaging.cart_id = cart.cart_id
       JOIN seller_listings listing ON listing.id = packaging.seller_listing_id
       JOIN stores store ON store.id = listing.store_id
@@ -1314,29 +1316,40 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
     if (!includeClosed && !channelMayAccept(policy, text(row.runner_channel) as RunnerChannel, offeredAt, now)) return null;
     if (!includeClosed && now >= millis(row.expires_at)) return null;
 
-    const [stops, groups] = await Promise.all([
+    const firstMileCart = leg === "first-mile" ? await one(executor, sql`
+      SELECT cart_id FROM fulfillment_checkout_quotes
+      WHERE snapshot->'firstMileRoute'->>'id' = ${text(row.route_id)}
+      ORDER BY created_at DESC LIMIT 1
+    `) : null;
+    if (leg === "first-mile" && !firstMileCart) throw new LogisticsError(503, "offer-incomplete", "First-Mile Runner Offer has no route-linked Cart");
+    const firstMileCartId = firstMileCart ? text(firstMileCart.cart_id) : null;
+    const cartFilter = firstMileCartId ? sql`AND c.cart_id = ${firstMileCartId}` : sql``;
+    const [stops, planGroups] = await Promise.all([
       rows(executor, sql`SELECT * FROM fulfillment_trip_stops WHERE trip_id = ${text(row.trip_id)} ORDER BY sequence, id`),
       rows(executor, sql`
         SELECT g.id, g.buyer_id, g.mode, g.destination, g.locked_at, g.consolidation_point_id,
           COALESCE((SELECT jsonb_agg(c.cart_id ORDER BY c.cart_id) FROM fulfillment_carts c
-            WHERE c.delivery_group_id = g.id), '[]'::jsonb) AS cart_ids,
-          COALESCE((SELECT SUM(c.bag_count) FROM fulfillment_carts c WHERE c.delivery_group_id = g.id), 0)::int AS bag_count,
-          COALESCE((SELECT SUM(c.declared_bag_volume_cm3) FROM fulfillment_carts c WHERE c.delivery_group_id = g.id), 0)::float AS volume_cm3
+            WHERE c.delivery_group_id = g.id ${cartFilter}), '[]'::jsonb) AS cart_ids,
+          COALESCE((SELECT SUM(c.bag_count) FROM fulfillment_carts c WHERE c.delivery_group_id = g.id ${cartFilter}), 0)::int AS bag_count,
+          COALESCE((SELECT SUM(c.declared_bag_volume_cm3) FROM fulfillment_carts c WHERE c.delivery_group_id = g.id ${cartFilter}), 0)::float AS volume_cm3
         FROM fulfillment_plan_groups pg
         JOIN delivery_groups g ON g.id = pg.delivery_group_id
         WHERE pg.plan_id = ${text(row.plan_id)}
         ORDER BY pg.sequence, g.id
       `),
     ]);
+    const groups = firstMileCartId
+      ? planGroups.filter((group) => parseJson(group.cart_ids as string[]).length > 0)
+      : planGroups;
     if (groups.length === 0 || stops.length < 2) throw new LogisticsError(503, "offer-incomplete", "Runner Offer requires Delivery Groups and complete stops");
     for (const group of groups) {
-      const cartCount = await one(executor, sql`SELECT COUNT(*)::int AS count FROM fulfillment_carts WHERE delivery_group_id = ${text(group.id)}`);
+      const cartCount = await one(executor, sql`SELECT COUNT(*)::int AS count FROM fulfillment_carts c WHERE c.delivery_group_id = ${text(group.id)} ${cartFilter}`);
       if (numeric(cartCount?.count) === 0) return null;
       if (leg === "first-mile") {
         const unavailable = await one(executor, sql`
-          SELECT 1 AS blocked FROM fulfillment_carts
-          WHERE delivery_group_id = ${text(group.id)}
-            AND (buyer_id <> ${text(group.buyer_id)} OR payment_status <> 'paid') LIMIT 1
+          SELECT 1 AS blocked FROM fulfillment_carts c
+          WHERE c.delivery_group_id = ${text(group.id)} ${cartFilter}
+            AND (c.buyer_id <> ${text(group.buyer_id)} OR c.payment_status <> 'paid') LIMIT 1
         `);
         if (unavailable) return null;
         continue;
@@ -1381,13 +1394,14 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
     if (leg === "first-mile") {
       const consignmentCount = route.stops.filter((stop) => stop.kind === "pickup").length;
       const fixedConsignmentFeeKobo = numeric(contract.fixed_consignment_fee_kobo);
-      load = offeredLoad(rawSnapshot, {
+      const linkedLoad = {
         consignmentCount,
         deliveryGroupIds: groups.map((group) => text(group.id)),
         cartIds: groups.flatMap((group) => parseJson(group.cart_ids as string[])),
         bagCount,
         declaredVolumeCm3: groups.reduce((sum, group) => sum + numeric(group.volume_cm3), 0),
-      });
+      };
+      load = { ...offeredLoad(rawSnapshot, linkedLoad), ...linkedLoad };
       if (numeric(load.consignmentCount) !== consignmentCount || numeric(load.bagCount) !== bagCount) {
         throw new LogisticsError(503, "offer-incomplete", "First-Mile load snapshot does not match its route and Carts");
       }

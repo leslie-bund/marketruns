@@ -12,7 +12,11 @@ tags: [stateful, runner, logistics]
     visible: "FIRST-MILE PROPOSAL"
     timeout: 20000
 - assertVisible: "Accept proposal"
-- tapOn: "Accept proposal"
+- swipe:
+    direction: UP
+    duration: 500
+- tapOn:
+    id: "runner-trip-accept-first-mile"
 - extendedWaitUntil:
     visible: "FIRST-MILE ASSIGNED"
     timeout: 20000

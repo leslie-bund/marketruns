@@ -153,15 +153,18 @@ export class DurableObjectCheckoutCartStore implements CheckoutCartStore {
 export class HttpCheckoutPayments implements CheckoutPayments {
   private readonly fetchImpl: typeof fetch;
 
-  constructor(private readonly env: Pick<Env, "PAYMENTS_URL" | "PAYMENTS_INTERNAL_TOKEN" | "ALLOW_HEADER_AUTH">, fetchImpl?: typeof fetch) {
-    this.fetchImpl = fetchImpl ?? fetch;
+  constructor(
+    private readonly env: Pick<Env, "PAYMENTS_URL" | "PAYMENTS_INTERNAL_TOKEN" | "ALLOW_HEADER_AUTH" | "PAYMENTS_SERVICE">,
+    fetchImpl?: typeof fetch,
+  ) {
+    this.fetchImpl = fetchImpl ?? ((input, init) => fetch(input, init));
   }
 
   async verifyHold(paymentRef: string): Promise<PaymentHoldView> {
     if (!paymentsAuthConfigured(this.env)) throw new CheckoutError(502, "payments-auth-unconfigured", "Payments service authentication is required");
     let response: Response;
     try {
-      response = await this.fetchImpl(`${this.baseUrl()}/payments/holds/${encodeURIComponent(paymentRef)}`, {
+      response = await this.request(`/payments/holds/${encodeURIComponent(paymentRef)}`, {
         headers: paymentsServiceHeaders(this.env),
       });
     } catch {
@@ -176,7 +179,7 @@ export class HttpCheckoutPayments implements CheckoutPayments {
 
   async bindHold(paymentRef: string, input: { cartId: string; deliveryGroupId: string; planId: string }): Promise<void> {
     try {
-      const response = await this.fetchImpl(`${this.baseUrl()}/payments/holds/${encodeURIComponent(paymentRef)}/bind`, {
+      const response = await this.request(`/payments/holds/${encodeURIComponent(paymentRef)}/bind`, {
         method: "POST",
         headers: paymentsServiceHeaders(this.env, { "content-type": "application/json" }),
         body: JSON.stringify({
@@ -191,6 +194,13 @@ export class HttpCheckoutPayments implements CheckoutPayments {
       if (error instanceof CheckoutError) throw error;
       throw new CheckoutError(502, "payment-hold-bind-failed", "The hold bind outcome is ambiguous; retry without releasing any Listing");
     }
+  }
+
+  private request(path: string, init?: RequestInit): Promise<Response> {
+    const target = `${this.baseUrl()}${path}`;
+    return this.env.PAYMENTS_SERVICE
+      ? this.env.PAYMENTS_SERVICE.fetch(target, init)
+      : this.fetchImpl(target, init);
   }
 
   private baseUrl(): string {

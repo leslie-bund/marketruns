@@ -3,6 +3,7 @@ import { after, afterEach, before, beforeEach, test } from "node:test";
 import { sql } from "drizzle-orm";
 import { resolveIntegrationDatabase } from "../../../packages/test-db/src/integration-db.js";
 import { createLogisticsDatabase } from "../src/logistics/db.js";
+import { PostgresLogisticsAutomationRepository } from "../src/logistics/automation-repository.js";
 import { PostgresLogisticsRepository } from "../src/logistics/repository.js";
 
 const NOW = 1_800_000_000_000;
@@ -10,6 +11,7 @@ const market = "runner-offer-it-market";
 const sortation = "runner-offer-it-sortation";
 const consolidation = "runner-offer-it-consolidation";
 const group = "runner-offer-it-group";
+const otherGroup = "runner-offer-it-group-other";
 const plan = "runner-offer-it-plan";
 const cart = "runner-offer-it-cart";
 const trip = "runner-offer-it-trip";
@@ -34,14 +36,14 @@ async function cleanup() {
   await client`DELETE FROM logistics_routes WHERE id LIKE 'runner-offer-it-route%'`;
   await client`DELETE FROM second_mile_load_carts WHERE load_id = 'runner-offer-it-load'`;
   await client`DELETE FROM second_mile_loads WHERE id = 'runner-offer-it-load'`;
-  await client`DELETE FROM fulfillment_plan_groups WHERE delivery_group_id = ${group}`;
-  await client`DELETE FROM fulfillment_checkout_quotes WHERE delivery_group_id = ${group}`;
-  await client`DELETE FROM fulfillment_product_packaging WHERE cart_id = ${cart}`;
+  await client`DELETE FROM fulfillment_plan_groups WHERE delivery_group_id IN (${group}, ${otherGroup})`;
+  await client`DELETE FROM fulfillment_checkout_quotes WHERE delivery_group_id IN (${group}, ${otherGroup})`;
+  await client`DELETE FROM fulfillment_product_packaging WHERE cart_id LIKE 'runner-offer-it-cart%'`;
   await client`DELETE FROM seller_listings WHERE id LIKE 'runner-offer-it-listing-%'`;
   await client`DELETE FROM stores WHERE id LIKE 'runner-offer-it-store-%'`;
   await client`DELETE FROM participant_profiles WHERE participant_id LIKE 'runner-offer-it-seller-%'`;
-  await client`DELETE FROM fulfillment_carts WHERE cart_id = ${cart}`;
-  await client`DELETE FROM delivery_groups WHERE id = ${group}`;
+  await client`DELETE FROM fulfillment_carts WHERE cart_id LIKE 'runner-offer-it-cart%'`;
+  await client`DELETE FROM delivery_groups WHERE id IN (${group}, ${otherGroup})`;
   await client`DELETE FROM fulfillment_plans WHERE id = ${plan}`;
   await client`DELETE FROM runner_contracts WHERE runner_id = ${runner}`;
   await client`DELETE FROM dispatch_policies WHERE market_id = ${market}`;
@@ -203,6 +205,31 @@ test("First-Mile list, review, and acceptance use paid groups and freeze the off
   assert.equal(assignment.runnerPayableKobo, 1000);
   const stored = await rows(sql`SELECT status FROM fulfillment_trips WHERE id = ${trip}`);
   assert.equal(stored[0].status, "assigned");
+});
+
+test("First-Mile manifests and seller contacts include only the route-linked Cart after plan consolidation", async () => {
+  await seedOffer("first-mile");
+  await seedSellerContacts();
+  const client = resources.client;
+  const otherCart = "runner-offer-it-cart-other";
+  await client`INSERT INTO delivery_groups (id,buyer_id,consolidation_point_id,mode,destination,charge_snapshot,buyer_status,locked_at,created_at,updated_at) SELECT ${otherGroup},buyer_id,consolidation_point_id,mode,destination,charge_snapshot,buyer_status,locked_at,created_at,updated_at FROM delivery_groups WHERE id = ${group}`;
+  await client`INSERT INTO fulfillment_plan_groups (plan_id,delivery_group_id,sequence) VALUES (${plan},${otherGroup},2)`;
+  await client`INSERT INTO fulfillment_carts (cart_id,delivery_group_id,market_id,buyer_id,payment_status,preparation_status,bag_count,declared_bag_volume_cm3,paid_at,ready_at,created_at,updated_at) VALUES (${otherCart},${otherGroup},${market},'buyer:runner-offer-it','paid','ready-for-collection',3,3000,${iso(NOW-5000)},${iso(NOW-4000)},${iso(NOW-5000)},${iso(NOW-4000)})`;
+  await client`INSERT INTO fulfillment_checkout_quotes (quote_id,cart_id,buyer_id,market_id,delivery_group_id,plan_id,service_day,destination,goods_kobo,delivery_kobo,total_kobo,status,payment_refs,snapshot,created_at,expires_at) SELECT 'runner-offer-it-quote-other',${otherCart},buyer_id,market_id,${otherGroup},plan_id,service_day,destination,goods_kobo,delivery_kobo,total_kobo,status,payment_refs,'{}'::jsonb,${iso(NOW-5000)},${iso(NOW+3600000)} FROM fulfillment_checkout_quotes WHERE cart_id = ${cart}`;
+  await client`UPDATE fulfillment_product_packaging SET cart_id = ${otherCart} WHERE product_id = 'runner-offer-it-product-b-1'`;
+
+  const snapshots = await new PostgresLogisticsAutomationRepository(resources.db).dispatchTrips(NOW+1000);
+  const snapshot = snapshots.find((candidate) => candidate.id === trip);
+  assert.deepEqual(snapshot.groups.map((entry) => entry.carts.map((item) => item.cartId)), [[cart]]);
+
+  const actor = { kind: "runner", id: runner };
+  await repository.acceptRunnerOffer(actor, offer, NOW+2000);
+  const assigned = await repository.listFirstMileRunnerAssignments(actor, NOW+3000);
+  assert.deepEqual(assigned[0].offer.load.cartIds, [cart]);
+  assert.deepEqual(assigned[0].offer.deliveryGroups.map((entry) => entry.id), [group]);
+  assert.deepEqual(assigned[0].offer.deliveryGroups[0].cartIds, [cart]);
+  const contacts = await repository.runnerTripSellerContacts(actor, trip);
+  assert.deepEqual(contacts.sellers.map((seller) => seller.storeId), ["runner-offer-it-store-a"]);
 });
 
 test("First-Mile seller contacts require the actual assignment and expose only deduplicated pickup fields", async () => {

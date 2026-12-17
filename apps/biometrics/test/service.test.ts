@@ -1,7 +1,9 @@
-import { createServer } from "node:http";
+import type { FastifyInstance } from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import sharp from "sharp";
-import { biometricDiagnosticsEnabled, biometricScoreLoggingEnabled, createBiometricHandler, type BiometricModel } from "../src/service.js";
+import { createBiometricServer } from "../src/app.js";
+import { biometricDiagnosticsEnabled, biometricScoreLoggingEnabled } from "../src/config.js";
+import type { BiometricModel } from "../src/model.js";
 
 const token = "test-private-token-at-least-32-characters";
 const image = Buffer.alloc(64, 7).toString("base64");
@@ -18,13 +20,11 @@ class FakeModel implements BiometricModel {
   }
   async liveness() { this.livenessCalls++; return { live: this.live, confidence: 0.99, reason: this.live ? null : "fake-spoof" }; }
 }
-const servers: ReturnType<typeof createServer>[] = [];
-afterEach(async () => { await Promise.all(servers.splice(0).map((s) => new Promise((r) => s.close(r)))); });
+const servers: FastifyInstance[] = [];
+afterEach(async () => { await Promise.all(servers.splice(0).map((server) => server.close())); });
 async function setup(model: BiometricModel, endpoint: "analyze" | "embed" | "diagnostics" = "analyze", diagnostics?: { logScores: boolean; livenessThreshold: number; diagnostics?: boolean }) {
-  const server = createServer(createBiometricHandler(model, token, diagnostics)); servers.push(server);
-  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-  const address = server.address(); if (!address || typeof address === "string") throw new Error("no port");
-  const origin = `http://127.0.0.1:${address.port}`;
+  const server = createBiometricServer(model, token, diagnostics); servers.push(server);
+  const origin = await server.listen({ port: 0, host: "127.0.0.1" });
   const call = async (body: unknown, auth = token) => fetch(`${origin}/v1/face/${endpoint}`, {
     method: "POST", headers: { authorization: `Bearer ${auth}`, "content-type": "application/json", "x-request-id": "biometrics-test-request" }, body: JSON.stringify(body),
   });

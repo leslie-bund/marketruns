@@ -3,10 +3,14 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "scripts": { "test": "vitest run", "typecheck": "tsc --noEmit" },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
   "dependencies": {
     "@market-runs/proto": "workspace:*",
     "drizzle-orm": "^0.45.4",
+    "hono": "^4.13.13",
     "postgres": "^3.4.5",
     "zod": "^3.25.76"
   },

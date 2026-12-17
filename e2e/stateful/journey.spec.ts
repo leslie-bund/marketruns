@@ -3,7 +3,6 @@ import { createLogisticsDatabase } from "../../apps/edge/src/logistics/db";
 import { runPostgresScheduledLogisticsAutomation } from "../../apps/edge/src/logistics/automation";
 import { PostgresCheckoutRepository } from "../../apps/edge/src/logistics/checkout-repository";
 import { PostgresLogisticsRepository } from "../../apps/edge/src/logistics/repository";
-import { LogisticsService } from "../../apps/edge/src/logistics/service";
 import {
   confirmParticipantCustody,
   connect,
@@ -113,7 +112,6 @@ async function openMuster(page: Page, state: ScenarioState, pointId: string): Pr
     window.localStorage.setItem("muster.point", pointId);
   }, { organizationId: state.operator.organizationId, pointId });
   await page.goto("/custody");
-  test.info().annotations.push({ type: "LOCAL AUTH WORKAROUND", description: "A synthetic Participant Bearer doubles as the Muster proxy credential because global Participant auth currently rejects the configured BFF shared secret before operatorProxyAuth." });
   await expect(page.getByRole("navigation", { name: "Operator navigation" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Evidence at every exchange." })).toBeVisible();
 }
@@ -339,16 +337,11 @@ test.describe.serial("downstream custody journey with explicitly seeded paid sta
     });
   });
 
-  test("Domain-only custody fixture preserves evidence while HTTP participant routes are blocked", async () => {
+  test("Participant HTTP custody fixture preserves evidence for downstream Muster UI", async () => {
     const state = loadState();
-    test.info().annotations.push({
-      type: "ROUTING PRODUCT FAILURE",
-      description: "The checkout router rejects Runner/Seller participant routes with a buyer-role error. This fixture uses LogisticsService directly so Muster UI coverage remains independent.",
-    });
     const resources = createLogisticsDatabase({ DATABASE_URL: state.databaseUrl });
     try {
       const repository = new PostgresLogisticsRepository(resources.db);
-      const service = new LogisticsService({ repository, custodySecret: "market-runs-dev-custody-secret-32chars" });
       const tripRows = await resources.client`SELECT id FROM fulfillment_trips WHERE leg = 'first-mile' AND id LIKE ${`%${state.prefix}%`}`;
       const tripId = String(tripRows[0]!.id);
       const assignments = await resources.client`SELECT id FROM dispatch_assignments WHERE trip_id = ${tripId}`;
@@ -358,28 +351,22 @@ test.describe.serial("downstream custody journey with explicitly seeded paid sta
           await runPostgresScheduledLogisticsAutomation({ db: resources.db, now: Date.now(), osrmBaseUrl: "http://127.0.0.1:5050" });
         }
         const current = await resources.client`SELECT id,offered_at FROM dispatch_offers WHERE trip_id = ${tripId} AND runner_id = ${state.runners.first.participant.id} AND status = 'open' ORDER BY offered_at DESC LIMIT 1`;
-        if (current.length === 0) throw new Error("No First-Mile offer exists for the domain-only assignment fixture");
+        if (current.length === 0) throw new Error("No First-Mile offer exists for the assignment fixture");
         const acceptedAt = new Date(String(current[0]!.offered_at)).getTime() + 1000;
         await repository.acceptRunnerOffer({ kind: "runner", id: state.runners.first.participant.id }, String(current[0]!.id), acceptedAt);
       }
       const fixtures = [
-        { actor: state.runners.first, cartId: state.carts[0], tripId, key: `${state.prefix}-domain-first-pickup` },
-        { actor: state.sellers[1], cartId: state.carts[1], tripId: undefined, key: `${state.prefix}-domain-self-submit` },
+        { actor: state.runners.first, cartId: state.carts[0], tripId, key: `${state.prefix}-http-first-pickup` },
+        { actor: state.sellers[1], cartId: state.carts[1], tripId: undefined, key: `${state.prefix}-http-self-submit` },
       ];
       for (const fixture of fixtures) {
         const existing = await resources.client`SELECT id FROM custody_events WHERE id = ${`custody-event:${fixture.key}`}`;
         if (existing.length) continue;
-        const actor = { id: fixture.actor.participant.id, role: fixture.actor.participant.role };
-        const challenge = await service.issueParticipantCustodyChallenge(actor, {
+        const confirmed = await confirmParticipantCustody(fixture.actor, {
           action: "pickup",
-          subjects: { cartIds: [fixture.cartId] },
+          cartIds: [fixture.cartId],
           ...(fixture.tripId ? { tripId: fixture.tripId } : {}),
-        });
-        const confirmed = await service.confirmParticipantCustody(actor, {
-          proof: { kind: "short-code", challengeId: challenge.challengeId, code: challenge.code },
-          photos: [{ ref: `r2://archive/${fixture.key}.jpg`, capturedAt: Date.now() }],
-          connectivity: "online",
-          idempotencyKey: fixture.key,
+          suffix: fixture.key,
         });
         expect(confirmed.state).toBe("confirmed");
       }

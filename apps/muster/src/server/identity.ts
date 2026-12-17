@@ -10,8 +10,10 @@ function authHeaders(headers: Headers): Headers {
   const forwarded = new Headers({ accept: "application/json" });
   const cookie = headers.get("cookie");
   const contentType = headers.get("content-type");
+  const origin = headers.get("origin");
   if (cookie) forwarded.set("cookie", cookie);
   if (contentType) forwarded.set("content-type", contentType);
+  if (origin) forwarded.set("origin", origin);
   return forwarded;
 }
 

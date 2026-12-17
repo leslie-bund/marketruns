@@ -24,7 +24,7 @@ describe("Muster auth integration", () => {
     vi.stubGlobal("fetch", fetchMock);
     const response = await forwardIdentityAuth(new Request("http://muster.test/participant-auth/sign-in/email", {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", origin: "http://muster.test" },
       body: JSON.stringify({ email: "person@example.com", password: "correct-horse-12" }),
     }));
     expect(response.headers.get("set-auth-token")).toBe("signed-credential-token");
@@ -32,5 +32,9 @@ describe("Muster auth integration", () => {
     expect(response.headers.get("cache-control")).toBe("no-store");
     expect(String(fetchMock.mock.calls[0]?.[0])).toBe("http://identity.test/participant-auth/sign-in/email");
     expect(String(fetchMock.mock.calls[0]?.[0])).not.toContain("signed-credential-token");
+    const headers = new Headers(fetchMock.mock.calls[0]?.[1]?.headers);
+    expect(headers.get("origin")).toBe("http://muster.test");
+    expect(headers.get("x-forwarded-host")).toBe("muster.test");
+    expect(headers.get("x-forwarded-proto")).toBe("http");
   });
 });

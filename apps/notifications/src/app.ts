@@ -1,58 +1,20 @@
-import { NotificationMarkReadRequestSchema } from "@market-runs/proto";
 import { consumeNotificationMessage } from "./consumer.js";
 import { createDatabase } from "./db.js";
 import { DrizzleNotificationStore } from "./drizzle-store.js";
 import type { Env } from "./env.js";
+import { createNotificationsHttpApp, type NotificationsHttpOptions } from "./http.js";
 import { createProviders, type NotificationProviders } from "./provider.js";
-import type { NotificationStore } from "./store.js";
 import { PostgresNotificationScheduleSource } from "./postgres-schedule.js";
-import { processScheduledNotifications, type NotificationScheduleSource } from "./scheduler.js";
+import { processScheduledNotifications } from "./scheduler.js";
+import type { NotificationStore } from "./store.js";
 import { validateNotificationsTopology } from "./topology.js";
 
-export interface NotificationsAppOptions {
-  internalToken?: string | undefined;
-  allowHeaderAuth?: boolean;
-  scheduleSource?: NotificationScheduleSource;
-}
-
-function jsonError(status: number, error: string, message: string): Response {
-  return Response.json({ error, message }, { status });
-}
-
-async function route(store: NotificationStore, request: Request, options?: NotificationsAppOptions): Promise<Response> {
-  const url = new URL(request.url);
-  if (request.method === "GET" && url.pathname === "/healthz") return Response.json({ ok: true, service: "market-runs-notifications" });
-  if (options?.internalToken) {
-    if (request.headers.get("x-notification-internal") !== options.internalToken) {
-      return jsonError(401, "unauthorized", "valid internal authentication is required");
-    }
-  } else if (options && options.allowHeaderAuth !== true) {
-    return jsonError(503, "notification-auth-unconfigured", "NOTIFICATION_INTERNAL_TOKEN is required");
-  }
-  const recipientId = request.headers.get("x-participant-id");
-  if (!recipientId) return jsonError(400, "recipient-required", "trusted participant attribution is required");
-
-  if (request.method === "GET" && url.pathname === "/notifications") {
-    const limit = Number(url.searchParams.get("limit") ?? 50);
-    const offset = Number(url.searchParams.get("offset") ?? 0);
-    if (!Number.isInteger(limit) || limit < 1 || limit > 100 || !Number.isInteger(offset) || offset < 0) {
-      return jsonError(400, "invalid-query", "limit must be 1–100 and offset must be non-negative");
-    }
-    return Response.json(await store.list(recipientId, { limit, offset, unreadOnly: url.searchParams.get("unread") === "true" }));
-  }
-  if (request.method === "POST" && url.pathname === "/notifications/read") {
-    let body: unknown;
-    try { body = await request.json(); } catch { return jsonError(400, "invalid-body", "request body is not valid JSON"); }
-    const parsed = NotificationMarkReadRequestSchema.safeParse(body);
-    if (!parsed.success) return jsonError(400, "invalid-body", "ids must contain 1–100 notification ids");
-    return Response.json({ updated: await store.markRead(recipientId, parsed.data.ids, new Date()) });
-  }
-  return jsonError(404, "not-found", `no route: ${request.method} ${url.pathname}`);
-}
+export type NotificationsAppOptions = NotificationsHttpOptions;
 
 export function createNotificationsApp(store: NotificationStore, providers: NotificationProviders, options?: NotificationsAppOptions) {
+  const http = createNotificationsHttpApp(store, options);
   return {
-    fetch: (request: Request) => route(store, request, options),
+    fetch: (request: Request) => http.fetch(request),
     async queue(batch: MessageBatch<unknown>): Promise<void> {
       for (const message of batch.messages) await consumeNotificationMessage(store, providers, message);
     },
@@ -68,11 +30,17 @@ export default {
     try {
       validateNotificationsTopology(env);
     } catch (error) {
-      return jsonError(503, "notification-topology-unconfigured", error instanceof Error ? error.message : String(error));
+      return Response.json(
+        { error: "notification-topology-unconfigured", message: error instanceof Error ? error.message : String(error) },
+        { status: 503 },
+      );
     }
     const { db, client } = createDatabase(env);
     try {
-      return await route(new DrizzleNotificationStore(db), request, { internalToken: env.NOTIFICATION_INTERNAL_TOKEN, allowHeaderAuth: env.ALLOW_HEADER_AUTH === "true" });
+      return await createNotificationsHttpApp(new DrizzleNotificationStore(db), {
+        internalToken: env.NOTIFICATION_INTERNAL_TOKEN,
+        allowHeaderAuth: env.ALLOW_HEADER_AUTH === "true",
+      }).fetch(request, env);
     } finally {
       await client.end();
     }

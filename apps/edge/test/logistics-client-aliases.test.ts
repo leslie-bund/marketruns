@@ -34,6 +34,29 @@ describe("mobile logistics route envelopes", () => {
     expect(await response.json()).toMatchObject({ error: "logistics-database-unconfigured" });
   });
 
+  it("lets Muster proxy credentials reach operator auth without a Participant session", async () => {
+    const token = "test-muster-internal-token-with-32-characters";
+    const env = new Proxy(bindings, {
+      get: (target, property, receiver) => {
+        if (property === "MUSTER_INTERNAL_TOKEN") return token;
+        if (property === "ALLOW_HEADER_AUTH" || property === "DATABASE_URL") return "";
+        return Reflect.get(target, property, receiver);
+      },
+    });
+    const requestHeaders = {
+      authorization: `Bearer ${token}`,
+      "x-muster-user-id": "auth-user:one",
+      "x-muster-organization-id": "organization:one",
+      "x-muster-point-id": "point:one",
+    };
+    const response = await createApp().fetch(new Request("http://edge/operator/logistics/points/point:one/permissions", { headers: requestHeaders }), env);
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({ error: "logistics-database-unconfigured" });
+
+    const participantResponse = await createApp().fetch(new Request("http://edge/fulfillment/runner/trips?leg=first-mile", { headers: requestHeaders }), env);
+    expect(participantResponse.status).toBe(401);
+  });
+
   it("returns mapped Trip proposals with earnings and accepts by Trip id", async () => {
     const listRunnerOffers = vi.fn(async () => [offer]);
     const acceptRunnerOffer = vi.fn(async () => ({ assignmentId: "assignment:one" }));

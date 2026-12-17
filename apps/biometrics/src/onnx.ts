@@ -1,5 +1,5 @@
 import sharp from "sharp";
-import type { BiometricModel, LivenessVerdict } from "./service.js";
+import type { BiometricModel, LivenessVerdict } from "./model.js";
 
 /** ArcFace 112×112 RGB NCHW preprocessing, adapted from bug-free-giggle/recognition/embedder.ts. */
 async function pixels(image: Buffer, size: number, bgr: boolean): Promise<Float32Array> {

@@ -8,4 +8,11 @@ import { defineConfig } from "vitest/config";
  * app against the Docker-backed market_runs_test database; the Smile ID sandbox
  * token check is opt-in and uses only documented synthetic identity data.
  */
-export default defineConfig({ test: { environment: "node" } });
+export default defineConfig({
+  test: {
+    environment: "node",
+    // Integration files share market_runs_test and truncate tables; run files
+    // serially so one suite's cleanup cannot remove a concurrent suite's rows.
+    fileParallelism: false,
+  },
+});

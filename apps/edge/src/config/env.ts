@@ -27,7 +27,9 @@ export interface Env {
   ARCHIVE_SERVICE?: Fetcher;
   /** Shared edge → archive secret injected on reputation and admin read calls. */
   ARCHIVE_INTERNAL_TOKEN?: string;
-  /** Payments service base URL for the ops console payments proxy (dev default: http://localhost:8790). */
+  /** Native deployed Worker-to-Worker payments path for checkout holds; URL fetch is the local fallback. */
+  PAYMENTS_SERVICE?: Fetcher;
+  /** Payments service base URL for checkout hold fallback and the ops console payments proxy (dev default: http://localhost:8790). */
   PAYMENTS_URL?: string;
   /** Shared edge → payments secret for public client proxies, checkout holds, and ops payment calls. */
   PAYMENTS_INTERNAL_TOKEN?: string;
@@ -46,8 +48,7 @@ export interface Env {
   IDENTITY_URL?: string;
   /** Native deployed Worker-to-Worker identity path; URL proxy remains the local fallback. */
   IDENTITY_SERVICE?: Fetcher;
-  /** Native deployed Worker-to-Worker payments path; URL proxy remains the local fallback. */
-  PAYMENTS_SERVICE?: Fetcher;
+
   /**
    * HMAC-SHA256 secret for identity session tokens, SHARED with the identity
    * worker so the edge verifies sessions locally (no per-request round trip).

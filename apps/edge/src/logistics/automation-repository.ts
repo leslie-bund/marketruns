@@ -650,7 +650,19 @@ export class PostgresLogisticsAutomationRepository implements LogisticsAutomatio
       JOIN logistics_network_points p ON p.id = g.consolidation_point_id
       WHERE pg.plan_id = ${text(trip.plan_id)} ORDER BY pg.sequence, g.id
     `);
-    const groups = await this.projectGroups(executor, groupRows);
+    const firstMileCart = text(trip.leg) === "first-mile" ? await one(executor, sql`
+      SELECT cart_id FROM fulfillment_checkout_quotes
+      WHERE snapshot->'firstMileRoute'->>'id' = ${text(trip.route_id)}
+      ORDER BY created_at DESC LIMIT 1
+    `) : null;
+    if (text(trip.leg) === "first-mile" && !firstMileCart) throw new Error("First-Mile Trip has no route-linked Cart");
+    const firstMileCartId = firstMileCart ? text(firstMileCart.cart_id) : null;
+    const groups = (await this.projectGroups(executor, groupRows)).flatMap((group) => {
+      if (!firstMileCartId) return [group];
+      const carts = group.carts.filter((cart) => cart.cartId === firstMileCartId);
+      return carts.length ? [{ ...group, carts }] : [];
+    });
+    if (firstMileCartId && groups.length === 0) throw new Error("First-Mile Trip route-linked Cart is outside its Delivery Groups");
     let secondMileLoad: DispatchTripSnapshot["secondMileLoad"] = null;
     if (text(trip.leg) === "second-mile") {
       const load = await one(executor, sql`

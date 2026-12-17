@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app/app.js";
 import type { Env } from "../src/config/env.js";
+import { HttpCheckoutPayments } from "../src/logistics/checkout.js";
 import { bindings } from "./helpers.js";
 
 function withEnv(overrides: Record<string, unknown>): Env {
@@ -84,6 +85,61 @@ describe("deployed Worker service bindings", () => {
     expect(response.status).toBe(200);
     expect(seenUrl).toBe(`${env.OPS_ARCHIVE_URL}/admin/runs?kind=live&limit=40&offset=0`);
     expect(seenToken).toBe("test-archive-token");
+  });
+
+  it("uses the payments binding for checkout hold verification and binding", async () => {
+    const calls: Array<{ url: string; method: string; token: string | null; contentType: string | null; body: unknown }> = [];
+    const hold = {
+      id: "hold:binding", txRef: "pay-binding", providerTxId: "provider:binding", cartId: "cart:binding",
+      runId: null, buyerId: "buyer:binding", amountKobo: 12_000, paymentMethod: "card", status: "held",
+      createdAt: 1_800_000_000_000, updatedAt: 1_800_000_000_000,
+    };
+    const service = {
+      fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        calls.push({
+          url,
+          method: init?.method ?? "GET",
+          token: new Headers(init?.headers).get("x-payments-internal"),
+          contentType: new Headers(init?.headers).get("content-type"),
+          body: init?.body === undefined ? null : JSON.parse(String(init.body)),
+        });
+        if (url.endsWith("/bind")) return new Response(null, { status: 204 });
+        return Response.json(hold);
+      },
+    } as unknown as Fetcher;
+    const fetchImpl = vi.fn<typeof fetch>(async () => { throw new Error("URL fetch must not run when the binding is bound"); });
+    const env = withEnv({ PAYMENTS_SERVICE: service, PAYMENTS_INTERNAL_TOKEN: "test-payments-token" });
+    const payments = new HttpCheckoutPayments(env, fetchImpl);
+
+    expect(await payments.verifyHold("pay-binding")).toEqual(hold);
+    await payments.bindHold("pay-binding", { cartId: "cart:binding", deliveryGroupId: "group:binding", planId: "plan:binding" });
+
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(calls).toEqual([
+      { url: `${env.PAYMENTS_URL}/payments/holds/pay-binding`, method: "GET", token: "test-payments-token", contentType: null, body: null },
+      {
+        url: `${env.PAYMENTS_URL}/payments/holds/pay-binding/bind`, method: "POST", token: "test-payments-token", contentType: "application/json",
+        body: { runId: "fulfillment-cart:cart:binding", fulfillmentCartId: "cart:binding", deliveryGroupId: "group:binding", planId: "plan:binding" },
+      },
+    ]);
+  });
+
+  it("falls back to the configured payments URL when no binding is configured", async () => {
+    const seen: string[] = [];
+    const fetchImpl = (async (input: RequestInfo | URL) => {
+      seen.push(String(input));
+      return Response.json({
+        id: "hold:fallback", txRef: "pay-fallback", providerTxId: "provider:fallback", cartId: "cart:fallback",
+        runId: null, buyerId: "buyer:fallback", amountKobo: 5_000, paymentMethod: "card", status: "held",
+        createdAt: 1_800_000_000_000, updatedAt: 1_800_000_000_000,
+      });
+    }) as typeof fetch;
+    const env = withEnv({ PAYMENTS_SERVICE: undefined, PAYMENTS_INTERNAL_TOKEN: "test-payments-token" });
+    const payments = new HttpCheckoutPayments(env, fetchImpl);
+
+    expect((await payments.verifyHold("pay-fallback")).txRef).toBe("pay-fallback");
+    expect(seen).toEqual([`${env.PAYMENTS_URL}/payments/holds/pay-fallback`]);
   });
 
   it("uses the payments binding for ops dispatch reads", async () => {

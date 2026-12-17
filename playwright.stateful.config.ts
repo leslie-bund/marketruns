@@ -6,7 +6,7 @@ const grep: Record<string, RegExp> = {
   commerce: /Seller A packaging|Seller B packaging|Buyer Cart A|Buyer Cart B/,
   fixture: /Repository-only paid fixture/,
   runner: /Runner First-Mile|Runner Second\/Last-Mile/,
-  muster: /Domain-only custody fixture|Muster (Sortation|Second-Mile)/,
+  muster: /Participant HTTP custody fixture|Muster (Sortation|Second-Mile)/,
   tracking: /Buyer tracking/,
 };
 const webServer: NonNullable<PlaywrightTestConfig["webServer"]> = [];

@@ -1,6 +1,8 @@
 # Private biometrics service
 
-Node + ONNX Runtime service for ArcFace embeddings and MiniFASNet multi-frame liveness. It is called only by `apps/identity`; it has no mobile API, admin key, identification endpoint, or persistent capture store.
+Fastify on Node 22 + ONNX Runtime service for ArcFace embeddings and MiniFASNet multi-frame liveness. It is called only by `apps/identity`; it has no mobile API, admin key, identification endpoint, or persistent capture store.
+
+`src/index.ts` handles environment startup, `src/app.ts` composes Fastify and its hooks, `src/routes/` contains the health and face endpoints, and `src/model.ts` defines the inference boundary.
 
 ## Runtime
 

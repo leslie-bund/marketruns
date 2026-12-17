@@ -16,6 +16,7 @@ export function Button({
   secondary = false,
   danger = false,
   disabled = false,
+  testID,
 }: {
   title: string;
   onPress?: () => void;
@@ -23,9 +24,12 @@ export function Button({
   /** Warning-action styling (disputes, destructive dev affordances). */
   danger?: boolean;
   disabled?: boolean;
+  testID?: string;
 }) {
   return (
     <Pressable
+      testID={testID}
+      accessibilityRole="button"
       onPress={disabled ? undefined : onPress}
       disabled={disabled}
       accessibilityState={{ disabled }}

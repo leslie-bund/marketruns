@@ -63,6 +63,7 @@ export function ProposedRunnerTripCard({
           </View>
           <View style={styles.action}>
             <Button
+              testID={`runner-trip-accept-${trip.kind}`}
               title={pendingAction === "accept" ? "Accepting…" : "Accept proposal"}
               disabled={actionsDisabled}
               onPress={() => onAccept(trip.id)}

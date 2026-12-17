@@ -8,6 +8,12 @@ tags: [stateful, runner, logistics, custody]
 - extendedWaitUntil:
     visible: "Runner Trips"
     timeout: 15000
+- swipe:
+    direction: UP
+    duration: 500
+- swipe:
+    direction: UP
+    duration: 500
 - extendedWaitUntil:
     visible: "Seller pickup"
     timeout: 20000
@@ -16,10 +22,12 @@ tags: [stateful, runner, logistics, custody]
     visible: "Verify transfer code"
     timeout: 15000
 - tapOn: "Verify transfer code"
+- swipe:
+    direction: UP
+    duration: 500
 - extendedWaitUntil:
     visible:
       text: "Allow camera|Capture fresh custody photo"
-      regex: true
     timeout: 15000
 - tapOn:
     text: "Allow camera"
