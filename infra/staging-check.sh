@@ -56,6 +56,8 @@ REQUIRED_STATE=(
   NOTIFICATION_INTERNAL_TOKEN PAYMENTS_INTERNAL_TOKEN IDENTITY_SESSION_SECRET
   IDENTITY_INTERNAL_TOKEN IDENTITY_ENCRYPTION_KEY FLUTTERWAVE_SECRET_KEY
   FLUTTERWAVE_WEBHOOK_SECRET_HASH RESEND_API_KEY
+  MUSTER_PUBLIC_URL CUSTODY_CHALLENGE_SECRET MUSTER_INTERNAL_TOKEN
+  RECOMMERCE_INTERNAL_TOKEN PARTICIPANT_AUTH_SECRET PARTICIPANT_AUTH_EMAIL_WEBHOOK_URL
 )
 if [[ "${FACE_VERIFIER:-}" == hybrid ]]; then
   REQUIRED_STATE+=(
@@ -72,6 +74,9 @@ for name in "${REQUIRED_STATE[@]}"; do
     printf -v "$name" '%s' ""
   fi
 done
+if [[ "${PARTICIPANT_AUTH_EMAIL_WEBHOOK_URL:-}" != "${NOTIFICATIONS_PUBLIC_URL%/}/internal/participant-auth/email" ]]; then
+  fail "PARTICIPANT_AUTH_EMAIL_WEBHOOK_URL points at the notifications participant-auth email webhook"
+fi
 if [[ "$FAILURES" -gt 0 ]]; then
   printf 'NO-GO: complete the staging state with infra/staging-setup.sh.\n' >&2
   exit 2
@@ -103,10 +108,10 @@ if [[ "$FACE_VERIFIER" == hybrid ]]; then
   [[ "${SMILE_ID_ENV_MODE:-sandbox}" == sandbox ]] || fail "Smile ID staging identity fixture mode is sandbox"
   [[ ${#BIOMETRICS_SERVICE_TOKEN} -ge 32 ]] || fail "biometrics service token has at least 32 characters"
 fi
-check "distinct Worker and dedicated ops dashboard origins" node -e '
+check "distinct Worker, ops dashboard, and Muster origins" node -e '
   const origins = process.argv.slice(1).map((value) => new URL(value).origin);
   process.exit(new Set(origins).size === origins.length ? 0 : 1);
-' "$EDGE_PUBLIC_URL" "$OPS_DASHBOARD_URL" "$ARCHIVE_PUBLIC_URL" "$IDENTITY_PUBLIC_URL" "$PAYMENTS_PUBLIC_URL" "$NOTIFICATIONS_PUBLIC_URL"
+' "$EDGE_PUBLIC_URL" "$OPS_DASHBOARD_URL" "$ARCHIVE_PUBLIC_URL" "$IDENTITY_PUBLIC_URL" "$PAYMENTS_PUBLIC_URL" "$NOTIFICATIONS_PUBLIC_URL" "$MUSTER_PUBLIC_URL"
 
 cd "$ROOT" || exit 2
 if node infra/staging-toml.mjs check; then :; else FAILURES=$((FAILURES + 1)); fi
@@ -153,8 +158,10 @@ SECRET_MATRIX=(
   edge:OPS_AUTH_SECRET edge:ID_DOCUMENT_HMAC_SECRET edge:ARCHIVE_INTERNAL_TOKEN
   edge:NOTIFICATION_INTERNAL_TOKEN edge:PAYMENTS_INTERNAL_TOKEN
   edge:IDENTITY_SESSION_SECRET edge:IDENTITY_INTERNAL_TOKEN edge:RESEND_API_KEY
+  edge:CUSTODY_CHALLENGE_SECRET edge:MUSTER_INTERNAL_TOKEN edge:RECOMMERCE_INTERNAL_TOKEN
   archive:ARCHIVE_INTERNAL_TOKEN
   identity:IDENTITY_ENCRYPTION_KEY identity:IDENTITY_SESSION_SECRET identity:IDENTITY_INTERNAL_TOKEN
+  identity:PARTICIPANT_AUTH_SECRET identity:PARTICIPANT_AUTH_EMAIL_WEBHOOK_TOKEN
   payments:PAYMENTS_INTERNAL_TOKEN payments:FLUTTERWAVE_SECRET_KEY payments:FLUTTERWAVE_WEBHOOK_SECRET_HASH
   notifications:NOTIFICATION_INTERNAL_TOKEN notifications:RESEND_API_KEY
 )
@@ -199,17 +206,26 @@ payments_dispatcher_ok() {
   ' "$PAYMENT_DISPATCHER"
 }
 biometrics_ok() {
-  local body
-  body=$(curl --fail --silent --show-error --max-time 15 "$BIOMETRICS_SERVICE_URL/healthz") || return 1
-  printf '%s' "$body" | node -e '
-    let input = ""; process.stdin.on("data", (chunk) => input += chunk);
-    process.stdin.on("end", () => {
-      try {
-        const health = JSON.parse(input);
-        process.exit(health.service === "market-runs-biometrics" && typeof health.modelVersion === "string" && health.modelVersion ? 0 : 1);
-      } catch { process.exit(1); }
-    });
-  '
+  local body attempt
+  # Render free instances can cold-start slowly after idling; retry a bounded
+  # number of times instead of treating one cold timeout as an unhealthy model.
+  for attempt in 1 2 3 4; do
+    if body=$(curl --fail --silent --show-error --max-time 25 "$BIOMETRICS_SERVICE_URL/healthz" 2>/dev/null); then
+      if printf '%s' "$body" | node -e '
+        let input = ""; process.stdin.on("data", (chunk) => input += chunk);
+        process.stdin.on("end", () => {
+          try {
+            const health = JSON.parse(input);
+            process.exit(health.service === "market-runs-biometrics" && typeof health.modelVersion === "string" && health.modelVersion ? 0 : 1);
+          } catch { process.exit(1); }
+        });
+      '; then
+        return 0
+      fi
+    fi
+    if (( attempt < 4 )); then sleep 8; fi
+  done
+  return 1
 }
 
 if [[ "$SKIP_LIVE" -eq 0 ]]; then
@@ -219,6 +235,7 @@ if [[ "$SKIP_LIVE" -eq 0 ]]; then
   check "archive rejects invalid internal auth" http_status_is 401 "$ARCHIVE_PUBLIC_URL/admin/future-read" --header "x-archive-internal: definitely-invalid-staging-token"
   check "archive service auth reaches routing" http_status_is 404 "$ARCHIVE_PUBLIC_URL/admin/future-read" --header "x-archive-internal: $ARCHIVE_INTERNAL_TOKEN"
   check "identity HTTPS health" http_ok "$IDENTITY_PUBLIC_URL/healthz"
+  check "identity participant auth enabled" http_status_is 200 "$IDENTITY_PUBLIC_URL/participant-auth/get-session"
   check "edge identity profile rejects anonymous synthetic participant" http_status_is 401 \
     "$EDGE_PUBLIC_URL/auth/identity/staging-check-nonexistent-participant"
   check "edge identity job poll rejects anonymous synthetic job" http_status_is 401 \
@@ -232,6 +249,16 @@ if [[ "$SKIP_LIVE" -eq 0 ]]; then
     check "edge to payments authenticated bank directory" http_ok "$EDGE_PUBLIC_URL/payments/banks"
   fi
   check "notifications HTTPS health" http_ok "$NOTIFICATIONS_PUBLIC_URL/healthz"
+  check "notifications participant auth email rejects anonymous" http_status_is 401 \
+    "$NOTIFICATIONS_PUBLIC_URL/internal/participant-auth/email" --request POST \
+    --header "content-type: application/json" --data '{}'
+  check "notifications participant auth email accepts shared auth" http_status_is 400 \
+    "$NOTIFICATIONS_PUBLIC_URL/internal/participant-auth/email" --request POST \
+    --header "authorization: Bearer $NOTIFICATION_INTERNAL_TOKEN" \
+    --header "content-type: application/json" --data '{}'
+  check "muster HTTPS health" http_ok "$MUSTER_PUBLIC_URL/healthz"
+  check "muster session endpoint responds" http_status_is 200 "$MUSTER_PUBLIC_URL/api/session"
+  check "muster participant auth BFF responds" http_status_is 200 "$MUSTER_PUBLIC_URL/participant-auth/get-session"
   check "dedicated ops dashboard" http_ok "$OPS_DASHBOARD_URL"
   check "embedded ops login remains retired" http_status_is 404 "$EDGE_PUBLIC_URL/ops/login"
   check "ops API rejects anonymous access" ops_is_guarded

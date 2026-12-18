@@ -284,6 +284,7 @@ export async function replayFulfillmentDispatch(
   const result = await dispatcher.dispatchTransfer({
     idempotencyKey: row.idempotencyKey,
     ...(row.providerReference !== null ? { providerReference: row.providerReference } : {}),
+    ...(row.providerRef !== null ? { existingProviderRef: row.providerRef } : {}),
     recipient: { partyId: row.partyId, account: row.account },
     recipientSnapshot: authorization.recipient,
     amountKobo: row.amountKobo,

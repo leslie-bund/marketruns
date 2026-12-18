@@ -24,6 +24,12 @@ export interface DispatchTransferRequest {
    * from idempotencyKey.
    */
   providerReference?: string;
+  /**
+   * Provider reference of a prior failed attempt (operator replay). Vendors
+   * that expose an explicit retry-for-failed-transfer operation may retry that
+   * existing transfer instead of creating a duplicate; absent on first send.
+   */
+  existingProviderRef?: string;
   recipient: { partyId: string; account: DispatchAccount };
   /** Run-scoped immutable destination for Runner legs; never accepted from the client. */
   recipientSnapshot?: RunRecipientSnapshot;

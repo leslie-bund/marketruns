@@ -4,7 +4,7 @@
 
 Verified deployment records: [16 November 2026](2026-11-16-staging-redeployment.md) (media retention and versioned consumer-policy acceptance).
 
-This is the followable-cold procedure for a repeatable **staging** deployment. The default rehearsal posture is real Flutterwave **test-mode** payments plus hybrid identity: Smile ID **sandbox**, an externally deployed private biometrics service, and private identity-capture R2. The wizard applies the exact current migration journal through `0032_biometric_diagnostic_sessions`, including the ADR-0033–0037 foundation, policy-audit, assignment-integrity, canonical expired-Settlement schema, durable server-issued Runner Referral Codes, and admin-only biometric diagnostic metadata. It provisions the archive/payment/notification queues and DLQs, archive and identity-capture R2, and one shared Hyperdrive configuration, then deploys in the archive-first order required by ADR-0029.
+This is the followable-cold procedure for a repeatable **staging** deployment. The default rehearsal posture is real Flutterwave **test-mode** payments plus hybrid identity: Smile ID **sandbox**, an externally deployed private biometrics service, and private identity-capture R2. The wizard applies the exact current migration journal through `0032_biometric_diagnostic_sessions`, including the ADR-0033–0037 foundation, policy-audit, assignment-integrity, canonical expired-Settlement schema, durable server-issued Runner Referral Codes, and admin-only biometric diagnostic metadata. It provisions the archive/payment/notification queues and DLQs, archive and identity-capture R2, and one shared Hyperdrive configuration, then deploys in the archive-first order required by ADR-0029. The Muster operator BFF is a separate Next.js app deployed to Vercel from `apps/muster` (§9); identity and edge staging configuration includes the participant-auth and Muster seams it consumes.
 
 **OSRM remains out of scope:** staging edge leaves `OSRM_BASE_URL` unset so checkout uses static floor-rate estimates. `stub` payment/identity mode is available only for explicitly infrastructure-only validation. It is not approval for a real paid/hybrid rehearsal.
 
@@ -19,11 +19,12 @@ Collect these before starting. The wizard opens the relevant service dashboards 
 | Input | Required form / destination |
 | --- | --- |
 | Cloudflare access | Wrangler login with permission to manage Workers, Queues, R2, Hyperdrive, secrets, and deployments in the staging account |
-| Public Worker routes | Five **distinct**, non-local HTTPS Worker origins, with no URL paths: edge, archive, identity, payments, notifications, plus a separate reachable `OPS_DASHBOARD_URL`. Use `https://ops.marketruns.org` once its Cloudflare Custom Domain is active; until then use `https://market-runs-ops-staging.leslie-bund.workers.dev` so admin magic links remain reachable. Edge is also `OPS_BASE_URL`; the dashboard origin is embedded in admin magic links. |
+| Public Worker routes | Five **distinct**, non-local HTTPS Worker origins, with no URL paths: edge, archive, identity, payments, notifications, plus a separate reachable `OPS_DASHBOARD_URL` and a distinct `MUSTER_PUBLIC_URL` origin for the Vercel Muster app. Use `https://ops.marketruns.org` once its Cloudflare Custom Domain is active; until then use `https://market-runs-ops-staging.leslie-bund.workers.dev` so admin magic links remain reachable. Edge is also `OPS_BASE_URL`; the dashboard origin is embedded in admin magic links. |
 | Launch market | Exact market name. `Balogun` and `Computer Village` have built-in geography; any other name also needs center latitude, center longitude, and a positive integer radius in meters. |
 | Neon | **Staging** pooled Postgres connection string. Used directly for migrations/CLI and by Hyperdrive at runtime. Never use the production database. |
 | Ops and document auth | `OPS_AUTH_SECRET` (at least 32 characters) and `ID_DOCUMENT_HMAC_SECRET` |
-| Shared service auth | Independent random values for `ARCHIVE_INTERNAL_TOKEN`, `NOTIFICATION_INTERNAL_TOKEN`, `PAYMENTS_INTERNAL_TOKEN`, `IDENTITY_SESSION_SECRET`, and `IDENTITY_INTERNAL_TOKEN` |
+| Shared service auth | Independent random values for `ARCHIVE_INTERNAL_TOKEN`, `NOTIFICATION_INTERNAL_TOKEN`, `PAYMENTS_INTERNAL_TOKEN`, `IDENTITY_SESSION_SECRET`, `IDENTITY_INTERNAL_TOKEN`, `CUSTODY_CHALLENGE_SECRET`, `MUSTER_INTERNAL_TOKEN`, `RECOMMERCE_INTERNAL_TOKEN`, and `PARTICIPANT_AUTH_SECRET`; identity `PARTICIPANT_AUTH_EMAIL_WEBHOOK_TOKEN` reuses `NOTIFICATION_INTERNAL_TOKEN` |
+| Muster Vercel app | A logged-in Vercel CLI/project and public HTTPS `MUSTER_PUBLIC_URL` for `apps/muster`. Production env vars: `IDENTITY_URL=$IDENTITY_PUBLIC_URL`, `EDGE_API_URL=$EDGE_PUBLIC_URL` (edge origin only, no path), `MUSTER_PUBLIC_URL`, and `MUSTER_EDGE_SHARED_SECRET` **exactly matching** edge `MUSTER_INTERNAL_TOKEN`. Participant credential + magic-link auth is enabled; Google/Apple OAuth credentials remain unset until available. |
 | Identity encryption | `IDENTITY_ENCRYPTION_KEY`, base64 encoding exactly 32 random bytes |
 | Smile ID sandbox | `SMILEID_PARTNER_ID` and `SMILEID_API_KEY` from the sandbox environment; the wizard fixes `SMILEID_ENV=sandbox` and `SMILE_ID_ENV_MODE=sandbox`, then derives `SMILEID_CALLBACK_URL=$EDGE_PUBLIC_URL/callbacks/smileid`. The explicit fixture mode binds Smile ID's recognized Clearwater identity at the provider token only, so arbitrary test names/emails do not cause an unknown-test-identity rejection. Rehearsals still use synthetic document numbers and test contact details, never real BVN/NIN data |
 | Published privacy notice | Real, publicly reachable, non-local HTTPS `SMILEID_PRIVACY_NOTICE_URL`; no `example.com`, placeholder, or unpublished draft. Complete legal/owner review before collection. |
@@ -43,23 +44,24 @@ From the repository root:
 bash infra/staging-setup.sh
 ```
 
-Do not pipe the wizard's input or run it unattended. Its 15 stages are:
+Do not pipe the wizard's input or run it unattended. Its 16 stages are:
 
 1. Preflight and Wrangler authentication.
-2. Launch market/geofence, five distinct public Worker routes, and the dedicated ops dashboard origin.
+2. Launch market/geofence, five distinct public Worker routes, the dedicated ops dashboard origin, and the Muster app origin.
 3. `stub` infrastructure-only or `flutterwave` paid-test posture. Paid mode selects `FACE_VERIFIER=hybrid`; stub selects payment and identity stubs.
 4. Smile ID sandbox callback/privacy configuration, hybrid public values and secrets, biometrics health, and explicit model/token/HTTPS confirmation.
 5. Neon and Hyperdrive.
-6. Six queues/DLQs, archive R2, and—only for hybrid—the private identity-capture R2 bucket.
-7. Confirmed public staging TOML updates.
-8. Edge/identity auth secrets, including the three hybrid identity secrets when selected.
-9. Archive/notifications/payments shared service auth.
+6. Queues/DLQs, archive R2, and—only for hybrid—the private identity-capture R2 bucket.
+7. Confirmed public staging TOML updates, including participant-auth/Muster URLs.
+8. Edge/identity auth secrets, including the three hybrid identity secrets when selected; edge also receives `CUSTODY_CHALLENGE_SECRET`, `MUSTER_INTERNAL_TOKEN`, and `RECOMMERCE_INTERNAL_TOKEN`; identity receives `PARTICIPANT_AUTH_SECRET`.
+9. Archive/notifications/payments shared service auth; identity receives `PARTICIPANT_AUTH_EMAIL_WEBHOOK_TOKEN` from the notifications token.
 10. Flutterwave and Resend secrets.
 11. The exact current migration journal through `0032` and launch-market seed.
 12. One-time first ops admin bootstrap.
 13. Paid mobile/EAS and webhook configuration.
 14. Archive-first Worker deployment; external biometrics must already be running.
-15. Strict executable go/no-go and reconciliation.
+15. Muster Vercel app deployment guidance and reachability check (manual Vercel CLI step).
+16. Strict executable go/no-go and reconciliation.
 
 Existing resources are reused by name/id. Secret entry is hidden. Secret values are piped to `wrangler secret put`; they are never written to tracked TOML. On a re-run, Enter keeps an existing state-file value. To rotate a value, paste a replacement rather than accepting the current one.
 
@@ -78,15 +80,20 @@ Never attach a public bucket domain or public read route to identity captures. T
 
 ## 3. Public URL and variable matrix
 
-The generator validates these values before changing TOML and checks them again during go/no-go. All five Worker origins must be distinct, non-local HTTPS origins without paths or credentials. No staging `example.com` or `set-with-wrangler` placeholder may remain.
+The generator validates these values before changing TOML and checks them again during go/no-go. All five Worker origins plus the dedicated ops dashboard and Muster app origins must be distinct, non-local HTTPS origins without paths or credentials. No staging `example.com` or `set-with-wrangler` placeholder may remain.
 
 | Value | Destination / required relationship |
 | --- | --- |
-| `EDGE_PUBLIC_URL` | edge `OPS_BASE_URL`; notifications `EDGE_URL`; hybrid identity `EDGE_URL`; base of the Smile ID callback |
+| `EDGE_PUBLIC_URL` | edge `OPS_BASE_URL`; notifications `EDGE_URL`; hybrid identity `EDGE_URL`; base of the Smile ID callback and native participant-auth callback |
 | `ARCHIVE_PUBLIC_URL` | edge `OPS_ARCHIVE_URL` |
-| `IDENTITY_PUBLIC_URL` | edge `IDENTITY_URL` |
+| `IDENTITY_PUBLIC_URL` | edge `IDENTITY_URL`; Muster `IDENTITY_URL` |
 | `PAYMENTS_PUBLIC_URL` | edge `PAYMENTS_URL` |
-| `NOTIFICATIONS_PUBLIC_URL` | edge `NOTIFICATIONS_URL` |
+| `NOTIFICATIONS_PUBLIC_URL` | edge `NOTIFICATIONS_URL`; base of `PARTICIPANT_AUTH_EMAIL_WEBHOOK_URL` |
+| `MUSTER_PUBLIC_URL` | Muster app origin; identity `PARTICIPANT_AUTH_BASE_URL` and `PARTICIPANT_AUTH_TRUSTED_ORIGINS`; Muster `MUSTER_PUBLIC_URL`; used to build magic-link, invitation, and callback URLs |
+| `PARTICIPANT_AUTH_ENABLED` | identity; `true` in staging |
+| `PARTICIPANT_AUTH_EMAIL_WEBHOOK_URL` | identity; exactly `$NOTIFICATIONS_PUBLIC_URL/internal/participant-auth/email` |
+| `PARTICIPANT_AUTH_NATIVE_CALLBACK_BASE_URL` | identity; exactly `$EDGE_PUBLIC_URL/participant-auth/native/callback` |
+| `PARTICIPANT_AUTH_NATIVE_REDIRECT_URIS` | identity; `marketruns://auth/callback` |
 | `SMILEID_CALLBACK_URL` | identity; exactly `$EDGE_PUBLIC_URL/callbacks/smileid` |
 | `SMILEID_PRIVACY_NOTICE_URL` | identity; real public HTTPS notice, paths allowed, no local/example host |
 | `BIOMETRICS_SERVICE_URL` | identity; non-local HTTPS **origin only**, no path, credentials, query, or fragment |
@@ -100,7 +107,7 @@ The generator validates these values before changing TOML and checks them again 
 | `PAYMENTS_REQUIRED` | edge; `true` with Flutterwave paid staging, `false` only with infrastructure stub |
 | `PAYMENT_DISPATCHER` | payments; `flutterwave` or infrastructure-only `stub` |
 
-Identity uses its `EDGE_URL` for KYC reconciliation back into edge. Smile ID calls the **edge** callback; edge proxies the raw body and signature headers to identity, which remains responsible for callback authentication.
+Identity uses its `EDGE_URL` for KYC reconciliation back into edge. Smile ID calls the **edge** callback; edge proxies the raw body and signature headers to identity, which remains responsible for callback authentication. Muster calls the edge origin for `/operator/logistics/*` with `MUSTER_EDGE_SHARED_SECRET` (matching edge `MUSTER_INTERNAL_TOKEN`) and never exposes that credential to the browser. Staging enables participant email/password and magic-link auth; `PARTICIPANT_AUTH_GOOGLE_CLIENT_ID/SECRET` and `PARTICIPANT_AUTH_APPLE_CLIENT_ID/SECRET` stay unset until the OAuth credentials are available.
 
 ## 4. Secret and token matrix
 
@@ -108,12 +115,15 @@ The wizard applies this matrix with `--env staging`. Shared values must match ex
 
 | Worker/service | Secrets or tokens |
 | --- | --- |
-| edge | `OPS_AUTH_SECRET`, `ID_DOCUMENT_HMAC_SECRET`, `ARCHIVE_INTERNAL_TOKEN`, `NOTIFICATION_INTERNAL_TOKEN`, `PAYMENTS_INTERNAL_TOKEN`, `IDENTITY_SESSION_SECRET`, `IDENTITY_INTERNAL_TOKEN`, `RESEND_API_KEY` |
+| edge | `OPS_AUTH_SECRET`, `ID_DOCUMENT_HMAC_SECRET`, `ARCHIVE_INTERNAL_TOKEN`, `NOTIFICATION_INTERNAL_TOKEN`, `PAYMENTS_INTERNAL_TOKEN`, `IDENTITY_SESSION_SECRET`, `IDENTITY_INTERNAL_TOKEN`, `RESEND_API_KEY`, `CUSTODY_CHALLENGE_SECRET`, `MUSTER_INTERNAL_TOKEN`, `RECOMMERCE_INTERNAL_TOKEN` |
 | archive | `ARCHIVE_INTERNAL_TOKEN` |
-| identity | `IDENTITY_ENCRYPTION_KEY`, `IDENTITY_SESSION_SECRET`, `IDENTITY_INTERNAL_TOKEN`; hybrid adds `SMILEID_PARTNER_ID`, `SMILEID_API_KEY`, `BIOMETRICS_SERVICE_TOKEN` |
+| identity | `IDENTITY_ENCRYPTION_KEY`, `IDENTITY_SESSION_SECRET`, `IDENTITY_INTERNAL_TOKEN`, `PARTICIPANT_AUTH_SECRET`, `PARTICIPANT_AUTH_EMAIL_WEBHOOK_TOKEN`; hybrid adds `SMILEID_PARTNER_ID`, `SMILEID_API_KEY`, `BIOMETRICS_SERVICE_TOKEN` |
 | payments | `PAYMENTS_INTERNAL_TOKEN`, `FLUTTERWAVE_SECRET_KEY`, `FLUTTERWAVE_WEBHOOK_SECRET_HASH` |
 | notifications | `NOTIFICATION_INTERNAL_TOKEN`, `RESEND_API_KEY` |
+| Muster (Vercel) | `MUSTER_EDGE_SHARED_SECRET` **exactly the same value** as edge `MUSTER_INTERNAL_TOKEN`; configured in Vercel production env, never as a Worker secret or `NEXT_PUBLIC_*` variable |
 | external biometrics service | `BIOMETRICS_INTERNAL_TOKEN` must be **exactly the same value** as identity `BIOMETRICS_SERVICE_TOKEN` |
+
+Identity's `PARTICIPANT_AUTH_EMAIL_WEBHOOK_TOKEN` must equal notifications' (and edge's) `NOTIFICATION_INTERNAL_TOKEN`; identity calls `POST $NOTIFICATIONS_PUBLIC_URL/internal/participant-auth/email` with `Authorization: Bearer <token>`.
 
 `RESEND_FROM_EMAIL` is public Worker configuration on edge and notifications, not a secret. Edge uses it only for existing-admin magic links; notifications uses it for participant delivery. `OPS_TOKEN` and `ALLOW_HEADER_AUTH=true` are local-development mechanisms and must not be enabled in staging. The biometrics token never belongs on edge, payments, notifications, or the mobile app.
 
@@ -198,7 +208,7 @@ npx pnpm@9.15.4 --filter @market-runs/edge ops:bootstrap-admin -- \
   --email "$OPS_ADMIN_EMAIL" --password "$OPS_ADMIN_PASSWORD"
 ```
 
-Use a temporary password of at least 12 characters and enter it through the wizard's hidden prompt rather than placing it in shell history. After deployment, open the dedicated ops app at `https://ops.marketruns.org` (or `https://market-runs-ops-staging.leslie-bund.workers.dev`), sign in, and complete the required password change. The embedded edge fallback no longer exists. Existing admins can instead choose **Email me a sign-in link**: edge sends a ten-minute single-use link through Resend only for an existing admin address, with no self-registration or non-admin delivery. The current staging administrator is `founder@marketruns.org`; its password and Resend key are held only in staging secrets. The go/no-go also requires at least one database user with role `admin` and verifies that anonymous `/ops/api/overview` access is rejected.
+Use a temporary password of at least 12 characters and enter it through the wizard's hidden prompt rather than placing it in shell history. After deployment, open the dedicated ops app at `https://ops.marketruns.org` (or `https://market-runs-ops-staging.leslie-bund.workers.dev`), sign in, and complete the required password change. The embedded edge fallback no longer exists. Existing admins can instead choose **Email me a sign-in link**: edge sends a ten-minute single-use link through Resend only for an existing admin address, with no self-registration or non-admin delivery. The current staging administrator is `founder@marketruns.org`; its password and Resend key are held only in staging secrets. If an existing admin has no `account` credential row (for example after an interrupted bootstrap), repair only that admin's credential and revoke their sessions with `ops:repair-admin-credential` using the same environment variables and `--email` plus `--password` or the preferred `OPS_ADMIN_PASSWORD` environment variable (so the package runner does not echo the secret); the command refuses non-admin users and records an append-only `ops_audit` entry. The go/no-go also requires at least one database user with role `admin` and verifies that anonymous `/ops/api/overview` access is rejected.
 
 ## 8. Paid staging and mobile/EAS configuration
 
@@ -212,7 +222,7 @@ For `PAYMENT_DISPATCHER=flutterwave`, the public TOML update sets:
 The operator must also:
 
 1. In Flutterwave **test mode**, set Settings → Webhooks → transfer webhook URL to `$EDGE_PUBLIC_URL/webhooks/transfers`, using exactly `FLUTTERWAVE_WEBHOOK_SECRET_HASH` as the secret hash.
-2. In Flutterwave **test mode**, open Balance → Fund balance and fund the NGN payout balance for all expected transfer legs plus fees. Test collections are mocked and do not settle into the available payout balance. If a leg fails for insufficient funds, fund that balance and replay only the existing failed leg from Ops after fixing the cause; never create a replacement settlement or buyer charge.
+2. In Flutterwave **test mode**, open Balance → Fund balance and fund the NGN payout balance for all expected transfer legs plus fees. Test collections are mocked and do not settle into the available payout balance. If a leg fails for insufficient funds, fund that balance and replay only the existing failed leg from Ops after fixing the cause; replay retries that same failed Flutterwave transfer id rather than creating a replacement. Never create a replacement settlement or buyer charge.
 3. Configure these as EAS project environment variables for the **Preview** environment, which is the environment selected by the `staging` build profile:
 
    | EAS name | Value |
@@ -255,13 +265,13 @@ Complete external biometrics deployment and its health/model/token confirmation 
 
 ```bash
 npx wrangler deploy --config infra/wrangler.archive.toml --env staging
+npx wrangler deploy --config infra/wrangler.notifications.toml --env staging
 npx wrangler deploy --config infra/wrangler.identity.toml --env staging
 npx wrangler deploy --config infra/wrangler.payments.toml --env staging
-npx wrangler deploy --config infra/wrangler.notifications.toml --env staging
 npx wrangler deploy --config infra/wrangler.edge.toml --env staging
 ```
 
-The archive deploys its canonical payment producer **before** edge. During a mixed-version rollout, temporary dual emission is idempotent. Reversing this order can create a payment-emission gap (ADR-0029). Do not remove or rewrite queue messages as part of deployment. Identity deploys after its external biometrics dependency is available; edge deploys last so the public callback/proxy plane lands after its owning Workers.
+The archive deploys its canonical payment producer **before** edge. During a mixed-version rollout, temporary dual emission is idempotent. Reversing this order can create a payment-emission gap (ADR-0029). Notifications deploys before identity so the participant-auth email webhook is live before identity starts delivering magic links or invitations. Do not remove or rewrite queue messages as part of deployment. Identity deploys after its external biometrics dependency is available; edge deploys last so the public callback/proxy plane lands after its owning Workers.
 
 **Referral deployment boundary:** apply and verify migration `0030_runner_referral_codes` before deploying edge code that issues or validates Runner Referral Codes. The migration is additive, so the previous edge can continue serving while it lands; deploying referral-capable edge against a pre-`0030` database is not a supported mixed-version state. If edge must be rolled back, leave the additive table, constraints, and indexes in place. Never use rollback to delete historical attributions or codes, and never treat migration success as live referral-flow verification.
 
@@ -273,6 +283,37 @@ npx wrangler deploy --config apps/ops/wrangler.toml --env staging
 ```
 
 `apps/ops/wrangler.toml` declares `ops.marketruns.org` with `custom_domain = true` and retains the `workers.dev` preview. When `marketruns.org` is an active Cloudflare zone in the same account, deployment creates its DNS record and certificate automatically; no manual CNAME is needed. Otherwise add the domain as a Cloudflare zone, change the registrar's nameservers to those assigned by Cloudflare, wait for the zone to become active, then redeploy. The dashboard Worker must be deployed after edge so magic-link verification and API proxying use the new auth contract.
+
+### Muster operator BFF (Vercel)
+
+Muster is a separate Next.js application deployed from `apps/muster` to Vercel; it is not a Cloudflare Worker. The staging project is `market-runs-muster-staging`. Unlike `apps/site`, the CLI deployment uploads only `apps/muster`, so `apps/muster/tsconfig.json` is self-contained and does not extend `../../tsconfig.base.json`. Keep the Vercel project root directory `.` when linked from `apps/muster`, framework preset `Next.js`, and ensure the production URL is publicly reachable (identity magic links and invitations point at it).
+
+After sourcing the staging state (never echo or paste secret values into tracked files or shell output), configure the Vercel production environment and deploy:
+
+```bash
+set -a
+source infra/.staging/.dev.vars
+set +a
+cd apps/muster
+vercel project create market-runs-muster-staging   # once, if it does not already exist
+vercel link --yes --project market-runs-muster-staging
+vercel project update market-runs-muster-staging --framework nextjs
+printf '%s' "$IDENTITY_PUBLIC_URL" | vercel env add IDENTITY_URL production --sensitive --force
+printf '%s' "$EDGE_PUBLIC_URL" | vercel env add EDGE_API_URL production --sensitive --force
+printf '%s' "$MUSTER_PUBLIC_URL" | vercel env add MUSTER_PUBLIC_URL production --sensitive --force
+printf '%s' "$MUSTER_INTERNAL_TOKEN" | vercel env add MUSTER_EDGE_SHARED_SECRET production --sensitive --force
+vercel --prod --yes
+```
+
+`EDGE_API_URL` is the edge **origin only**; the BFF appends `/operator/logistics/...` itself. `MUSTER_EDGE_SHARED_SECRET` must be exactly the same value as edge `MUSTER_INTERNAL_TOKEN`. Verify:
+
+```bash
+curl -fsS "$MUSTER_PUBLIC_URL/healthz"
+curl -fsS "$MUSTER_PUBLIC_URL/api/session"
+curl -fsS "$MUSTER_PUBLIC_URL/participant-auth/get-session"
+```
+
+Expected: Muster health JSON `{"ok":true,"service":"market-runs-muster"}`, `{"session":null}`, and `null`. Staging participant auth currently supports email/password and magic-link sign-in; Google/Apple OAuth credentials remain unset until available, and their absence must not block deployment or go/no-go.
 
 ## 10. Executable go/no-go
 
@@ -292,12 +333,12 @@ bash infra/staging-check.sh --allow-stub # infrastructure-only; never paid/hybri
 The default strict gate checks:
 
 - required state is present; paid mode uses Flutterwave **test** secret/public keys, `PAYMENTS_REQUIRED=true`, hybrid identity, and Smile ID sandbox;
-- all five public Worker origins and the dedicated ops dashboard origin are distinct; callback, privacy, biometrics, identity reconciliation, and other public values have the required HTTPS relationships;
-- staging TOML has no `example.com` or `set-with-wrangler` placeholders, has the expected public values and Hyperdrive/capture bindings, and has no deployed header-auth fallback; the generator leaves the top-level identity cleanup cron untouched;
+- all five public Worker origins, the dedicated ops dashboard origin, and the Muster app origin are distinct; callback, privacy, biometrics, identity reconciliation, participant-auth/Muster wiring, and other public values have the required HTTPS relationships;
+- staging TOML has no `example.com` or `set-with-wrangler` placeholders, has the expected public values (including identity participant-auth/Muster URLs) and Hyperdrive/capture bindings, and has no deployed header-auth fallback; the generator leaves the top-level identity cleanup cron untouched;
 - Cloudflare authentication and all six queues/DLQs, archive R2, hybrid capture R2, and Hyperdrive exist;
-- every required secret **name** exists on each staging Worker, including all three hybrid identity secrets and Resend on edge;
+- every required secret **name** exists on each staging Worker, including all three hybrid identity secrets, Resend on edge, edge `CUSTODY_CHALLENGE_SECRET`/`MUSTER_INTERNAL_TOKEN`/`RECOMMERCE_INTERNAL_TOKEN`, and identity `PARTICIPANT_AUTH_SECRET`/`PARTICIPANT_AUTH_EMAIL_WEBHOOK_TOKEN`;
 - every migration from `0000` through `0032` matches its journal timestamp and exact SQL hash, all required legacy and ADR-foundation tables/columns/constraints exist, `runner_referral_codes` has its required columns, format/primary-key constraints, and code/Runner unique indexes, `biometric_diagnostic_sessions` exists with its finite-retention columns, the launch market is seeded, and an ops admin exists; an incomplete or divergent journal is NO-GO;
-- all five HTTPS health routes succeed, payments reports the selected dispatcher, the dedicated ops dashboard loads, the retired edge login returns `404`, and anonymous ops API access is rejected;
+- all five HTTPS health routes succeed, payments reports the selected dispatcher, identity participant auth is enabled (`/participant-auth/get-session` returns `200`, not disabled `503`), notifications' participant-auth email webhook rejects anonymous requests with `401` and accepts the shared `NOTIFICATION_INTERNAL_TOKEN` to reach validation (`400` for an empty body), Muster `/healthz`, `/api/session`, and `/participant-auth/get-session` respond, the dedicated ops dashboard loads, the retired edge login returns `404`, and anonymous ops API access is rejected;
 - edge→identity profile reads reject an anonymous synthetic participant id with `401`, and polling a fixed nonexistent synthetic job UUID returns `404`; these read-only negative checks use no real participant/job id, credential, or request body;
 - archive internal reads reject anonymous/invalid credentials with `401`, and the valid shared credential reaches routing;
 - payments rejects anonymous/invalid bank-directory credentials; paid mode also loads `/payments/banks` through edge, proving the edge→payments service-auth path and provider directory call;
@@ -312,6 +353,7 @@ The checker loads secrets only from the ignored staging state file and never pri
 - Biometrics `/healthz` and `modelVersion` do not execute inference, benchmark accuracy/liveness, validate threshold choice, or prove `BIOMETRICS_INTERNAL_TOKEN` equals identity `BIOMETRICS_SERVICE_TOKEN`. The operator confirmation and a real sandbox enrollment remain necessary.
 - Missing/invalid Smile ID callback tests prove rejection only. They do not prove a valid sandbox callback, job result, consent receipt, capture retention/deletion, or login/recovery succeeds. Synthetic profile/job-poll checks prove only those anonymous/unknown-id negative paths; they do not read a real profile/job or prove that an authorized poll succeeds.
 - The paid bank-directory check proves the edge→payments authenticated path and that provider directory request; it does not prove charge confirmation, transfer webhooks, payout completion, refunds, or settlement execution.
+- The Muster checks prove the public Vercel app and its participant-auth BFF proxy respond over HTTPS; they do not prove an authenticated operator action succeeds or that Vercel's `MUSTER_EDGE_SHARED_SECRET` matches edge `MUSTER_INTERNAL_TOKEN`. An authenticated operator call through Muster is still required to verify that shared-secret path. Likewise, `secret list` verifies names only, so identity's `PARTICIPANT_AUTH_EMAIL_WEBHOOK_TOKEN` equality with notifications' `NOTIFICATION_INTERNAL_TOKEN` and actual Resend delivery of a magic link or invitation require a deliberate end-to-end auth check. Google/Apple OAuth remain intentionally unconfigured in staging until their credentials exist.
 - R2 existence/binding checks do not replace verifying private access and retention behavior with real sandbox artifacts.
 - `--skip-live` omits every deployed HTTP assertion and therefore cannot approve a live rehearsal. `--allow-stub` is always infrastructure-only, even if real credentials also happen to be present.
 
@@ -342,9 +384,10 @@ Rollback is a controlled traffic/code action, not permission to delete evidence.
    npx wrangler rollback --config infra/wrangler.edge.toml --env staging
    ```
 
-3. If required, roll back notifications, payments, identity, then archive, in that order, checking health and queue drain between steps. Do not roll archive back while leaving an edge version that depends on the newer archive contract. Keep the external biometrics service compatible with whichever identity version remains active.
-4. **Do not automatically reverse database migrations.** Migrations through `0032` are part of the current schema; use a reviewed forward migration for any schema correction. In particular, retain additive `runner_referral_codes` across an edge rollback and preserve historical referral attributions. Never drop Neon tables, queues/DLQs, or R2 evidence/captures to “clean up” an incident.
-5. To disable paid checkout without a code rollback, set staging edge `PAYMENTS_REQUIRED="false"` and payments `PAYMENT_DISPATCHER="stub"` through the confirmed public TOML workflow, redeploy payments then edge, and mark paid scenarios not tested. To disable hybrid identity as well, select `FACE_VERIFIER="stub"` through that infrastructure-only workflow and redeploy identity; this removes hybrid-only public vars but is not a data-deletion procedure. Existing holds/refunds and retained captures still require reconciliation and honest completion.
-6. Re-run `bash infra/staging-check.sh --allow-stub` for infrastructure recovery, run reconciliation, and keep strict paid/hybrid go/no-go blocked until Flutterwave test configuration, hybrid identity, and all money checks pass again.
+3. **Roll back Muster independently on Vercel** if its BFF is the faulty surface; use Vercel's deployment rollback/promote-previous action or redeploy the last known-good build from `apps/muster`. If `MUSTER_INTERNAL_TOKEN` or identity's participant-auth configuration changed, re-align the Vercel `MUSTER_EDGE_SHARED_SECRET` and identity/Muster public URLs before retrying. Do not delete participant-auth or Organization tables as part of an app rollback.
+4. If required, roll back notifications, payments, identity, then archive, in that order, checking health and queue drain between steps. Do not roll archive back while leaving an edge version that depends on the newer archive contract. Keep the external biometrics service compatible with whichever identity version remains active.
+5. **Do not automatically reverse database migrations.** Migrations through `0032` are part of the current schema; use a reviewed forward migration for any schema correction. In particular, retain additive `runner_referral_codes` across an edge rollback and preserve historical referral attributions. Never drop Neon tables, queues/DLQs, or R2 evidence/captures to “clean up” an incident.
+6. To disable paid checkout without a code rollback, set staging edge `PAYMENTS_REQUIRED="false"` and payments `PAYMENT_DISPATCHER="stub"` through the confirmed public TOML workflow, redeploy payments then edge, and mark paid scenarios not tested. To disable hybrid identity as well, select `FACE_VERIFIER="stub"` through that infrastructure-only workflow and redeploy identity; this removes hybrid-only public vars but is not a data-deletion procedure. Existing holds/refunds and retained captures still require reconciliation and honest completion.
+7. Re-run `bash infra/staging-check.sh --allow-stub` for infrastructure recovery, run reconciliation, and keep strict paid/hybrid go/no-go blocked until Flutterwave test configuration, hybrid identity, and all money checks pass again.
 
 If a deployment fails midway, keep the already-deployed archive, do not deploy an older edge over it as a first reflex, and use the failure output plus this rollback order to restore a compatible set. Record every action in the incident/session log.

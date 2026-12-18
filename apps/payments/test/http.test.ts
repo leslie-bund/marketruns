@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { NotificationTransition } from "@market-runs/proto";
 import { createPaymentsApp } from "../src/index.js";
-import { StubDispatcher, type DispatchTransferResult, type PaymentDispatcher } from "../src/dispatcher.js";
+import { StubDispatcher, type DispatchTransferRequest, type DispatchTransferResult, type PaymentDispatcher } from "../src/dispatcher.js";
 import { dispatchRow, type DispatchRow } from "../src/store.js";
 import {
   InMemoryDispatchStore,
@@ -100,6 +100,34 @@ describe("payments HTTP surface", () => {
     expect(view.status).toBe("sent");
     expect(view.providerRef).toMatch(/^stub:/);
     expect(view.attempts).toBe(2); // the failed attempt plus the replay
+  });
+
+  it("POST /dispatches/:id/replay passes a failed row's providerRef for provider-level retry", async () => {
+    const store = new InMemoryDispatchStore();
+    const request = sampleDispatchRequest();
+    const row = dispatchRow(request, 1);
+    await store.insertPending(row);
+    await store.recordResult(row.id, {
+      status: "failed",
+      providerRef: "flw:2251126",
+      failureReason: "DISBURSE FAILED",
+      retryable: false,
+    });
+    const seen: DispatchTransferRequest[] = [];
+    const dispatcher: PaymentDispatcher = {
+      async dispatchTransfer(input): Promise<DispatchTransferResult> {
+        seen.push(input);
+        return { status: "queued", providerRef: "flw:2251126" };
+      },
+    };
+    const app = createPaymentsApp(store, dispatcher, { settlements: new InMemorySettlementStore() });
+
+    const response = await app.fetch(new Request(`http://payments/dispatches/${row.id}/replay`, { method: "POST" }));
+
+    expect(response.status).toBe(200);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.existingProviderRef).toBe("flw:2251126");
+    expect((await store.byId(row.id))?.status).toBe("queued");
   });
 
   it("releases the run hold and notifies the buyer when replay recovers the last failed leg", async () => {

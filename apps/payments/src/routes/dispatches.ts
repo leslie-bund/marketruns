@@ -76,6 +76,7 @@ export function dispatchRoutes({ store, dispatcher, options }: PaymentsRouteDeps
     const result = await dispatcher.dispatchTransfer({
       idempotencyKey: row.idempotencyKey,
       ...(row.providerReference !== null ? { providerReference: row.providerReference } : {}),
+      ...(row.providerRef !== null ? { existingProviderRef: row.providerRef } : {}),
       recipient: { partyId: row.partyId, account: row.account },
       ...(row.account === "runner" && authorization.recipient
         ? { recipientSnapshot: authorization.recipient }

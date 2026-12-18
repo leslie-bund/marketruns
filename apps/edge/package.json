@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "ops:bootstrap-admin": "tsx src/ops-console/cli.ts bootstrap-admin",
+    "ops:repair-admin-credential": "tsx src/ops-console/cli.ts repair-admin-credential",
     "ops:seed-markets": "tsx src/ops-console/cli.ts seed-markets",
     "typecheck": "tsc --noEmit"
   },

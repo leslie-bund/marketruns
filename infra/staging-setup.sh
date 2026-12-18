@@ -296,7 +296,7 @@ hyperdrive_id_from_list() {
 
 run_wizard() {
 
-TOTAL_STAGES=15
+TOTAL_STAGES=16
 
 cd "$REPO_ROOT" || fail_setup "Run from the market-runs repository."
 mkdir -p "$(dirname "$ENV_FILE")"
@@ -352,15 +352,16 @@ ask_public_url ARCHIVE_PUBLIC_URL "Archive public HTTPS origin:"
 ask_public_url IDENTITY_PUBLIC_URL "Identity public HTTPS origin:"
 ask_public_url PAYMENTS_PUBLIC_URL "Payments public HTTPS origin:"
 ask_public_url NOTIFICATIONS_PUBLIC_URL "Notifications public HTTPS origin:"
+ask_public_url MUSTER_PUBLIC_URL "Muster operator app public HTTPS origin (Vercel):"
 if ! node -e '
   const origins = process.argv.slice(1).map((value) => new URL(value).origin);
   process.exit(new Set(origins).size === origins.length ? 0 : 1);
-' "$EDGE_PUBLIC_URL" "$OPS_DASHBOARD_URL" "$ARCHIVE_PUBLIC_URL" "$IDENTITY_PUBLIC_URL" "$PAYMENTS_PUBLIC_URL" "$NOTIFICATIONS_PUBLIC_URL"; then
-  fail_setup "The five Worker origins and dedicated ops dashboard origin must be distinct."
+' "$EDGE_PUBLIC_URL" "$OPS_DASHBOARD_URL" "$ARCHIVE_PUBLIC_URL" "$IDENTITY_PUBLIC_URL" "$PAYMENTS_PUBLIC_URL" "$NOTIFICATIONS_PUBLIC_URL" "$MUSTER_PUBLIC_URL"; then
+  fail_setup "The five Worker origins, dedicated ops dashboard origin, and Muster app origin must be distinct."
 fi
 ask RESEND_FROM_EMAIL "Verified Resend sender (for example: Market Runs <staging@your-domain>):"
 [[ -n "$RESEND_FROM_EMAIL" ]] || fail_setup "RESEND_FROM_EMAIL is required."
-for key in EDGE_PUBLIC_URL OPS_DASHBOARD_URL ARCHIVE_PUBLIC_URL IDENTITY_PUBLIC_URL PAYMENTS_PUBLIC_URL NOTIFICATIONS_PUBLIC_URL RESEND_FROM_EMAIL; do
+for key in EDGE_PUBLIC_URL OPS_DASHBOARD_URL ARCHIVE_PUBLIC_URL IDENTITY_PUBLIC_URL PAYMENTS_PUBLIC_URL NOTIFICATIONS_PUBLIC_URL MUSTER_PUBLIC_URL RESEND_FROM_EMAIL; do
   write_env "$key" "${!key}"
 done
 write_env OPS_BASE_URL "$EDGE_PUBLIC_URL"
@@ -497,7 +498,7 @@ fi
 
 stage "Public staging TOML updates"
 say "Only public [env.staging] values and resource IDs will change in five wrangler.*.toml files."
-say "The update sets OPS_BASE_URL, disables staging OSRM, and applies the selected $FACE_VERIFIER identity mode."
+say "The update sets OPS_BASE_URL, disables staging OSRM, wires Muster participant-auth URLs, and applies the selected $FACE_VERIFIER identity mode."
 if ! confirm "Apply these tracked public TOML updates now?"; then
   SKIPPED+=("Public staging TOML updates; placeholders intentionally preserved")
   warn "Skipped: no tracked TOML was changed. Re-run when ready to continue."
@@ -506,7 +507,7 @@ if ! confirm "Apply these tracked public TOML updates now?"; then
 fi
 EDGE_PUBLIC_URL="$EDGE_PUBLIC_URL" OPS_DASHBOARD_URL="$OPS_DASHBOARD_URL" ARCHIVE_PUBLIC_URL="$ARCHIVE_PUBLIC_URL" \
 IDENTITY_PUBLIC_URL="$IDENTITY_PUBLIC_URL" PAYMENTS_PUBLIC_URL="$PAYMENTS_PUBLIC_URL" \
-NOTIFICATIONS_PUBLIC_URL="$NOTIFICATIONS_PUBLIC_URL" RESEND_FROM_EMAIL="$RESEND_FROM_EMAIL" \
+NOTIFICATIONS_PUBLIC_URL="$NOTIFICATIONS_PUBLIC_URL" MUSTER_PUBLIC_URL="$MUSTER_PUBLIC_URL" RESEND_FROM_EMAIL="$RESEND_FROM_EMAIL" \
 HYPERDRIVE_ID="$HYPERDRIVE_ID" \
 PAYMENT_DISPATCHER="$PAYMENT_DISPATCHER" FACE_VERIFIER="$FACE_VERIFIER" \
 SMILEID_ENV="${SMILEID_ENV:-}" SMILE_ID_ENV_MODE="${SMILE_ID_ENV_MODE:-}" SMILEID_CALLBACK_URL="${SMILEID_CALLBACK_URL:-}" \
@@ -528,13 +529,25 @@ printf '%s' "$IDENTITY_ENCRYPTION_KEY" | node -e '
     try { if (Buffer.from(value, "base64").length !== 32) process.exit(1); } catch { process.exit(1); }
   });
 ' || fail_setup "IDENTITY_ENCRYPTION_KEY must decode to exactly 32 bytes."
+capture_secret CUSTODY_CHALLENGE_SECRET "CUSTODY_CHALLENGE_SECRET (32+ characters):"
+[[ ${#CUSTODY_CHALLENGE_SECRET} -ge 32 ]] || fail_setup "CUSTODY_CHALLENGE_SECRET must contain at least 32 characters."
+capture_secret MUSTER_INTERNAL_TOKEN "MUSTER_INTERNAL_TOKEN (32+ characters; same as Muster MUSTER_EDGE_SHARED_SECRET):"
+[[ ${#MUSTER_INTERNAL_TOKEN} -ge 32 ]] || fail_setup "MUSTER_INTERNAL_TOKEN must contain at least 32 characters."
+capture_secret RECOMMERCE_INTERNAL_TOKEN "RECOMMERCE_INTERNAL_TOKEN (32+ characters):"
+[[ ${#RECOMMERCE_INTERNAL_TOKEN} -ge 32 ]] || fail_setup "RECOMMERCE_INTERNAL_TOKEN must contain at least 32 characters."
+capture_secret PARTICIPANT_AUTH_SECRET "PARTICIPANT_AUTH_SECRET (32+ characters):"
+[[ ${#PARTICIPANT_AUTH_SECRET} -ge 32 ]] || fail_setup "PARTICIPANT_AUTH_SECRET must contain at least 32 characters."
 put_secret edge OPS_AUTH_SECRET "$OPS_AUTH_SECRET"
 put_secret edge ID_DOCUMENT_HMAC_SECRET "$ID_DOCUMENT_HMAC_SECRET"
 put_secret edge IDENTITY_SESSION_SECRET "$IDENTITY_SESSION_SECRET"
 put_secret edge IDENTITY_INTERNAL_TOKEN "$IDENTITY_INTERNAL_TOKEN"
+put_secret edge CUSTODY_CHALLENGE_SECRET "$CUSTODY_CHALLENGE_SECRET"
+put_secret edge MUSTER_INTERNAL_TOKEN "$MUSTER_INTERNAL_TOKEN"
+put_secret edge RECOMMERCE_INTERNAL_TOKEN "$RECOMMERCE_INTERNAL_TOKEN"
 put_secret identity IDENTITY_SESSION_SECRET "$IDENTITY_SESSION_SECRET"
 put_secret identity IDENTITY_INTERNAL_TOKEN "$IDENTITY_INTERNAL_TOKEN"
 put_secret identity IDENTITY_ENCRYPTION_KEY "$IDENTITY_ENCRYPTION_KEY"
+put_secret identity PARTICIPANT_AUTH_SECRET "$PARTICIPANT_AUTH_SECRET"
 if [[ "$FACE_VERIFIER" == hybrid ]]; then
   put_secret identity SMILEID_PARTNER_ID "$SMILEID_PARTNER_ID"
   put_secret identity SMILEID_API_KEY "$SMILEID_API_KEY"
@@ -543,6 +556,7 @@ fi
 
 stage "Archive, notifications, and payments service auth"
 say "Each token is shared only between edge and its owning Worker."
+say "Identity's participant-auth email webhook uses the same NOTIFICATION_INTERNAL_TOKEN."
 capture_secret ARCHIVE_INTERNAL_TOKEN "ARCHIVE_INTERNAL_TOKEN:"
 capture_secret NOTIFICATION_INTERNAL_TOKEN "NOTIFICATION_INTERNAL_TOKEN:"
 capture_secret PAYMENTS_INTERNAL_TOKEN "PAYMENTS_INTERNAL_TOKEN:"
@@ -550,6 +564,9 @@ put_secret edge ARCHIVE_INTERNAL_TOKEN "$ARCHIVE_INTERNAL_TOKEN"
 put_secret archive ARCHIVE_INTERNAL_TOKEN "$ARCHIVE_INTERNAL_TOKEN"
 put_secret edge NOTIFICATION_INTERNAL_TOKEN "$NOTIFICATION_INTERNAL_TOKEN"
 put_secret notifications NOTIFICATION_INTERNAL_TOKEN "$NOTIFICATION_INTERNAL_TOKEN"
+participation_email_url="$NOTIFICATIONS_PUBLIC_URL/internal/participant-auth/email"
+write_env PARTICIPANT_AUTH_EMAIL_WEBHOOK_URL "$participation_email_url"
+put_secret identity PARTICIPANT_AUTH_EMAIL_WEBHOOK_TOKEN "$NOTIFICATION_INTERNAL_TOKEN"
 put_secret edge PAYMENTS_INTERNAL_TOKEN "$PAYMENTS_INTERNAL_TOKEN"
 put_secret payments PAYMENTS_INTERNAL_TOKEN "$PAYMENTS_INTERNAL_TOKEN"
 
@@ -620,10 +637,10 @@ fi
 
 stage "Archive-first deployment (ADR-0029)"
 say "Prerequisite: the external biometrics service is already healthy; this wizard does not deploy it."
-say "Worker order: archive → identity → payments → notifications → edge. The archive producer lands before edge."
+say "Worker order: archive → notifications → identity → payments → edge. The archive producer lands before edge; notifications lands before identity so participant-auth email webhooks are ready."
 say "Routes must already map the captured public origins to these staging Workers."
 if confirm "Deploy the five staging Workers in archive-first order now?"; then
-  for worker in archive identity payments notifications edge; do
+  for worker in archive notifications identity payments edge; do
     say "Deploying $worker…"
     "${WRANGLER[@]}" deploy --config "$REPO_ROOT/infra/wrangler.$worker.toml" --env staging || fail_setup "$worker deployment failed; use the runbook rollback procedure."
   done
@@ -631,6 +648,21 @@ else
   SKIPPED+=("Five-worker archive-first deployment")
   warn "Deployment skipped. Use docs/runbooks/staging-deployment.md when ready."
 fi
+
+stage "Muster operator BFF (Vercel)"
+say "Muster is a separate Next.js app deployed to Vercel, not a Cloudflare Worker."
+say "Muster production env: IDENTITY_URL=$IDENTITY_PUBLIC_URL, EDGE_API_URL=$EDGE_PUBLIC_URL, MUSTER_PUBLIC_URL=$MUSTER_PUBLIC_URL."
+say "Set MUSTER_EDGE_SHARED_SECRET on Vercel to the captured edge MUSTER_INTERNAL_TOKEN; never expose it to the browser."
+say "Identity uses $MUSTER_PUBLIC_URL for magic-link/invitation URLs and trusted origins; Google/Apple OAuth credentials stay unset until available."
+step "From apps/muster, create/link the Vercel project, add the four production env vars, and run: vercel --prod --yes"
+step "Full deployment steps are in docs/runbooks/staging-deployment.md §9."
+if curl --fail --silent --show-error --max-time 15 --output /dev/null "$MUSTER_PUBLIC_URL/healthz"; then
+  say "✓ Muster health endpoint is reachable at $MUSTER_PUBLIC_URL/healthz"
+else
+  SKIPPED+=("Muster Vercel deployment at $MUSTER_PUBLIC_URL (docs/runbooks/staging-deployment.md §9)")
+  warn "Muster is not yet reachable at $MUSTER_PUBLIC_URL/healthz; strict go/no-go will fail until it is deployed."
+fi
+pause "Continue to strict go/no-go."
 
 stage "Executable go/no-go and reconciliation"
 say "The checker validates resources, secret names, exact current journal and ADR/expired-mode/referral schema, market/admin, health, auth, and money tie-out."

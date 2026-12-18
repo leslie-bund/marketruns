@@ -199,7 +199,7 @@ describe("fulfillment Settlement payment authority", () => {
     const durable = authorization();
     const settlements = storeFor(durable);
     const dispatches = new InMemoryDispatchStore();
-    const failedApp = createPaymentsApp(dispatches, new RecordingDispatcher({ status: "failed", failureReason: "temporary", retryable: false }), {
+    const failedApp = createPaymentsApp(dispatches, new RecordingDispatcher({ status: "failed", providerRef: "flw:2251126", failureReason: "temporary", retryable: false }), {
       settlements: new InMemorySettlementStore([]),
       fulfillmentSettlements: settlements,
     });
@@ -214,6 +214,7 @@ describe("fulfillment Settlement payment authority", () => {
 
     expect(response.status).toBe(200);
     expect(dispatcher.calls).toHaveLength(1);
+    expect(dispatcher.calls[0]?.existingProviderRef).toBe("flw:2251126");
     expect([...dispatches.rows.values()][0]).toMatchObject({ attempts: 2, status: "sent", providerRef: "provider:replayed" });
     expect(settlements.updates.at(-1)).toMatchObject({ status: "sent", providerRef: "provider:replayed" });
   });

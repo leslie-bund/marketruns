@@ -197,6 +197,88 @@ describe("Run-scoped Runner recipient snapshots", () => {
   });
 });
 
+describe("FlutterwaveDispatcher failed-transfer replay", () => {
+  const existingProviderRef = `${PROVIDER_REF_PREFIX}2251126`;
+
+  it("checks the existing transfer and retries that same id via POST /v3/transfers/:id/retries", async () => {
+    const { calls, fetchImpl } = fetchQueue([
+      () => ({
+        body: {
+          status: "success",
+          data: transferData("FAILED", {
+            id: 2251126,
+            amount: 1650,
+            complete_message: "DISBURSE FAILED: Insufficient funds in customer wallet",
+          }),
+        },
+      }),
+      () => ({
+        body: {
+          status: "success",
+          message: "Transfer retry attempt queued.",
+          data: transferData("NEW", { id: 2251126, reference: `${providerReference}_RETRY_2` }),
+        },
+      }),
+    ]);
+    const dispatcher = new FlutterwaveDispatcher(config, new DevRecipientResolver(), fetchImpl);
+    const result = await dispatcher.dispatchTransfer({ ...request, existingProviderRef });
+
+    expect(calls.map((call) => call.url)).toEqual([
+      "https://api.flutterwave.com/v3/transfers/2251126",
+      "https://api.flutterwave.com/v3/transfers/2251126/retries",
+    ]);
+    expect(calls[0]?.init?.method).toBeUndefined(); // GET current state
+    expect(calls[1]?.init?.method).toBe("POST");
+    expect((calls[1]?.init?.headers as Record<string, string>).authorization).toBe("Bearer FLWSECK_TEST-mock-X");
+    expect(result.status).toBe("queued");
+    expect(result.providerRef).toBe(existingProviderRef);
+    expect(result.providerReference).toBe(providerReference);
+  });
+
+  it.each([
+    ["SUCCESSFUL", "completed"],
+    ["PENDING", "sent"],
+    ["NEW", "queued"],
+  ] as const)("never retries an existing transfer already in provider state %s", async (providerStatus, ours) => {
+    const { calls, fetchImpl } = fetchQueue([
+      () => ({ body: { status: "success", data: transferData(providerStatus, { id: 2251126 }) } }),
+    ]);
+    const dispatcher = new FlutterwaveDispatcher(config, new DevRecipientResolver(), fetchImpl);
+    const result = await dispatcher.dispatchTransfer({ ...request, existingProviderRef });
+
+    expect(calls).toHaveLength(1);
+    expect(result.status).toBe(ours);
+    expect(result.providerRef).toBe(existingProviderRef);
+  });
+
+  it("refuses to retry when the provider transfer amount disagrees with the durable dispatch", async () => {
+    const { calls, fetchImpl } = fetchQueue([
+      () => ({ body: { status: "success", data: transferData("FAILED", { id: 2251126, amount: 999 }) } }),
+    ]);
+    const dispatcher = new FlutterwaveDispatcher(config, new DevRecipientResolver(), fetchImpl);
+    const result = await dispatcher.dispatchTransfer({ ...request, existingProviderRef });
+
+    expect(calls).toHaveLength(1);
+    expect(result.status).toBe("failed");
+    expect(result.failureReason).toMatch(/provider-transfer-amount-mismatch/);
+    expect(result.retryable).toBe(false);
+  });
+
+  it("reports a rejected retry honestly without creating a replacement transfer", async () => {
+    const { calls, fetchImpl } = fetchQueue([
+      () => ({ body: { status: "success", data: transferData("FAILED", { id: 2251126 }) } }),
+      () => ({ status: 400, body: { status: "error", message: "Transfer cannot be retried", data: null } }),
+    ]);
+    const dispatcher = new FlutterwaveDispatcher(config, new DevRecipientResolver(), fetchImpl);
+    const result = await dispatcher.dispatchTransfer({ ...request, existingProviderRef });
+
+    expect(calls).toHaveLength(2);
+    expect(result.status).toBe("failed");
+    expect(result.failureReason).toBe("Transfer cannot be retried");
+    expect(result.retryable).toBe(false);
+  });
+});
+
 describe("FlutterwaveDispatcher status mapping", () => {
   it.each([
     ["NEW", "queued"],

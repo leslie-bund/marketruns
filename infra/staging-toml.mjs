@@ -18,6 +18,7 @@ const required = [
   "IDENTITY_PUBLIC_URL",
   "PAYMENTS_PUBLIC_URL",
   "NOTIFICATIONS_PUBLIC_URL",
+  "MUSTER_PUBLIC_URL",
   "RESEND_FROM_EMAIL",
   "HYPERDRIVE_ID",
   "PAYMENT_DISPATCHER",
@@ -57,10 +58,11 @@ const workerOriginNames = [
   "IDENTITY_PUBLIC_URL",
   "PAYMENTS_PUBLIC_URL",
   "NOTIFICATIONS_PUBLIC_URL",
+  "MUSTER_PUBLIC_URL",
 ];
 const workerOrigins = workerOriginNames.map((name) => httpsUrl(name, { originOnly: true }).origin);
 if (new Set(workerOrigins).size !== workerOrigins.length) {
-  throw new Error("The five Worker origins and dedicated ops dashboard origin must be distinct");
+  throw new Error("The five Worker origins, dedicated ops dashboard origin, and Muster origin must be distinct");
 }
 if (process.env.FACE_VERIFIER === "hybrid") {
   for (const name of [
@@ -139,6 +141,22 @@ function ensureIdentityStaging(text) {
   text = setKey(text, "[env.staging]", "name", "market-runs-identity-staging");
   text = setKey(text, "[env.staging.vars]", "IDENTITY_ENV", "staging");
   text = setKey(text, "[env.staging.vars]", "FACE_VERIFIER", process.env.FACE_VERIFIER);
+  text = setKey(text, "[env.staging.vars]", "PARTICIPANT_AUTH_ENABLED", "true");
+  text = setKey(text, "[env.staging.vars]", "PARTICIPANT_AUTH_BASE_URL", process.env.MUSTER_PUBLIC_URL);
+  text = setKey(text, "[env.staging.vars]", "PARTICIPANT_AUTH_TRUSTED_ORIGINS", process.env.MUSTER_PUBLIC_URL);
+  text = setKey(
+    text,
+    "[env.staging.vars]",
+    "PARTICIPANT_AUTH_EMAIL_WEBHOOK_URL",
+    `${process.env.NOTIFICATIONS_PUBLIC_URL}/internal/participant-auth/email`,
+  );
+  text = setKey(
+    text,
+    "[env.staging.vars]",
+    "PARTICIPANT_AUTH_NATIVE_CALLBACK_BASE_URL",
+    `${process.env.EDGE_PUBLIC_URL}/participant-auth/native/callback`,
+  );
+  text = setKey(text, "[env.staging.vars]", "PARTICIPANT_AUTH_NATIVE_REDIRECT_URIS", "marketruns://auth/callback");
   const hybridKeys = [
     "SMILEID_ENV",
     "SMILE_ID_ENV_MODE",
@@ -247,6 +265,24 @@ function check() {
 
   expectKey(files.identity.text, "[env.staging.vars]", "IDENTITY_ENV", "staging", failures);
   expectKey(files.identity.text, "[env.staging.vars]", "FACE_VERIFIER", process.env.FACE_VERIFIER, failures);
+  expectKey(files.identity.text, "[env.staging.vars]", "PARTICIPANT_AUTH_ENABLED", "true", failures);
+  expectKey(files.identity.text, "[env.staging.vars]", "PARTICIPANT_AUTH_BASE_URL", process.env.MUSTER_PUBLIC_URL, failures);
+  expectKey(files.identity.text, "[env.staging.vars]", "PARTICIPANT_AUTH_TRUSTED_ORIGINS", process.env.MUSTER_PUBLIC_URL, failures);
+  expectKey(
+    files.identity.text,
+    "[env.staging.vars]",
+    "PARTICIPANT_AUTH_EMAIL_WEBHOOK_URL",
+    `${process.env.NOTIFICATIONS_PUBLIC_URL}/internal/participant-auth/email`,
+    failures,
+  );
+  expectKey(
+    files.identity.text,
+    "[env.staging.vars]",
+    "PARTICIPANT_AUTH_NATIVE_CALLBACK_BASE_URL",
+    `${process.env.EDGE_PUBLIC_URL}/participant-auth/native/callback`,
+    failures,
+  );
+  expectKey(files.identity.text, "[env.staging.vars]", "PARTICIPANT_AUTH_NATIVE_REDIRECT_URIS", "marketruns://auth/callback", failures);
   if (process.env.FACE_VERIFIER === "hybrid") {
     expectKey(files.identity.text, "[env.staging.vars]", "BIOMETRICS_LOG_SCORES", "true", failures);
     expectKey(files.identity.text, "[env.staging.vars]", "BIOMETRICS_DIAGNOSTICS", "true", failures);

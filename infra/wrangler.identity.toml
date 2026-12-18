@@ -62,6 +62,12 @@ BIOMETRICS_LOG_SCORES = "true"
 BIOMETRICS_DIAGNOSTICS = "true"
 SMILEID_ENV = "sandbox"
 SMILE_ID_ENV_MODE = "sandbox"
+PARTICIPANT_AUTH_ENABLED = "true"
+PARTICIPANT_AUTH_BASE_URL = "https://market-runs-muster-staging.vercel.app"
+PARTICIPANT_AUTH_TRUSTED_ORIGINS = "https://market-runs-muster-staging.vercel.app"
+PARTICIPANT_AUTH_EMAIL_WEBHOOK_URL = "https://market-runs-notifications-staging.leslie-bund.workers.dev/internal/participant-auth/email"
+PARTICIPANT_AUTH_NATIVE_CALLBACK_BASE_URL = "https://market-runs-edge-staging.leslie-bund.workers.dev/participant-auth/native/callback"
+PARTICIPANT_AUTH_NATIVE_REDIRECT_URIS = "marketruns://auth/callback"
 
 [[env.staging.r2_buckets]]
 binding = "IDENTITY_CAPTURES"

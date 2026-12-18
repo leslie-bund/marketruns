@@ -40,6 +40,8 @@ export default {
       return await createNotificationsHttpApp(new DrizzleNotificationStore(db), {
         internalToken: env.NOTIFICATION_INTERNAL_TOKEN,
         allowHeaderAuth: env.ALLOW_HEADER_AUTH === "true",
+        resendApiKey: env.RESEND_API_KEY,
+        resendFromEmail: env.RESEND_FROM_EMAIL,
       }).fetch(request, env);
     } finally {
       await client.end();

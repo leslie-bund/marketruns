@@ -185,7 +185,7 @@ if [ -n "${FACE_VERIFIER:-}" ]; then
   nohup npx wrangler dev --config infra/wrangler.identity.toml --port 8789 \
     --var DATABASE_URL:"${DATABASE_URL:-postgres://postgres:postgres@localhost:54322/market_runs}" \
     --var PARTICIPANT_AUTH_ENABLED:"${PARTICIPANT_AUTH_ENABLED:-true}" \
-    --var PARTICIPANT_AUTH_BASE_URL:"${PARTICIPANT_AUTH_BASE_URL:-http://localhost:8789}" \
+    --var PARTICIPANT_AUTH_BASE_URL:"${PARTICIPANT_AUTH_BASE_URL:-http://localhost:8796}" \
     --var PARTICIPANT_AUTH_SECRET:"${PARTICIPANT_AUTH_SECRET:-market-runs-local-participant-auth-secret-32chars}" \
     --var PARTICIPANT_AUTH_TRUSTED_ORIGINS:"${PARTICIPANT_AUTH_TRUSTED_ORIGINS:-http://localhost:8796}" \
     --var "FACE_VERIFIER:${FACE_VERIFIER}" \
@@ -194,7 +194,7 @@ else
   nohup npx wrangler dev --config infra/wrangler.identity.toml --port 8789 \
     --var DATABASE_URL:"${DATABASE_URL:-postgres://postgres:postgres@localhost:54322/market_runs}" \
     --var PARTICIPANT_AUTH_ENABLED:"${PARTICIPANT_AUTH_ENABLED:-true}" \
-    --var PARTICIPANT_AUTH_BASE_URL:"${PARTICIPANT_AUTH_BASE_URL:-http://localhost:8789}" \
+    --var PARTICIPANT_AUTH_BASE_URL:"${PARTICIPANT_AUTH_BASE_URL:-http://localhost:8796}" \
     --var PARTICIPANT_AUTH_SECRET:"${PARTICIPANT_AUTH_SECRET:-market-runs-local-participant-auth-secret-32chars}" \
     --var PARTICIPANT_AUTH_TRUSTED_ORIGINS:"${PARTICIPANT_AUTH_TRUSTED_ORIGINS:-http://localhost:8796}" \
     > .dev-logs/identity.log 2>&1 &
@@ -233,7 +233,9 @@ wait_http http://localhost:8791 || exit 1
 echo "notifications ready"
 
 wait_port_free 8796
-nohup env EDGE_API_URL=http://localhost:8787/operator/logistics \
+nohup env EDGE_API_URL=http://localhost:8787 \
+  IDENTITY_URL=http://localhost:8789 \
+  MUSTER_PUBLIC_URL=http://localhost:8796 \
   MUSTER_EDGE_SHARED_SECRET="${MUSTER_INTERNAL_TOKEN:-market-runs-dev-muster-internal-32chars}" \
   pnpm --filter @market-runs/muster dev > .dev-logs/muster.log 2>&1 &
 echo $! >> "$PIDFILE"

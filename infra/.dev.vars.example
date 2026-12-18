@@ -65,10 +65,10 @@
 # Participant credential auth and Muster Organizations (ADR-0043). Keep disabled
 # until the new auth tables are migrated and real secrets are configured.
 # PARTICIPANT_AUTH_ENABLED=true
-# PARTICIPANT_AUTH_BASE_URL=http://localhost:8789
+# PARTICIPANT_AUTH_BASE_URL=http://localhost:8796
 # PARTICIPANT_AUTH_SECRET=replace-with-a-random-secret-of-at-least-32-characters
 # PARTICIPANT_AUTH_TRUSTED_ORIGINS=http://localhost:8796
-# PARTICIPANT_AUTH_EMAIL_WEBHOOK_URL=
+# PARTICIPANT_AUTH_EMAIL_WEBHOOK_URL=http://localhost:8791/internal/participant-auth/email
 # PARTICIPANT_AUTH_EMAIL_WEBHOOK_TOKEN=
 # PARTICIPANT_AUTH_GOOGLE_CLIENT_ID=
 # PARTICIPANT_AUTH_GOOGLE_CLIENT_SECRET=

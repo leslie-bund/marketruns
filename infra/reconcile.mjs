@@ -116,10 +116,20 @@ infra/.dev.vars is loaded when present; existing shell env wins.`);
 
 /** postgres.js returns bigint columns as BigInt (types option below); kobo fits safely in Number here. */
 const kobo = (value) => Number(value ?? 0);
-const bareReference = (reference) =>
-  reference.endsWith(TEST_MODE_SUCCESS_SUFFIX)
-    ? reference.slice(0, -TEST_MODE_SUCCESS_SUFFIX.length)
-    : reference;
+/** Flutterwave appends `_RETRY_<n>` to a transfer reference when an existing failed transfer is retried. */
+const RETRY_REFERENCE_SUFFIX = /_RETRY_\d+$/;
+const bareReference = (reference) => {
+  let normalized = reference;
+  // Provider test-mode accelerator suffixes and retry suffixes can stack.
+  for (;;) {
+    const withoutSuccess = normalized.endsWith(TEST_MODE_SUCCESS_SUFFIX)
+      ? normalized.slice(0, -TEST_MODE_SUCCESS_SUFFIX.length)
+      : normalized;
+    const withoutRetry = withoutSuccess.replace(RETRY_REFERENCE_SUFFIX, "");
+    if (withoutRetry === normalized) return normalized;
+    normalized = withoutRetry;
+  }
+};
 const minutesAgo = (date) => (Date.now() - date.getTime()) / 60_000;
 const hoursAgo = (date) => (Date.now() - date.getTime()) / 3_600_000;
 
@@ -645,8 +655,22 @@ async function checkVendor(sql, opts, dispatches, holds, secretKey) {
   // with the same amount. WARN-level — checkout already verified server-side.
   const txById = new Map(transactions.map((t) => [String(t.id), t]));
   let holdsMatched = 0;
+  let holdsVerifiedDirectly = 0;
   for (const h of holds) {
-    const tx = txById.get(String(h.provider_tx_id));
+    let tx = txById.get(String(h.provider_tx_id));
+    if (!tx && h.provider_tx_id !== null && h.provider_tx_id !== undefined && String(h.provider_tx_id) !== "") {
+      // The paginated transaction list can omit older collections. Verify the
+      // persisted provider transaction id directly before warning.
+      try {
+        const body = await get(`/v3/transactions/${encodeURIComponent(String(h.provider_tx_id))}/verify`);
+        if (body.data && String(body.data.id ?? "") === String(h.provider_tx_id)) {
+          tx = body.data;
+          holdsVerifiedDirectly += 1;
+        }
+      } catch {
+        // Verification unavailable/unknown — fall through to the warning below.
+      }
+    }
     if (!tx) {
       warn(check, "payment_holds", h.id, { providerTxId: h.provider_tx_id, amountKobo: kobo(h.amount_kobo) },
         "hold's provider transaction not found in recent transactions — may be older than the fetched pages");
@@ -667,6 +691,7 @@ async function checkVendor(sql, opts, dispatches, holds, secretKey) {
     providerBaselineExcluded,
     transactionsFetched: transactions.length,
     holdsMatched,
+    holdsVerifiedDirectly,
   };
   return check;
 }

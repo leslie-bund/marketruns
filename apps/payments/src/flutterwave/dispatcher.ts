@@ -21,6 +21,7 @@ import type { FlutterwaveConfig } from "./config.js";
  *   → envelope { status: "success", data: { id, status, reference, … } }
  *   GET {base}/v3/transfers/:id            — poll one transfer
  *   GET {base}/v3/transfers?reference=<r>  — look a transfer up by our reference
+ *   POST {base}/v3/transfers/:id/retries   — retry an existing FAILED transfer (ops replay)
  *
  * Status mapping (honest — acceptance is not settlement):
  *   provider NEW        → queued    (accepted, not yet on the rails)
@@ -83,6 +84,7 @@ const TransferDataSchema = z.object({
   id: z.union([z.number(), z.string()]),
   status: z.string().optional(),
   reference: z.string().optional(),
+  amount: z.union([z.number(), z.string()]).optional(),
   complete_message: z.string().nullable().optional(),
 });
 
@@ -145,11 +147,93 @@ export class FlutterwaveDispatcher implements PaymentDispatcher, TransferStatusL
     // The alias is deterministic; rows created by the consumer carry it from
     // insert, while legacy rows derive the same value here on replay.
     const providerReference = request.providerReference ?? (await providerReferenceFor(request.idempotencyKey));
-    const result = await this.dispatchWithReference(request, providerReference);
+    const existingProviderRef = request.existingProviderRef;
+    const result =
+      existingProviderRef !== undefined && existingProviderRef.startsWith(PROVIDER_REF_PREFIX)
+        ? await this.retryExistingTransfer(request, existingProviderRef, providerReference)
+        : await this.dispatchWithReference(request, providerReference);
     // Always echo the alias so recordResult can persist it even for legacy
     // rows (and even when the provider rejected the transfer before creating
     // anything).
     return { ...result, providerReference };
+  }
+
+  /**
+   * Operator replay of a provider-terminal failed transfer: check its current
+   * state first (never retry something that already succeeded), then ask the
+   * provider to retry that SAME transfer id. No new transfer/charge is created.
+   */
+  private async retryExistingTransfer(
+    request: DispatchTransferRequest,
+    existingProviderRef: string,
+    providerReference: string,
+  ): Promise<DispatchTransferResult> {
+    const id = existingProviderRef.slice(PROVIDER_REF_PREFIX.length);
+    if (id === "") return this.dispatchWithReference(request, providerReference);
+
+    let currentResponse: Response;
+    try {
+      currentResponse = await this.fetchImpl(`${this.config.baseUrl}/v3/transfers/${encodeURIComponent(id)}`, {
+        headers: { authorization: `Bearer ${this.config.secretKey}` },
+      });
+    } catch (error) {
+      return { status: "failed", failureReason: `provider-unreachable: ${String(error)}`, retryable: true };
+    }
+    const currentEnvelope = EnvelopeSchema.safeParse(await readJson(currentResponse));
+    const currentTransfer = currentEnvelope.success && currentEnvelope.data.status === "success"
+      ? TransferDataSchema.safeParse(currentEnvelope.data.data)
+      : null;
+    if (!currentTransfer?.success) {
+      // The persisted provider id could not be resolved; fall back to the
+      // idempotent create/reference-collapse path so the provider alias still
+      // prevents a second payout.
+      return this.dispatchWithReference(request, providerReference);
+    }
+    const mappedCurrent = mapProviderTransfer(currentTransfer.data);
+    if (mappedCurrent.status !== "failed") return mappedCurrent;
+    if (currentTransfer.data.amount !== undefined) {
+      const existingKobo = Math.round(Number(currentTransfer.data.amount) * KOBO_PER_NAIRA);
+      if (!Number.isFinite(existingKobo) || existingKobo !== request.amountKobo) {
+        return {
+          status: "failed",
+          failureReason: `provider-transfer-amount-mismatch: ${existingProviderRef} is ${existingKobo} kobo, dispatch is ${request.amountKobo}`,
+          retryable: false,
+        };
+      }
+    }
+
+    let retryResponse: Response;
+    try {
+      retryResponse = await this.fetchImpl(
+        `${this.config.baseUrl}/v3/transfers/${encodeURIComponent(id)}/retries`,
+        {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${this.config.secretKey}`,
+            "content-type": "application/json",
+          },
+        },
+      );
+    } catch (error) {
+      return { status: "failed", failureReason: `provider-unreachable: ${String(error)}`, retryable: true };
+    }
+    const retryEnvelope = EnvelopeSchema.safeParse(await readJson(retryResponse));
+    if (!retryEnvelope.success) {
+      return {
+        status: "failed",
+        failureReason: `provider-response-unparseable: HTTP ${retryResponse.status}`,
+        retryable: retryResponse.status < 400 || retryableHttpStatus(retryResponse.status),
+      };
+    }
+    if (retryEnvelope.data.status !== "success") {
+      const message = retryEnvelope.data.message ?? `HTTP ${retryResponse.status}`;
+      return { status: "failed", failureReason: message, retryable: retryableHttpStatus(retryResponse.status) };
+    }
+    const retried = TransferDataSchema.safeParse(retryEnvelope.data.data);
+    if (!retried.success) {
+      return { status: "failed", failureReason: "provider-response-missing-transfer", retryable: true };
+    }
+    return mapProviderTransfer(retried.data);
   }
 
   private async dispatchWithReference(
