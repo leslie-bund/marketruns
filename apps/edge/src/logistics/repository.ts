@@ -58,6 +58,22 @@ export interface OperatorScope {
   role: "owner" | "manager" | "receiver" | "dispatcher" | "viewer";
 }
 
+export interface OperatorPointView {
+  id: string;
+  name: string;
+  kind: string;
+  operationalState: string;
+  marketIds: string[];
+}
+
+export interface PointOrganizationBinding {
+  pointId: string;
+  organizationId: string;
+  name: string;
+  kind: string;
+  alreadyBound: boolean;
+}
+
 export interface PointWrite {
   id: string;
   kind: "sortation" | "consolidation";
@@ -221,6 +237,7 @@ export interface LogisticsRepository {
   rehearsalProvisioning(input: RehearsalProvisioningRequest): Promise<RehearsalProvisioningChecklist>;
   listPoints(now: number): Promise<Array<Record<string, unknown>>>;
   savePoint(actor: OpsActor, point: PointWrite, now: number): Promise<Record<string, unknown>>;
+  bindPointToOrganization(actor: OpsActor, pointId: string, organizationId: string, now: number): Promise<PointOrganizationBinding>;
   commandPoint(actor: OpsActor, pointId: string, command: PointStateCommand, now: number): Promise<Record<string, unknown>>;
   closePoint(actor: OpsActor, pointId: string, now: number): Promise<void>;
   listRoutes(now: number): Promise<Array<Record<string, unknown>>>;
@@ -245,6 +262,7 @@ export interface LogisticsRepository {
   declineRunnerOffer(actor: RunnerActor, offerId: string, now: number): Promise<Record<string, unknown>>;
   buyerDeliveryGroup(buyerId: string, deliveryGroupId: string): Promise<BuyerFulfillmentProjection>;
   resolveOperatorScope(userId: string, organizationId: string, pointId: string): Promise<OperatorScope>;
+  listOperatorPoints(userId: string, organizationId: string): Promise<OperatorPointView[]>;
   operatorDashboard(scope: OperatorScope, pointId: string, now: number): Promise<Record<string, unknown>>;
   operatorIncomingCarts(scope: OperatorScope, pointId: string): Promise<Array<Record<string, unknown>>>;
   operatorInventory(scope: OperatorScope, pointId: string): Promise<Record<string, unknown>>;
@@ -485,6 +503,45 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
       });
       return { id: text(saved.id) };
     }).then(async () => (await this.listPoints(now)).find((candidate) => candidate.id === point.id)!);
+  }
+
+  async bindPointToOrganization(actor: OpsActor, pointId: string, organizationId: string, now: number) {
+    return this.db.transaction(async (tx) => {
+      const point = await one(tx, sql`
+        SELECT id, name, kind, organization_id
+        FROM logistics_network_points
+        WHERE id = ${pointId}
+        FOR UPDATE
+      `);
+      if (!point) throw new LogisticsError(404, "not-found", "Logistics Point not found");
+      const existingOrganizationId = point.organization_id === null ? null : text(point.organization_id);
+      if (existingOrganizationId !== null && existingOrganizationId !== organizationId) {
+        throw new LogisticsError(409, "point-organization-conflict", "The Logistics Point is already mapped to another Organization");
+      }
+      if (existingOrganizationId === null) {
+        await tx.execute(sql`
+          UPDATE logistics_network_points
+          SET organization_id = ${organizationId}, updated_at = ${date(now)}
+          WHERE id = ${pointId}
+        `);
+      }
+      await appendOutbox(tx, {
+        id: `outbox:point-organization-bound:${pointId}:${organizationId}`,
+        aggregateType: "logistics-point",
+        aggregateId: pointId,
+        eventType: "logistics.point.organization-bound",
+        dedupeKey: `logistics.point.organization-bound:${pointId}:${organizationId}`,
+        payload: { actorId: actor.id, pointId, organizationId, alreadyBound: existingOrganizationId !== null },
+        now,
+      });
+      return {
+        pointId,
+        organizationId,
+        name: text(point.name),
+        kind: text(point.kind),
+        alreadyBound: existingOrganizationId !== null,
+      };
+    });
   }
 
   private async savePointInTransaction(tx: Transaction, actor: OpsActor, point: PointWrite, now: number): Promise<void> {
@@ -1722,6 +1779,28 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
       pointId,
       role,
     };
+  }
+
+  async listOperatorPoints(userId: string, organizationId: string) {
+    const result = await rows(this.db, sql`
+      SELECT p.id, p.name, p.kind, p.operational_state,
+        COALESCE((
+          SELECT jsonb_agg(mapping.market_id ORDER BY (mapping.market_id = p.market_id) DESC, mapping.market_id)
+          FROM logistics_market_points mapping WHERE mapping.point_id = p.id
+        ), jsonb_build_array(p.market_id)) AS market_ids
+      FROM participant_auth_participant_link link
+      JOIN operator_member member ON member.user_id = link.user_id
+      JOIN logistics_network_points p ON p.organization_id = member.organization_id
+      WHERE link.user_id = ${userId} AND member.organization_id = ${organizationId}
+      ORDER BY p.name, p.id
+    `);
+    return result.map((point): OperatorPointView => ({
+      id: text(point.id),
+      name: text(point.name),
+      kind: text(point.kind),
+      operationalState: text(point.operational_state),
+      marketIds: parseJson(point.market_ids as string[]),
+    }));
   }
 
   private async assertOperatorScope(

@@ -25,5 +25,5 @@ export function useLiveResource<T>(operation: string, scope: OperatorScope | nul
 }
 
 export function ScopeRequired() {
-  return <div className="state-panel"><strong>Select an operating context</strong><p>Choose an operator business and enter its edge-issued Muster Point ID to continue.</p></div>;
+  return <div className="state-panel"><strong>Select an operating context</strong><p>Choose an operator business and one of its Ops-mapped Muster Points to continue.</p></div>;
 }

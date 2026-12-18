@@ -332,6 +332,10 @@ export class LogisticsService {
     return this.options.repository.savePoint(this.ops(operatorId), value, this.now());
   }
 
+  bindPointToOrganization(operatorId: string, pointId: string, organizationId: string) {
+    return this.options.repository.bindPointToOrganization(this.ops(operatorId), pointId, organizationId, this.now());
+  }
+
   async patchPoint(operatorId: string, pointId: string, patch: z.infer<typeof LogisticsPointPatchSchema>) {
     const current = (await this.options.repository.listPoints(this.now())).find((point) => point.id === pointId);
     if (!current) throw new LogisticsError(404, "not-found", "Logistics Point not found");
@@ -580,6 +584,10 @@ export class LogisticsService {
 
   operatorScope(userId: string, organizationId: string, pointId: string) {
     return this.options.repository.resolveOperatorScope(userId, organizationId, pointId);
+  }
+
+  operatorPoints(userId: string, organizationId: string) {
+    return this.options.repository.listOperatorPoints(userId, organizationId);
   }
 
   operatorDashboard(scope: OperatorScope, pointId: string) { return this.options.repository.operatorDashboard(scope, pointId, this.now()); }

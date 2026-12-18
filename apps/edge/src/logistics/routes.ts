@@ -7,7 +7,12 @@ import { participant, requireTransactionRole, requireVerifiedParticipant } from 
 import { requireOpsFinance, requireOpsRole } from "../ops-console/auth.js";
 import { createLogisticsDatabase, logisticsDatabaseConfigured } from "./db.js";
 import { PostgresLogisticsRepository, LogisticsError } from "./repository.js";
-import { operatorProxyAuth, operatorProxyIdentity } from "./operator-auth.js";
+import {
+  operatorOrganizationIdentity,
+  operatorOrganizationProxyAuth,
+  operatorProxyAuth,
+  operatorProxyIdentity,
+} from "./operator-auth.js";
 import { opsGovernanceRoutes, type GovernanceStore } from "./governance.js";
 import {
   CustodyChallengeMutationSchema,
@@ -334,6 +339,16 @@ async function scopedOperator(c: LogisticsContext, service: LogisticsService, po
     throw new LogisticsError(403, "proxy-scope-mismatch", "Authenticated proxy headers must match the requested Organization and Point");
   }
   return service.operatorScope(identity.userId, identity.organizationId, pointId);
+}
+
+export function operatorOrganizationRoutes(options: LogisticsRouteOptions = {}): Hono<LogisticsHonoEnvironment> {
+  const app = new Hono<LogisticsHonoEnvironment>();
+  app.use("*", operatorOrganizationProxyAuth(options.musterInternalToken !== undefined ? { token: options.musterInternalToken } : {}));
+  app.get("/points", handle(options, async (c, service) => {
+    const identity = operatorOrganizationIdentity(c);
+    return jsonResponse({ points: await service.operatorPoints(identity.userId, identity.organizationId) });
+  }));
+  return app;
 }
 
 export function operatorLogisticsRoutes(options: LogisticsRouteOptions = {}): Hono<LogisticsHonoEnvironment> {

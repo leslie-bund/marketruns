@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { describe, expect, it, vi } from "vitest";
 import type { OpsRole } from "../src/ops-console/auth.js";
-import { fulfillmentLogisticsRoutes, operatorLogisticsRoutes, opsLogisticsRoutes, type LogisticsEnvironment, type LogisticsHonoEnvironment } from "../src/logistics/routes.js";
+import { fulfillmentLogisticsRoutes, operatorLogisticsRoutes, operatorOrganizationRoutes, opsLogisticsRoutes, type LogisticsEnvironment, type LogisticsHonoEnvironment } from "../src/logistics/routes.js";
 import { LogisticsError, type AssignedRunnerTripView, type LogisticsRepository, type OperatorScope } from "../src/logistics/repository.js";
 import { LogisticsService } from "../src/logistics/service.js";
 import type { RehearsalProvisioningRequest } from "../src/logistics/provisioning.js";
@@ -33,6 +33,12 @@ function fulfillmentApp(service: LogisticsService | undefined) {
 function operatorApp(service: LogisticsService | undefined, token = TOKEN) {
   const app = new Hono<LogisticsHonoEnvironment>();
   app.route("/operator/logistics", operatorLogisticsRoutes({ ...(service ? { service } : {}), musterInternalToken: token }));
+  return app;
+}
+
+function organizationOperatorApp(service: LogisticsService | undefined, token = TOKEN) {
+  const app = new Hono<LogisticsHonoEnvironment>();
+  app.route("/operator/logistics/organization", operatorOrganizationRoutes({ ...(service ? { service } : {}), musterInternalToken: token }));
   return app;
 }
 
@@ -361,6 +367,48 @@ describe("Muster operator logistics routes", () => {
       cartId: "cart:one", fromLocation: "A", toLocation: "B",
     }, proxyHeaders({ "x-muster-role": "owner", "idempotency-key": "movement:one" })), env);
     expect(denied.status).toBe(403);
+  });
+
+  it("discovers Organization-mapped Points without a Point header or Point scope resolution", async () => {
+    const points = [{ id: "point:ikeja", name: "Ikeja Sortation", kind: "sortation", operationalState: "active", marketIds: ["market:lagos"] }];
+    const listOperatorPoints = vi.fn(async () => points);
+    const resolveOperatorScope = vi.fn(async () => { throw new Error("Point discovery must not resolve a Point scope"); });
+    const service = new LogisticsService({ repository: repository({ listOperatorPoints, resolveOperatorScope }), custodySecret: SECRET });
+    const response = await organizationOperatorApp(service).fetch(new Request("http://edge/operator/logistics/organization/points", {
+      headers: {
+        authorization: `Bearer ${TOKEN}`,
+        "x-muster-user-id": "auth-user:one",
+        "x-muster-organization-id": "organization:one",
+      },
+    }), env);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ points });
+    expect(listOperatorPoints).toHaveBeenCalledWith("auth-user:one", "organization:one");
+    expect(resolveOperatorScope).not.toHaveBeenCalled();
+  });
+
+  it("requires BFF credentials and Organization identity headers for Point discovery", async () => {
+    const listOperatorPoints = vi.fn(async () => []);
+    const service = new LogisticsService({ repository: repository({ listOperatorPoints }), custodySecret: SECRET });
+    const app = organizationOperatorApp(service);
+    const noToken = await app.fetch(new Request("http://edge/operator/logistics/organization/points", {
+      headers: { "x-muster-user-id": "auth-user:one", "x-muster-organization-id": "organization:one" },
+    }), env);
+    expect(noToken.status).toBe(401);
+    const noOrganization = await app.fetch(new Request("http://edge/operator/logistics/organization/points", {
+      headers: { authorization: `Bearer ${TOKEN}`, "x-muster-user-id": "auth-user:one" },
+    }), env);
+    expect(noOrganization.status).toBe(400);
+    expect(listOperatorPoints).not.toHaveBeenCalled();
+    const unconfigured = await organizationOperatorApp(service, "").fetch(new Request("http://edge/operator/logistics/organization/points", {
+      headers: {
+        authorization: `Bearer ${TOKEN}`,
+        "x-muster-user-id": "auth-user:one",
+        "x-muster-organization-id": "organization:one",
+      },
+    }), env);
+    expect(unconfigured.status).toBe(503);
+    expect(listOperatorPoints).not.toHaveBeenCalled();
   });
 
   it("returns 503 when the proxy credential is not configured", async () => {

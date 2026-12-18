@@ -81,6 +81,7 @@ const facilitySchema = z.object({
   operationalState: operationalStateSchema,
   location: coordinateSchema,
   marketIds: z.array(z.string().min(1)).nullish(),
+  organizationId: z.string().min(1).nullish(),
 }).transform((facility): LogisticsFacility => ({
   id: facility.id,
   name: facility.name,
@@ -88,6 +89,7 @@ const facilitySchema = z.object({
   active: operational(facility.active, facility.operational, facility.operationalState),
   location: facility.location,
   marketIds: facility.marketIds ?? undefined,
+  organizationId: facility.organizationId ?? null,
 }));
 
 const networkPointSchema = z.union([
@@ -378,6 +380,7 @@ const musterOrganizationInvitationSchema = z.object({
   slug: z.string().trim().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).max(63),
   ownerEmail: z.string().trim().email().max(254),
   resend: z.boolean(),
+  pointId: z.string().trim().min(1).max(200).optional(),
 });
 
 export interface MusterOrganizationInvitationInput {
@@ -385,12 +388,14 @@ export interface MusterOrganizationInvitationInput {
   slug: string;
   ownerEmail: string;
   resend: boolean;
+  pointId?: string;
 }
 
 export interface MusterOrganizationInvitationResult {
   organization: unknown;
   invitation: unknown;
   delivery: unknown;
+  point?: unknown;
 }
 
 const musterOrganizationInvitationResultSchema = z.record(z.string(), z.unknown())
@@ -401,6 +406,7 @@ const musterOrganizationInvitationResultSchema = z.record(z.string(), z.unknown(
     organization: value.organization,
     invitation: value.invitation,
     delivery: value.delivery,
+    ...(value.point !== undefined ? { point: value.point } : {}),
   }));
 
 export async function inviteMusterOrganization(input: MusterOrganizationInvitationInput): Promise<MusterOrganizationInvitationResult> {

@@ -315,6 +315,8 @@ curl -fsS "$MUSTER_PUBLIC_URL/participant-auth/get-session"
 
 Expected: Muster health JSON `{"ok":true,"service":"market-runs-muster"}`, `{"session":null}`, and `null`. Staging participant auth currently supports email/password and magic-link sign-in; Google/Apple OAuth credentials remain unset until available, and their absence must not block deployment or go/no-go.
 
+Muster operators do not type raw Point IDs. An Ops admin creates the Organization owner invitation in **Logistics → Operators & invitations** and may select an optional **Initial Muster Point**; the edge binds that Point to the new Organization after identity provisions it. After the owner accepts the invitation, Muster calls the organization-scoped edge route and offers only the Points mapped to the signed-in Organization. If no Point is mapped, Muster shows an Ops configuration notice instead of a Point-ID field. Additional Points are mapped later in **Logistics → Configuration**; the edge still rejects every Point-scoped command whose Point is not mapped to the caller's Organization.
+
 ## 10. Executable go/no-go
 
 Run from the repository root after deployment and ops login/password-change verification:

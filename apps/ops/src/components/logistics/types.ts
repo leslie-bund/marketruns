@@ -21,6 +21,7 @@ export interface LogisticsFacility {
   active: boolean;
   location: LogisticsCoordinate;
   marketIds?: readonly string[];
+  organizationId?: string | null;
 }
 
 export interface LogisticsRouteEndpoint {

@@ -24,7 +24,20 @@ function NavIcon({ path }: { path: string }) {
 
 export function OperatorShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
-  const { session, loading, error, pointId, permissions, permissionsError, setPointId, selectOrganization, signOut } = useOperator();
+  const {
+    session,
+    loading,
+    error,
+    points,
+    pointsLoading,
+    pointsError,
+    pointId,
+    permissions,
+    permissionsError,
+    selectPoint,
+    selectOrganization,
+    signOut,
+  } = useOperator();
   if (loading && !session) return <main className="boot-screen"><div className="brand-mark">m</div><p>Opening your operations workspace…</p></main>;
   if (!session) return <main className="boot-screen"><div className="brand-mark">m</div><p>{error || "Redirecting to sign in…"}</p><Link href="/sign-in">Go to sign in</Link></main>;
   const initials = session.user.name.split(/\s+/).map((part) => part[0]).join("").slice(0, 2).toUpperCase();
@@ -42,14 +55,16 @@ export function OperatorShell({ children }: { children: ReactNode }) {
         <header className="workspace-topbar">
           <div className="selectors">
             <label><span>Operator business</span><select value={session.organization?.id ?? ""} onChange={(event) => void selectOrganization(event.target.value)}><option value="" disabled>Select business</option>{session.organizations.map((organization) => <option key={organization.id} value={organization.id}>{organization.name}</option>)}</select></label>
-            <label><span>Muster Point ID</span><input value={pointId} onChange={(event) => setPointId(event.target.value)} placeholder="Edge-issued point ID" /></label>
+            <label><span>Muster Point</span><select value={pointId} disabled={pointsLoading || points.length === 0} onChange={(event) => selectPoint(event.target.value)}><option value="">{pointsLoading ? "Loading Points…" : points.length === 0 ? "No mapped Points" : "Select Point"}</option>{points.map((point) => <option key={point.id} value={point.id}>{point.name} · {point.kind}</option>)}</select></label>
           </div>
-          <div className="account-menu"><span className="avatar">{initials || "OP"}</span><div><strong>{session.user.name}</strong><small>Organization: {session.membership?.role ?? "member"}{pointId.trim() ? ` · Point: ${permissions?.role ?? "unresolved"}` : ""}</small></div><button className="text-button" onClick={() => void signOut()}>Sign out</button></div>
+          <div className="account-menu"><span className="avatar">{initials || "OP"}</span><div><strong>{session.user.name}</strong><small>Organization: {session.membership?.role ?? "member"}{pointId ? ` · Point: ${permissions?.role ?? "unresolved"}` : ""}</small></div><button className="text-button" onClick={() => void signOut()}>Sign out</button></div>
         </header>
         {error && <div className="global-notice error" role="alert">{error}</div>}
+        {pointsError && <div className="global-notice error" role="alert">Muster Points unavailable: {pointsError} No fallback Point ID entry is offered.</div>}
         {permissionsError && <div className="global-notice error" role="alert">Point permissions unavailable: {permissionsError} Write controls remain disabled.</div>}
         {!session.organization && <div className="global-notice">Accept an operator business invitation to access a workspace. <Link href="/members">Organization</Link></div>}
-        {session.organization && !pointId.trim() && pathname !== "/members" && <div className="global-notice">Enter the edge-issued Muster Point ID above to load operational data.</div>}
+        {session.organization && !pointsLoading && !pointsError && points.length === 0 && pathname !== "/members" && <div className="global-notice">No Muster Point is mapped to this operator business. Ask an Ops admin to map a Point in Logistics → Configuration.</div>}
+        {session.organization && points.length > 0 && !pointId && pathname !== "/members" && <div className="global-notice">Select a Muster Point above to load operational data.</div>}
         <main className="workspace-main">{children}</main>
       </div>
     </div>

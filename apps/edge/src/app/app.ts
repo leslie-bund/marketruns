@@ -24,7 +24,7 @@ import { storeGovernanceRoutes } from "./routes/store-governance.js";
 import { musterOperationRoutes } from "./routes/muster-operations.js";
 import { fulfillmentListingRoutes, internalRecommerceRoutes } from "./routes/listings.js";
 import { fulfillmentCheckoutRoutes } from "../logistics/checkout.js";
-import { fulfillmentLogisticsRoutes, operatorLogisticsRoutes, opsLogisticsRoutes } from "../logistics/routes.js";
+import { fulfillmentLogisticsRoutes, operatorLogisticsRoutes, operatorOrganizationRoutes, opsLogisticsRoutes } from "../logistics/routes.js";
 import { operatorCaptureRoutes } from "../logistics/operator-captures.js";
 import { operatorVerificationRoutes, opsVerificationRoutes } from "../logistics/verification.js";
 import { fulfillmentOrderDisputeRoutes, opsFinalOrderRoutes } from "../logistics/order-disputes.js";
@@ -159,6 +159,7 @@ export function createApp(): Hono<{ Bindings: Env }> {
   app.route("/fulfillment", fulfillmentCheckoutRoutes());
   app.route("/fulfillment", fulfillmentLogisticsRoutes());
   app.route("/fulfillment", fulfillmentOrderDisputeRoutes());
+  app.route("/operator/logistics/organization", operatorOrganizationRoutes());
   app.route("/operator/logistics", operatorCaptureRoutes());
   app.route("/operator/logistics", operatorVerificationRoutes());
   app.route("/operator/logistics", secondMileOperatorRoutes());

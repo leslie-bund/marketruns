@@ -239,6 +239,6 @@ export default function LogisticsPage() {
 
     {tab === "verification" && <PropertyVerificationPanel isAdmin={user.role === "admin"} />}
     {tab === "rehearsal" && <RehearsalProvisioningPanel />}
-    {tab === "operators" && <MusterOrganizationInvitationPanel isAdmin={user.role === "admin"} />}
+    {tab === "operators" && <MusterOrganizationInvitationPanel isAdmin={user.role === "admin"} facilities={network.data?.facilities ?? []} />}
   </div>;
 }

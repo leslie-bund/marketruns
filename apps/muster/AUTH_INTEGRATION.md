@@ -40,6 +40,8 @@ x-request-id: <operations-correlation-id>
 
 The owner does not need a credential account before provisioning. The route provisions a durable credential-less system auth user as inviter, creates or locks the organization by slug, and creates or reuses the owner invitation before sending email. The invited owner subsequently signs up or signs in with the invited email and calls `/participant-auth/organization/accept-invitation` with the opaque invitation ID.
 
+Ops may include an optional `pointId` when it requests the invitation. The identity contract ignores that field; the edge strips it before calling identity, then binds the named Logistics Point to the provisioned Organization through the server-authoritative `logistics_network_points.organization_id` mapping. A Point already mapped to a different Organization is refused with `409 point-organization-conflict`; the Organization and invitation are not rolled back, so Ops must retry with `resend=true` or map the Point in Logistics configuration. Additional Points may be mapped to the same Organization later; the invitation binds only the initial Point.
+
 - Repeating the same slug, name, and owner email returns the same pending invitation without another email unless `resend` is true.
 - An expired pending invitation is renewed and resent.
 - An accepted invitation is returned with `delivery: "not-required"` and is never rewritten.
@@ -50,6 +52,8 @@ The owner does not need a credential account before provisioning. The route prov
 ## Operator logistics BFF
 
 The operator BFF calls the canonical edge base `/operator/logistics`, not the legacy `/operator/points` API. Each same-origin `/api/operator/*` handler requires an authenticated organization membership. The server then forwards `Authorization: Bearer <MUSTER_EDGE_SHARED_SECRET>` and the authenticated user, Organization, and Point headers. `MUSTER_EDGE_SHARED_SECRET` must match the edge `MUSTER_INTERNAL_TOKEN`; neither credential is exposed to the browser.
+
+Muster never accepts a free-text Point ID. `GET /api/operator/points` resolves the signed-in user and selected Organization through the identity session, then calls the organization-scoped edge route `GET /operator/logistics/organization/points`. That route uses the same BFF shared secret and authenticated `x-muster-user-id`/`x-muster-organization-id` headers, requires no Point header, and returns only Points whose `organization_id` is mapped to that Organization and whose member link matches the user. The browser selects from that list. A Point-scoped command still sends `x-muster-point-id`, and the edge continues to enforce the mapping in `resolveOperatorScope`; the BFF cannot widen the list or assert a Point Role.
 
 Organization membership remains invitation-only. Organization roles continue to govern member administration, while operational write controls use the role returned by `GET /points/:pointId/permissions`. The edge resolves and enforces the mapped Organization Point Role; the BFF's forwarded role header is not an authorization assertion.
 
