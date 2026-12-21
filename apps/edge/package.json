@@ -12,6 +12,8 @@
   "dependencies": {
     "@market-runs/domain": "workspace:*",
     "@market-runs/proto": "workspace:*",
+    "@market-runs/redis": "workspace:*",
+    "@upstash/redis": "^1.41.1",
     "better-auth": "^1.7.12",
     "drizzle-orm": "^0.45.4",
     "hono": "^4.13.13",

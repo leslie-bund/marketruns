@@ -7,6 +7,7 @@ import {
   type PaymentHoldView,
 } from "@market-runs/proto";
 import type { Env } from "../config/env.js";
+import { edgeRedis } from "../config/redis.js";
 import { participant, requireTransactionRole } from "../app/middleware/participant.js";
 import { errorResponse, jsonResponse } from "../do/runtime/index.js";
 import { internalPost } from "../do/transport.js";
@@ -248,7 +249,7 @@ export function fulfillmentCheckoutRoutes(options: FulfillmentCheckoutRouteOptio
           return errorResponse(503, "logistics-database-unconfigured", "Configure HYPERDRIVE or local DATABASE_URL for fulfillment checkout");
         }
         if (!options.repository) resources = createLogisticsDatabase(c.env);
-        const repository = options.repository ?? new PostgresCheckoutRepository(resources!.db);
+        const repository = options.repository ?? new PostgresCheckoutRepository(resources!.db, edgeRedis(c.env));
         const routeCache = options.routeCache ?? (resources ? new PostgresLogisticsRouteCache(resources.db) : undefined);
         if (!routeCache) throw new CheckoutError(503, "route-cache-unconfigured", "A Postgres logistics route cache is required");
         service = new FulfillmentCheckoutService({

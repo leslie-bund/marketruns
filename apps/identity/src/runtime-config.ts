@@ -1,6 +1,7 @@
 import type { Env } from "./env.js";
 import { encryptionKeyBase64, isDeployed, isProduction, sessionSecret } from "./env.js";
 import { resolveSmileIdEnvMode } from "./smileid/config.js";
+import type { IdentityRateLimitEnvironment } from "./participant-auth/rate-limit.js";
 
 const LOOPBACK_HOSTNAMES = ["localhost", "127.0.0.1", "0.0.0.0", "[::1]", "::1"];
 const EXAMPLE_HOSTNAMES = ["example.com", "example.org", "example.net", "example"];
@@ -44,12 +45,18 @@ function requireRealPrivacyNotice(url: URL): void {
 }
 
 /** Validate real hybrid posture locally and in deployed environments before database work. */
-export function validateIdentityRuntime(env: Env): void {
+export function validateIdentityRuntime(env: Env & IdentityRateLimitEnvironment): void {
   if (isProduction(env) && (env.BIOMETRICS_LOG_SCORES === "true" || env.BIOMETRICS_DIAGNOSTICS === "true")) {
     throw new Error("BIOMETRICS_LOG_SCORES and BIOMETRICS_DIAGNOSTICS cannot be enabled in production identity");
   }
   resolveSmileIdEnvMode(env);
   const deployed = isDeployed(env);
+  if (deployed && Boolean(env.UPSTASH_REDIS_REST_URL) !== Boolean(env.UPSTASH_REDIS_REST_TOKEN)) {
+    throw new Error("UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN must be configured together");
+  }
+  if (deployed && env.UPSTASH_REDIS_REST_URL && !env.RATE_LIMIT_HMAC_SECRET) {
+    throw new Error("RATE_LIMIT_HMAC_SECRET is required when distributed rate limiting is enabled");
+  }
   const localHybrid = !deployed && (env.FACE_VERIFIER === "hybrid" || env.FACE_VERIFIER === "smileid");
   if (!deployed && !localHybrid) return;
   if (deployed) {

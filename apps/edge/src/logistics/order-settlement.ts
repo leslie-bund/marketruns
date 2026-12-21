@@ -11,6 +11,7 @@ import {
 import type { PaymentDispatchLeg, PaymentDispatchRequested, PaymentRefundRequested } from "@market-runs/proto";
 import type { LogisticsDatabase } from "./db.js";
 import type { StoredCheckoutQuote } from "./checkout-repository.js";
+import { afterLogisticsCommit, type LogisticsInvalidationRuntime } from "./repository.js";
 
 export const FINAL_ORDER_DISPUTE_WINDOW_MS = 30 * 60_000;
 export const DEFAULT_FINAL_ORDER_SETTLEMENT_POLICY = Object.freeze({
@@ -390,10 +391,14 @@ function quoteFromRow(row: Row): StoredCheckoutQuote {
 }
 
 export class DrizzleFinalOrderStore implements FinalOrderStore {
-  constructor(private readonly db: Database) {}
+  constructor(
+    private readonly db: Database,
+    private readonly redis?: LogisticsInvalidationRuntime | null,
+  ) {}
 
   async syncFinalHandoffs(): Promise<number> {
-    const inserted = await rows(this.db, sql`
+    return afterLogisticsCommit(this.redis, async () => {
+      const inserted = await rows(this.db, sql`
       INSERT INTO fulfillment_final_handoffs (
         cart_id, delivery_group_id, market_id, buyer_id, custody_event_id, trip_id, action,
         evidence_snapshot, occurred_at, dispute_at
@@ -408,9 +413,10 @@ export class DrizzleFinalOrderStore implements FinalOrderStore {
       JOIN fulfillment_carts c ON c.cart_id = s.subject_id
       WHERE e.confirmation_state = 'confirmed' AND e.action IN ('delivery', 'collection')
       ORDER BY c.cart_id, e.occurred_at, e.id
-      ON CONFLICT (cart_id) DO NOTHING RETURNING cart_id
-    `);
-    return inserted.length;
+      ON CONFLICT (cart_id) DO NOTHING RETURNING cart_id, delivery_group_id
+      `);
+      return inserted;
+    }, (inserted) => ({ groupIds: inserted.map((row) => text(row.delivery_group_id)) })).then((inserted) => inserted.length);
   }
 
   async dueFinalOrderFacts(now: Date, limit: number): Promise<FinalOrderCartFact[]> {
@@ -499,7 +505,7 @@ export class DrizzleFinalOrderStore implements FinalOrderStore {
   }
 
   async commitOrderSettlement(record: FinalOrderSettlementRecord): Promise<{ idempotent: boolean }> {
-    return this.db.transaction(async (tx) => {
+    return afterLogisticsCommit(this.redis, () => this.db.transaction(async (tx) => {
       const inserted = await rows(tx, sql`
         INSERT INTO fulfillment_order_settlements (
           id, cart_id, delivery_group_id, market_id, buyer_id, custody_event_id, trip_id, dispute_id,
@@ -548,7 +554,7 @@ export class DrizzleFinalOrderStore implements FinalOrderStore {
         `);
       }
       return { idempotent: false };
-    });
+    }), { groupIds: [record.deliveryGroupId] });
   }
 
   async pendingOrderPaymentOutbox(now: Date, limit: number): Promise<FinalOrderOutboxMessage[]> {
@@ -576,18 +582,28 @@ export class DrizzleFinalOrderStore implements FinalOrderStore {
   }
 
   async openDispute(input: Parameters<FinalOrderStore["openDispute"]>[0]): Promise<void> {
-    await this.db.execute(sql`
-      INSERT INTO fulfillment_order_disputes (id, cart_id, opened_by, reason, evidence_refs, opened_at)
-      VALUES (${input.id}, ${input.cartId}, ${input.openedBy}, ${input.reason}, ${textArray(input.evidenceRefs)}::text[], ${date(input.openedAt)})
-    `);
+    let groupId = "";
+    await afterLogisticsCommit(this.redis, () => this.db.transaction(async (tx) => {
+      const cart = await one(tx, sql`SELECT delivery_group_id FROM fulfillment_carts WHERE cart_id = ${input.cartId}`);
+      groupId = text(cart?.delivery_group_id ?? "");
+      await tx.execute(sql`
+        INSERT INTO fulfillment_order_disputes (id, cart_id, opened_by, reason, evidence_refs, opened_at)
+        VALUES (${input.id}, ${input.cartId}, ${input.openedBy}, ${input.reason}, ${textArray(input.evidenceRefs)}::text[], ${date(input.openedAt)})
+      `);
+    }), () => ({ groupIds: groupId ? [groupId] : [] }));
   }
 
   async resolveDispute(input: Parameters<FinalOrderStore["resolveDispute"]>[0]): Promise<void> {
-    await this.db.execute(sql`
-      UPDATE fulfillment_order_disputes SET status = 'resolved', resolution = ${JSON.stringify(input.resolution)}::jsonb,
-        resolved_by = ${input.resolvedBy}, resolved_at = ${date(input.resolvedAt)},
-        resolution_evidence_refs = ${textArray(input.resolutionEvidenceRefs)}::text[]
-      WHERE id = ${input.disputeId} AND status = 'open'
-    `);
+    await afterLogisticsCommit(this.redis, async () => {
+      const resolved = await rows(this.db, sql`
+        UPDATE fulfillment_order_disputes AS dispute SET status = 'resolved', resolution = ${JSON.stringify(input.resolution)}::jsonb,
+          resolved_by = ${input.resolvedBy}, resolved_at = ${date(input.resolvedAt)},
+          resolution_evidence_refs = ${textArray(input.resolutionEvidenceRefs)}::text[]
+        FROM fulfillment_carts cart
+        WHERE dispute.id = ${input.disputeId} AND dispute.status = 'open' AND cart.cart_id = dispute.cart_id
+        RETURNING cart.delivery_group_id
+      `);
+      return resolved;
+    }, (resolved) => ({ groupIds: resolved.map((row) => text(row.delivery_group_id)) })).then(() => undefined);
   }
 }

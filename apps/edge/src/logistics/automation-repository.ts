@@ -3,6 +3,7 @@ import { LogisticsRouteSchema, type LogisticsRoute } from "@market-runs/proto";
 import type { FloorRateInputs } from "@market-runs/domain";
 import { runnerDispatchPolicy } from "./dispatch-policy.js";
 import type { LogisticsDatabase } from "./db.js";
+import { afterLogisticsCommit, type LogisticsInvalidationRuntime } from "./repository.js";
 import type {
   AutomationOutboxWrite,
   AutomationSaveResult,
@@ -55,6 +56,34 @@ function date(value: number | null): string | null {
 
 function textArray(values: readonly string[]): string {
   return `{${values.map((value) => `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`).join(",")}}`;
+}
+
+const READ_CHUNK_SIZE = 100;
+
+async function chunkedRows(
+  executor: Executor,
+  values: readonly string[],
+  read: (chunk: readonly string[]) => Promise<Row[]>,
+): Promise<Row[]> {
+  const result: Row[] = [];
+  for (let offset = 0; offset < values.length; offset += READ_CHUNK_SIZE) {
+    result.push(...await read(values.slice(offset, offset + READ_CHUNK_SIZE)));
+  }
+  return result;
+}
+
+function appendRow(map: Map<string, Row[]>, key: string, row: Row): void {
+  const entries = map.get(key) ?? [];
+  entries.push(row);
+  map.set(key, entries);
+}
+
+function routeKey(id: string, version: number): string {
+  return JSON.stringify([id, version]);
+}
+
+function policyKey(marketId: string, leg: string): string {
+  return JSON.stringify([marketId, leg]);
 }
 
 function contractProjection(row: Row): DispatchContract {
@@ -135,8 +164,27 @@ async function appendOutbox(executor: Executor, write: AutomationOutboxWrite): P
   return inserted.length === 1;
 }
 
+interface DispatchReadSnapshot {
+  stopsByTrip: Map<string, Row[]>;
+  routesByKey: Map<string, Row>;
+  offersByTrip: Map<string, Row[]>;
+  plannedEventsByTrip: Map<string, Row>;
+  openedEventsByTrip: Map<string, Row>;
+  latestRevisionsByTrip: Map<string, Row>;
+  routeQuotesByRouteId: Map<string, Row>;
+  pointMarketsById: Map<string, string>;
+  policiesByKey: Map<string, Row>;
+  contractsByLeg: Map<string, DispatchContract[]>;
+  groupsByPlan: Map<string, PlanningGroup[]>;
+  firstMileCartByRouteId: Map<string, string>;
+  secondMileLoadsById: Map<string, Row>;
+}
+
 export class PostgresLogisticsAutomationRepository implements LogisticsAutomationRepository {
-  constructor(private readonly db: LogisticsDatabase) {}
+  constructor(
+    private readonly db: LogisticsDatabase,
+    private readonly redis?: LogisticsInvalidationRuntime | null,
+  ) {}
 
   async planningGroups(_now: number): Promise<PlanningGroup[]> {
     const groupRows = await rows(this.db, sql`
@@ -166,22 +214,34 @@ export class PostgresLogisticsAutomationRepository implements LogisticsAutomatio
   }
 
   private async projectGroups(executor: Executor, groupRows: Row[]): Promise<PlanningGroup[]> {
-    const groups: PlanningGroup[] = [];
-    for (const group of groupRows) {
-      const groupId = text(group.id);
-      const carts = (await rows(executor, sql`
-        SELECT * FROM fulfillment_carts WHERE delivery_group_id = ${groupId} ORDER BY cart_id
-      `)).map(cartProjection);
-      const cartIds = carts.map((cart) => cart.cartId);
-      const discrepancies = cartIds.length === 0 ? [] : await rows(executor, sql`
-        SELECT id FROM packaging_discrepancies
-        WHERE cart_id = ANY(${textArray(cartIds)}::text[]) AND status = 'open' ORDER BY id
-      `);
-      const quotes = await rows(executor, sql`
-        SELECT q.snapshot, m.config FROM fulfillment_checkout_quotes q
+    if (groupRows.length === 0) return [];
+    const groupIds = groupRows.map((group) => text(group.id));
+    const [cartRows, quoteRows] = await Promise.all([
+      chunkedRows(executor, groupIds, (chunk) => rows(executor, sql`
+        SELECT * FROM fulfillment_carts WHERE delivery_group_id = ANY(${textArray(chunk)}::text[]) ORDER BY cart_id
+      `)),
+      chunkedRows(executor, groupIds, (chunk) => rows(executor, sql`
+        SELECT q.delivery_group_id, q.snapshot, m.config FROM fulfillment_checkout_quotes q
         LEFT JOIN markets m ON m.id = q.market_id
-        WHERE q.delivery_group_id = ${groupId}
-      `);
+        WHERE q.delivery_group_id = ANY(${textArray(chunk)}::text[])
+      `)),
+    ]);
+    const cartsByGroup = new Map<string, Row[]>();
+    for (const cart of cartRows) appendRow(cartsByGroup, text(cart.delivery_group_id), cart);
+    const quotesByGroup = new Map<string, Row[]>();
+    for (const quote of quoteRows) appendRow(quotesByGroup, text(quote.delivery_group_id), quote);
+    const cartIds = cartRows.map((cart) => text(cart.cart_id));
+    const discrepancyRows = await chunkedRows(executor, cartIds, (chunk) => rows(executor, sql`
+      SELECT id, cart_id FROM packaging_discrepancies
+      WHERE cart_id = ANY(${textArray(chunk)}::text[]) AND status = 'open' ORDER BY id
+    `));
+    const discrepanciesByCart = new Map<string, Row[]>();
+    for (const discrepancy of discrepancyRows) appendRow(discrepanciesByCart, text(discrepancy.cart_id), discrepancy);
+
+    return groupRows.map((group) => {
+      const groupId = text(group.id);
+      const carts = (cartsByGroup.get(groupId) ?? []).map(cartProjection);
+      const quotes = quotesByGroup.get(groupId) ?? [];
       let cutoffAt: number | null = null;
       for (const quote of quotes) {
         const snapshot = parseJson(quote.snapshot as Record<string, unknown>);
@@ -215,7 +275,7 @@ export class PostgresLogisticsAutomationRepository implements LogisticsAutomatio
       } else {
         throw new Error(`Delivery Group ${groupId} has an invalid destination snapshot`);
       }
-      groups.push({
+      return {
         id: groupId,
         buyerId: text(group.buyer_id),
         planId: text(group.plan_id),
@@ -232,11 +292,11 @@ export class PostgresLogisticsAutomationRepository implements LogisticsAutomatio
         ...(group.locked_at !== null ? { lockedAt: millis(group.locked_at) } : {}),
         cutoffAt,
         standaloneLastMile: standaloneFloorRate(group),
-        blockingDiscrepancyIds: discrepancies.map((row) => text(row.id)),
+        blockingDiscrepancyIds: carts.flatMap((cart) => discrepanciesByCart.get(cart.cartId) ?? [])
+          .map((row) => text(row.id)).sort(),
         carts,
-      });
-    }
-    return groups;
+      };
+    });
   }
 
   async lastMileContracts(consolidationPointId: string, now: number): Promise<DispatchContract[]> {
@@ -257,7 +317,7 @@ export class PostgresLogisticsAutomationRepository implements LogisticsAutomatio
   }
 
   async saveLastMileTrip(write: LastMileTripWrite): Promise<AutomationSaveResult> {
-    return this.db.transaction(async (tx) => {
+    return afterLogisticsCommit(this.redis, () => this.db.transaction(async (tx) => {
       const existing = await one(tx, sql`SELECT id FROM fulfillment_trips WHERE id = ${write.tripId} FOR UPDATE`);
       if (existing) return "already-exists";
       const groupIds = [...write.groupIds].sort();
@@ -371,11 +431,12 @@ export class PostgresLogisticsAutomationRepository implements LogisticsAutomatio
         now: write.now,
       });
       return "created";
-    });
+    }), (result) => ({ groupIds: result === "created" ? write.groupIds : [] }));
   }
 
   async saveLastMileRouteRevision(write: LastMileRouteRevisionWrite): Promise<AutomationSaveResult> {
-    return this.db.transaction(async (tx) => {
+    const runnerIds = new Set<string>();
+    return afterLogisticsCommit(this.redis, () => this.db.transaction(async (tx) => {
       const revisionId = `route-revision:${write.tripId}:${write.revision}`;
       const existingRevision = await one(tx, sql`SELECT id FROM fulfillment_route_revisions WHERE id = ${revisionId}`);
       if (existingRevision) return "already-exists";
@@ -481,8 +542,9 @@ export class PostgresLogisticsAutomationRepository implements LogisticsAutomatio
         `);
       }
       const expiredOffers = await rows(tx, sql`
-        UPDATE dispatch_offers SET status = 'expired' WHERE trip_id = ${write.tripId} AND status = 'open' RETURNING id
+        UPDATE dispatch_offers SET status = 'expired' WHERE trip_id = ${write.tripId} AND status = 'open' RETURNING id, runner_id
       `);
+      for (const offer of expiredOffers) runnerIds.add(text(offer.runner_id));
       await tx.execute(sql`
         INSERT INTO fulfillment_route_revisions (
           id, trip_id, revision, added_delivery_group_id, added_package_id,
@@ -535,7 +597,10 @@ export class PostgresLogisticsAutomationRepository implements LogisticsAutomatio
         now: write.now,
       });
       return "created";
-    });
+    }), (result) => ({
+      groupIds: result === "created" ? write.groupIds : [],
+      runnerIds: result === "created" ? [...runnerIds] : [],
+    }));
   }
 
   async appendOutbox(write: AutomationOutboxWrite): Promise<void> {
@@ -549,9 +614,9 @@ export class PostgresLogisticsAutomationRepository implements LogisticsAutomatio
         AND NOT EXISTS (SELECT 1 FROM dispatch_assignments a WHERE a.trip_id = t.id)
       ORDER BY t.created_at, t.id LIMIT 100
     `);
-    const trips: DispatchTripSnapshot[] = [];
-    for (const trip of tripRows) trips.push(await this.dispatchTrip(this.db, trip, now));
-    return trips;
+    if (tripRows.length === 0) return [];
+    const snapshot = await this.dispatchReadSnapshot(this.db, tripRows, now);
+    return tripRows.map((trip) => this.dispatchTrip(trip, snapshot));
   }
 
   async replanningTrips(now: number): Promise<DispatchTripSnapshot[]> {
@@ -560,29 +625,178 @@ export class PostgresLogisticsAutomationRepository implements LogisticsAutomatio
         AND status IN ('proposed', 'dispatching', 'assigned', 'in-progress')
       ORDER BY created_at, id LIMIT 100
     `);
-    const trips: DispatchTripSnapshot[] = [];
-    for (const trip of tripRows) trips.push(await this.dispatchTrip(this.db, trip, now));
-    return trips;
+    if (tripRows.length === 0) return [];
+    const snapshot = await this.dispatchReadSnapshot(this.db, tripRows, now);
+    return tripRows.map((trip) => this.dispatchTrip(trip, snapshot));
   }
 
-  private async dispatchTrip(executor: Executor, trip: Row, now: number): Promise<DispatchTripSnapshot> {
-    const tripId = text(trip.id);
-    const [stopRows, routeRow, offerRows, plannedEvent, openedEvent, latestRevision] = await Promise.all([
-      rows(executor, sql`SELECT * FROM fulfillment_trip_stops WHERE trip_id = ${tripId} ORDER BY sequence, id`),
-      one(executor, sql`SELECT * FROM logistics_routes WHERE id = ${text(trip.route_id)} AND version = ${numeric(trip.route_version)}`),
-      rows(executor, sql`SELECT * FROM dispatch_offers WHERE trip_id = ${tripId} ORDER BY offered_at, id`),
-      one(executor, sql`
-        SELECT payload FROM fulfillment_outbox WHERE aggregate_type = 'fulfillment-trip' AND aggregate_id = ${tripId}
-          AND event_type = 'logistics.last-mile-trip.planned'
-      `),
-      one(executor, sql`
-        SELECT payload FROM fulfillment_outbox WHERE aggregate_type = 'fulfillment-trip' AND aggregate_id = ${tripId}
-          AND event_type = 'logistics.trip.dispatch-opened'
-      `),
-      one(executor, sql`
-        SELECT * FROM fulfillment_route_revisions WHERE trip_id = ${tripId} ORDER BY revision DESC LIMIT 1
-      `),
+  private async dispatchReadSnapshot(executor: Executor, tripRows: Row[], now: number): Promise<DispatchReadSnapshot> {
+    const tripIds = [...new Set(tripRows.map((trip) => text(trip.id)))];
+    const routeIds = [...new Set(tripRows.map((trip) => text(trip.route_id)))];
+    const [stopRows, routeRows, offerRows, eventRows, revisionRows] = await Promise.all([
+      chunkedRows(executor, tripIds, (chunk) => rows(executor, sql`
+        SELECT * FROM fulfillment_trip_stops WHERE trip_id = ANY(${textArray(chunk)}::text[])
+        ORDER BY trip_id, sequence, id
+      `)),
+      chunkedRows(executor, routeIds, (chunk) => rows(executor, sql`
+        SELECT * FROM logistics_routes WHERE id = ANY(${textArray(chunk)}::text[])
+      `)),
+      chunkedRows(executor, tripIds, (chunk) => rows(executor, sql`
+        SELECT * FROM dispatch_offers WHERE trip_id = ANY(${textArray(chunk)}::text[])
+        ORDER BY trip_id, offered_at, id
+      `)),
+      chunkedRows(executor, tripIds, (chunk) => rows(executor, sql`
+        SELECT aggregate_id, event_type, payload FROM fulfillment_outbox
+        WHERE aggregate_type = 'fulfillment-trip' AND aggregate_id = ANY(${textArray(chunk)}::text[])
+          AND event_type IN ('logistics.last-mile-trip.planned', 'logistics.trip.dispatch-opened')
+      `)),
+      chunkedRows(executor, tripIds, (chunk) => rows(executor, sql`
+        SELECT * FROM fulfillment_route_revisions WHERE trip_id = ANY(${textArray(chunk)}::text[])
+        ORDER BY trip_id, revision DESC
+      `)),
     ]);
+    const stopsByTrip = new Map<string, Row[]>();
+    for (const stop of stopRows) appendRow(stopsByTrip, text(stop.trip_id), stop);
+    const routesByKey = new Map<string, Row>();
+    for (const route of routeRows) routesByKey.set(routeKey(text(route.id), numeric(route.version)), route);
+    const offersByTrip = new Map<string, Row[]>();
+    for (const offer of offerRows) appendRow(offersByTrip, text(offer.trip_id), offer);
+    const plannedEventsByTrip = new Map<string, Row>();
+    const openedEventsByTrip = new Map<string, Row>();
+    for (const event of eventRows) {
+      const target = text(event.event_type) === "logistics.last-mile-trip.planned" ? plannedEventsByTrip : openedEventsByTrip;
+      if (!target.has(text(event.aggregate_id))) target.set(text(event.aggregate_id), event);
+    }
+    const latestRevisionsByTrip = new Map<string, Row>();
+    for (const revision of revisionRows) {
+      if (!latestRevisionsByTrip.has(text(revision.trip_id))) latestRevisionsByTrip.set(text(revision.trip_id), revision);
+    }
+
+    const missingRouteIds = [...new Set(tripRows.filter((trip) =>
+      !routesByKey.has(routeKey(text(trip.route_id), numeric(trip.route_version)))).map((trip) => text(trip.route_id)))];
+    const routeQuoteRows = await chunkedRows(executor, missingRouteIds, (chunk) => rows(executor, sql`
+      SELECT market_id, snapshot FROM fulfillment_checkout_quotes
+      WHERE snapshot->'firstMileRoute'->>'id' = ANY(${textArray(chunk)}::text[])
+        OR snapshot->'secondMileRoute'->>'id' = ANY(${textArray(chunk)}::text[])
+      ORDER BY created_at
+    `));
+    const missingRouteIdSet = new Set(missingRouteIds);
+    const routeQuotesByRouteId = new Map<string, Row>();
+    const pointIds = new Set<string>(routeRows.map((route) => text(route.origin_point_id)));
+    for (const quote of routeQuoteRows) {
+      const quoteSnapshot = parseJson(quote.snapshot as Record<string, unknown>);
+      for (const candidate of [quoteSnapshot.firstMileRoute, quoteSnapshot.secondMileRoute]) {
+        if (!candidate || typeof candidate !== "object") continue;
+        const route = candidate as { id?: unknown; originPointId?: unknown };
+        if (typeof route.originPointId === "string") pointIds.add(route.originPointId);
+        if (typeof route.id !== "string" || !missingRouteIdSet.has(route.id) || routeQuotesByRouteId.has(route.id)) continue;
+        routeQuotesByRouteId.set(route.id, quote);
+      }
+    }
+    const pointRows = await chunkedRows(executor, [...pointIds], (chunk) => rows(executor, sql`
+      SELECT id, market_id FROM logistics_network_points WHERE id = ANY(${textArray(chunk)}::text[])
+    `));
+    const pointMarketsById = new Map<string, string>();
+    for (const point of pointRows) pointMarketsById.set(text(point.id), text(point.market_id));
+    const marketIds = [...new Set([
+      ...pointMarketsById.values(),
+      ...[...routeQuotesByRouteId.values()].map((quote) => text(quote.market_id)),
+    ])];
+    const legs = [...new Set(tripRows.map((trip) => text(trip.leg)))];
+    const planIds = [...new Set(tripRows.map((trip) => text(trip.plan_id)))];
+    const firstMileRouteIds = [...new Set(tripRows.filter((trip) => text(trip.leg) === "first-mile")
+      .map((trip) => text(trip.route_id)))];
+    const secondMileLoadIds = [...new Set(tripRows.filter((trip) => text(trip.leg) === "second-mile" && trip.second_mile_load_id !== null)
+      .map((trip) => text(trip.second_mile_load_id)))];
+    const [policyRows, contractRows, firstMileQuoteRows, secondMileLoadRows, groupRows] = await Promise.all([
+      chunkedRows(executor, marketIds, (chunk) => rows(executor, sql`
+        SELECT * FROM dispatch_policies WHERE market_id = ANY(${textArray(chunk)}::text[])
+          AND leg = ANY(${textArray(legs)}::text[]) AND active = true
+      `)),
+      rows(executor, sql`
+        SELECT * FROM runner_contracts WHERE leg = ANY(${textArray(legs)}::text[]) AND active = true
+          AND effective_from <= ${date(now)} AND (effective_to IS NULL OR effective_to > ${date(now)})
+        ORDER BY leg, runner_id, effective_from DESC, id DESC
+      `),
+      chunkedRows(executor, firstMileRouteIds, (chunk) => rows(executor, sql`
+        SELECT cart_id, snapshot FROM fulfillment_checkout_quotes
+        WHERE snapshot->'firstMileRoute'->>'id' = ANY(${textArray(chunk)}::text[])
+        ORDER BY created_at DESC
+      `)),
+      chunkedRows(executor, secondMileLoadIds, (chunk) => rows(executor, sql`
+        SELECT l.*, COALESCE((SELECT jsonb_agg(lc.cart_id ORDER BY lc.sequence)
+          FROM second_mile_load_carts lc WHERE lc.load_id = l.id), '[]'::jsonb) AS cart_ids,
+          COALESCE((SELECT SUM(p.reference_weight_kg * p.bag_count)
+            FROM second_mile_load_carts lc JOIN fulfillment_product_packaging p ON p.cart_id = lc.cart_id
+            WHERE lc.load_id = l.id), 0)::float AS reference_weight_kg
+        FROM second_mile_loads l WHERE l.id = ANY(${textArray(chunk)}::text[])
+      `)),
+      chunkedRows(executor, planIds, (chunk) => rows(executor, sql`
+        SELECT g.*, pg.plan_id, p.market_id AS point_market_id, p.latitude AS point_latitude,
+          p.longitude AS point_longitude, p.operational_state, p.verification, p.verification_due_at
+        FROM fulfillment_plan_groups pg
+        JOIN delivery_groups g ON g.id = pg.delivery_group_id
+        JOIN logistics_network_points p ON p.id = g.consolidation_point_id
+        WHERE pg.plan_id = ANY(${textArray(chunk)}::text[]) ORDER BY pg.plan_id, pg.sequence, g.id
+      `)),
+    ]);
+    const policiesByKey = new Map<string, Row>();
+    for (const policy of policyRows) policiesByKey.set(policyKey(text(policy.market_id), text(policy.leg)), policy);
+    const contractRowsByLeg = new Map<string, Row[]>();
+    for (const contract of contractRows) appendRow(contractRowsByLeg, text(contract.leg), contract);
+    const contractsByLeg = new Map<string, DispatchContract[]>();
+    for (const [leg, entries] of contractRowsByLeg) {
+      const contracts: DispatchContract[] = [];
+      const seenRunners = new Set<string>();
+      for (const row of entries) {
+        if (seenRunners.has(text(row.runner_id))) continue;
+        seenRunners.add(text(row.runner_id));
+        contracts.push(contractProjection(row));
+      }
+      contractsByLeg.set(leg, contracts);
+    }
+    const firstMileRouteIdSet = new Set(firstMileRouteIds);
+    const firstMileCartByRouteId = new Map<string, string>();
+    for (const quote of firstMileQuoteRows) {
+      const quoteSnapshot = parseJson(quote.snapshot as Record<string, unknown>);
+      const candidate = quoteSnapshot.firstMileRoute as { id?: unknown } | undefined;
+      if (typeof candidate?.id !== "string" || !firstMileRouteIdSet.has(candidate.id) || firstMileCartByRouteId.has(candidate.id)) continue;
+      firstMileCartByRouteId.set(candidate.id, text(quote.cart_id));
+    }
+    const secondMileLoadsById = new Map<string, Row>();
+    for (const load of secondMileLoadRows) secondMileLoadsById.set(text(load.id), load);
+    const projectedGroups = await this.projectGroups(executor, groupRows);
+    const groupsByPlan = new Map<string, PlanningGroup[]>();
+    for (const group of projectedGroups) {
+      const entries = groupsByPlan.get(group.planId) ?? [];
+      entries.push(group);
+      groupsByPlan.set(group.planId, entries);
+    }
+    return {
+      stopsByTrip,
+      routesByKey,
+      offersByTrip,
+      plannedEventsByTrip,
+      openedEventsByTrip,
+      latestRevisionsByTrip,
+      routeQuotesByRouteId,
+      pointMarketsById,
+      policiesByKey,
+      contractsByLeg,
+      groupsByPlan,
+      firstMileCartByRouteId,
+      secondMileLoadsById,
+    };
+  }
+
+  private dispatchTrip(trip: Row, snapshot: DispatchReadSnapshot): DispatchTripSnapshot {
+    const tripId = text(trip.id);
+    const stopRows = snapshot.stopsByTrip.get(tripId) ?? [];
+    const routeRow = snapshot.routesByKey.get(routeKey(text(trip.route_id), numeric(trip.route_version))) ?? null;
+    const offerRows = snapshot.offersByTrip.get(tripId) ?? [];
+    const plannedEvent = snapshot.plannedEventsByTrip.get(tripId) ?? null;
+    const openedEvent = snapshot.openedEventsByTrip.get(tripId) ?? null;
+    const latestRevision = snapshot.latestRevisionsByTrip.get(tripId) ?? null;
     let baseRoute: LogisticsRoute | null = null;
     let marketId: string | null = null;
     if (routeRow) {
@@ -598,19 +812,13 @@ export class PostgresLogisticsAutomationRepository implements LogisticsAutomatio
         stops: parseJson(routeRow.stops),
         active: Boolean(routeRow.active),
       });
-      const origin = await one(executor, sql`SELECT market_id FROM logistics_network_points WHERE id = ${text(routeRow.origin_point_id)}`);
-      marketId = origin ? text(origin.market_id) : null;
+      marketId = snapshot.pointMarketsById.get(text(routeRow.origin_point_id)) ?? null;
     } else {
-      const quote = await one(executor, sql`
-        SELECT market_id, snapshot FROM fulfillment_checkout_quotes
-        WHERE snapshot->'firstMileRoute'->>'id' = ${text(trip.route_id)}
-          OR snapshot->'secondMileRoute'->>'id' = ${text(trip.route_id)}
-        ORDER BY created_at LIMIT 1
-      `);
+      const quote = snapshot.routeQuotesByRouteId.get(text(trip.route_id));
       if (quote) {
         marketId = text(quote.market_id);
-        const snapshot = parseJson(quote.snapshot as Record<string, unknown>);
-        const candidate = text(trip.leg) === "first-mile" ? snapshot.firstMileRoute : snapshot.secondMileRoute;
+        const quoteSnapshot = parseJson(quote.snapshot as Record<string, unknown>);
+        const candidate = text(trip.leg) === "first-mile" ? quoteSnapshot.firstMileRoute : quoteSnapshot.secondMileRoute;
         const parsed = LogisticsRouteSchema.safeParse(candidate);
         if (parsed.success) baseRoute = parsed.data;
       }
@@ -623,41 +831,14 @@ export class PostgresLogisticsAutomationRepository implements LogisticsAutomatio
       stops: stopRows.map(stopProjection),
       active: true,
     }) : null;
-    if (!marketId && route) {
-      const origin = await one(executor, sql`SELECT market_id FROM logistics_network_points WHERE id = ${route.originPointId}`);
-      marketId = origin ? text(origin.market_id) : null;
-    }
-    const policyRow = marketId ? await one(executor, sql`
-      SELECT * FROM dispatch_policies WHERE market_id = ${marketId} AND leg = ${text(trip.leg)} AND active = true
-    `) : null;
-    const contractRows = await rows(executor, sql`
-      SELECT * FROM runner_contracts WHERE leg = ${text(trip.leg)} AND active = true
-        AND effective_from <= ${date(now)} AND (effective_to IS NULL OR effective_to > ${date(now)})
-      ORDER BY runner_id, effective_from DESC, id DESC
-    `);
-    const contracts: DispatchContract[] = [];
-    const seenRunners = new Set<string>();
-    for (const row of contractRows) {
-      if (seenRunners.has(text(row.runner_id))) continue;
-      seenRunners.add(text(row.runner_id));
-      contracts.push(contractProjection(row));
-    }
-    const groupRows = await rows(executor, sql`
-      SELECT g.*, pg.plan_id, p.market_id AS point_market_id, p.latitude AS point_latitude,
-        p.longitude AS point_longitude, p.operational_state, p.verification, p.verification_due_at
-      FROM fulfillment_plan_groups pg
-      JOIN delivery_groups g ON g.id = pg.delivery_group_id
-      JOIN logistics_network_points p ON p.id = g.consolidation_point_id
-      WHERE pg.plan_id = ${text(trip.plan_id)} ORDER BY pg.sequence, g.id
-    `);
-    const firstMileCart = text(trip.leg) === "first-mile" ? await one(executor, sql`
-      SELECT cart_id FROM fulfillment_checkout_quotes
-      WHERE snapshot->'firstMileRoute'->>'id' = ${text(trip.route_id)}
-      ORDER BY created_at DESC LIMIT 1
-    `) : null;
-    if (text(trip.leg) === "first-mile" && !firstMileCart) throw new Error("First-Mile Trip has no route-linked Cart");
-    const firstMileCartId = firstMileCart ? text(firstMileCart.cart_id) : null;
-    const groups = (await this.projectGroups(executor, groupRows)).flatMap((group) => {
+    if (!marketId && route) marketId = snapshot.pointMarketsById.get(route.originPointId) ?? null;
+    const policyRow = marketId ? snapshot.policiesByKey.get(policyKey(marketId, text(trip.leg))) ?? null : null;
+    const contracts = snapshot.contractsByLeg.get(text(trip.leg)) ?? [];
+    const firstMileCartId = text(trip.leg) === "first-mile"
+      ? snapshot.firstMileCartByRouteId.get(text(trip.route_id)) ?? null
+      : null;
+    if (text(trip.leg) === "first-mile" && !firstMileCartId) throw new Error("First-Mile Trip has no route-linked Cart");
+    const groups = (snapshot.groupsByPlan.get(text(trip.plan_id)) ?? []).flatMap((group) => {
       if (!firstMileCartId) return [group];
       const carts = group.carts.filter((cart) => cart.cartId === firstMileCartId);
       return carts.length ? [{ ...group, carts }] : [];
@@ -665,14 +846,7 @@ export class PostgresLogisticsAutomationRepository implements LogisticsAutomatio
     if (firstMileCartId && groups.length === 0) throw new Error("First-Mile Trip route-linked Cart is outside its Delivery Groups");
     let secondMileLoad: DispatchTripSnapshot["secondMileLoad"] = null;
     if (text(trip.leg) === "second-mile") {
-      const load = await one(executor, sql`
-        SELECT l.*, COALESCE((SELECT jsonb_agg(lc.cart_id ORDER BY lc.sequence)
-          FROM second_mile_load_carts lc WHERE lc.load_id = l.id), '[]'::jsonb) AS cart_ids,
-          COALESCE((SELECT SUM(p.reference_weight_kg * p.bag_count)
-            FROM second_mile_load_carts lc JOIN fulfillment_product_packaging p ON p.cart_id = lc.cart_id
-            WHERE lc.load_id = l.id), 0)::float AS reference_weight_kg
-        FROM second_mile_loads l WHERE l.id = ${trip.second_mile_load_id}
-      `);
+      const load = snapshot.secondMileLoadsById.get(text(trip.second_mile_load_id));
       if (load) secondMileLoad = {
         id: text(load.id),
         palletId: text(load.pallet_id),
@@ -702,13 +876,13 @@ export class PostgresLogisticsAutomationRepository implements LogisticsAutomatio
     }
     const opened = openedEvent ? parseJson(openedEvent.payload as Record<string, unknown>) : null;
     const offers: DispatchOfferHistory[] = offerRows.map((offer) => {
-      const snapshot = parseJson(offer.route_snapshot as { route?: { version?: number } });
+      const offerSnapshot = parseJson(offer.route_snapshot as { route?: { version?: number } });
       return {
         id: text(offer.id),
         runnerId: text(offer.runner_id),
         status: text(offer.status) as DispatchOfferHistory["status"],
         offeredAt: millis(offer.offered_at),
-        routeVersion: numeric(snapshot.route?.version ?? 1),
+        routeVersion: numeric(offerSnapshot.route?.version ?? 1),
       };
     });
     return {
@@ -741,12 +915,18 @@ export class PostgresLogisticsAutomationRepository implements LogisticsAutomatio
     offersExpired: number;
     exceptionCreated: boolean;
   }> {
-    return this.db.transaction(async (tx) => {
+    const runnerIds = new Set<string>();
+    let groupIds: string[] = [];
+    return afterLogisticsCommit(this.redis, () => this.db.transaction(async (tx) => {
       const trip = await one(tx, sql`
-        SELECT * FROM fulfillment_trips WHERE id = ${write.tripId}
-          AND status IN ('proposed', 'dispatching') FOR UPDATE
+        SELECT t.*, COALESCE((
+          SELECT jsonb_agg(pg.delivery_group_id) FROM fulfillment_plan_groups pg WHERE pg.plan_id = t.plan_id
+        ), '[]'::jsonb) AS group_ids
+        FROM fulfillment_trips t WHERE t.id = ${write.tripId}
+          AND t.status IN ('proposed', 'dispatching') FOR UPDATE OF t
       `);
       if (!trip) return { offersCreated: 0, offersExpired: 0, exceptionCreated: false };
+      groupIds = parseJson(trip.group_ids as string[]);
       const assignment = await one(tx, sql`SELECT id FROM dispatch_assignments WHERE trip_id = ${write.tripId}`);
       if (assignment) return { offersCreated: 0, offersExpired: 0, exceptionCreated: false };
       const opened = await one(tx, sql`
@@ -768,6 +948,7 @@ export class PostgresLogisticsAutomationRepository implements LogisticsAutomatio
         });
       }
       const existingOffers = await rows(tx, sql`SELECT * FROM dispatch_offers WHERE trip_id = ${write.tripId} FOR UPDATE`);
+      for (const offer of existingOffers) runnerIds.add(text(offer.runner_id));
       const offeredWork = new Set(existingOffers.map((offer) => {
         const snapshot = parseJson(offer.route_snapshot as { route?: { version?: number } });
         return `${text(offer.runner_id)}:${numeric(snapshot.route?.version ?? 1)}`;
@@ -787,6 +968,7 @@ export class PostgresLogisticsAutomationRepository implements LogisticsAutomatio
         if (inserted.length === 0) continue;
         offeredWork.add(workKey);
         offersCreated += 1;
+        runnerIds.add(offer.runnerId);
         await appendOutbox(tx, {
           id: `outbox:runner-offer-created:${offer.id}`,
           aggregateType: "fulfillment-trip",
@@ -809,8 +991,9 @@ export class PostgresLogisticsAutomationRepository implements LogisticsAutomatio
       let exceptionCreated = false;
       if (write.expireUnassigned) {
         const expired = await rows(tx, sql`
-          UPDATE dispatch_offers SET status = 'expired' WHERE trip_id = ${write.tripId} AND status = 'open' RETURNING id
+          UPDATE dispatch_offers SET status = 'expired' WHERE trip_id = ${write.tripId} AND status = 'open' RETURNING id, runner_id
         `);
+        for (const offer of expired) runnerIds.add(text(offer.runner_id));
         offersExpired = expired.length;
         exceptionCreated = await appendOutbox(tx, {
           id: `outbox:dispatch-unassigned:${write.tripId}`,
@@ -829,6 +1012,6 @@ export class PostgresLogisticsAutomationRepository implements LogisticsAutomatio
         });
       }
       return { offersCreated, offersExpired, exceptionCreated };
-    });
+    }), () => ({ runnerIds: [...runnerIds], groupIds }));
   }
 }

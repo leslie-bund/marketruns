@@ -1,8 +1,10 @@
 import { Hono, type Context } from "hono";
 import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
+import type { VersionedCache } from "@market-runs/redis";
 import { errorResponse, jsonResponse } from "../do/runtime/index.js";
 import type { Env } from "../config/env.js";
+import { edgeRedis } from "../config/redis.js";
 import { createLogisticsDatabase, logisticsDatabaseConfigured, type LogisticsDatabase } from "./db.js";
 
 type Row = Record<string, unknown>;
@@ -61,9 +63,11 @@ interface PointMetric {
 export interface OpsPerformanceRouteOptions {
   now?: () => number;
   read?: (query: OpsPerformanceQuery) => Promise<unknown>;
+  cache?: VersionedCache | null;
 }
 
 const DEFAULT_WINDOW_MS = 30 * 24 * 60 * 60_000;
+const MINUTE_MS = 60_000;
 const iso = (value: number | Date): string => (value instanceof Date ? value : new Date(value)).toISOString();
 const text = (value: unknown): string => String(value);
 const numeric = (value: unknown): number => Number(value);
@@ -635,7 +639,8 @@ function parseQuery(c: PerformanceContext, now: number): OpsPerformanceQuery {
   const input = querySchema.parse({
     marketId: c.req.query("marketId"), from: c.req.query("from"), to: c.req.query("to"),
   });
-  const to = input.to === undefined ? now : Date.parse(input.to);
+  const defaultWindow = input.from === undefined && input.to === undefined;
+  const to = input.to === undefined ? (defaultWindow ? Math.floor(now / MINUTE_MS) * MINUTE_MS : now) : Date.parse(input.to);
   const from = input.from === undefined ? to - DEFAULT_WINDOW_MS : Date.parse(input.from);
   if (!Number.isFinite(from) || !Number.isFinite(to) || from >= to) {
     throw new z.ZodError([{ code: "custom", path: ["from"], message: "Observation window must be a finite increasing range" }]);
@@ -652,22 +657,43 @@ export function opsPerformanceRoutes(options: OpsPerformanceRouteOptions = {}): 
     await next();
   });
   app.get("/performance", async (c) => {
-    let resources: ReturnType<typeof createLogisticsDatabase> | undefined;
     try {
       const query = parseQuery(c, (options.now ?? Date.now)());
-      if (options.read) return jsonResponse(await options.read(query));
-      if (!logisticsDatabaseConfigured(c.env)) {
+      if (!options.read && !logisticsDatabaseConfigured(c.env)) {
         return errorResponse(503, "logistics-database-unconfigured", "Configure HYPERDRIVE or local DATABASE_URL for logistics");
       }
-      resources = createLogisticsDatabase(c.env);
-      return jsonResponse(await readOpsPerformance(resources.db, query));
+      const load = async () => {
+        if (options.read) return options.read(query);
+        const resources = createLogisticsDatabase(c.env);
+        try {
+          return await readOpsPerformance(resources.db, query);
+        } finally {
+          await resources.client.end().catch(() => undefined);
+        }
+      };
+      const cache = options.cache === undefined ? edgeRedis(c.env)?.cache : options.cache;
+      if (!cache) return jsonResponse(await load());
+      const identity = c.get("opsIdentity");
+      const key = JSON.stringify([identity.role, query.marketId, query.observationWindow.from, query.observationWindow.to]);
+      const cached = await cache.read({
+        endpoint: "ops-performance",
+        key,
+        load,
+        waitUntil: (promise) => c.executionCtx.waitUntil(promise),
+      });
+      if (cached.status === "retry") {
+        const response = errorResponse(503, "logistics-performance-unavailable", "Durable logistics performance records are unavailable", {
+          retryAfterMs: cached.retryAfterMs,
+        });
+        response.headers.set("Retry-After", String(Math.max(1, Math.ceil(cached.retryAfterMs / 1000))));
+        return response;
+      }
+      return jsonResponse(cached.value);
     } catch (error) {
       if (error instanceof z.ZodError) {
         return errorResponse(400, "invalid-request", "Request failed validation", { issues: error.issues });
       }
       return errorResponse(503, "logistics-performance-unavailable", "Durable logistics performance records are unavailable");
-    } finally {
-      if (resources) await resources.client.end().catch(() => undefined);
     }
   });
   return app;

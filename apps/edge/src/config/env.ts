@@ -62,6 +62,10 @@ export interface Env {
   /** Neon direct connection for CLI/dev; deployed Workers use Hyperdrive. */
   DATABASE_URL?: string;
   HYPERDRIVE?: { connectionString: string };
+  HYPERDRIVE_CACHED?: { connectionString: string };
+  UPSTASH_REDIS_REST_URL?: string;
+  UPSTASH_REDIS_REST_TOKEN?: string;
+  RATE_LIMIT_HMAC_SECRET?: string;
   /** Key for HMAC-SHA256 BVN/NIN digests; dev-key fallback requires explicit ALLOW_HEADER_AUTH=true. */
   ID_DOCUMENT_HMAC_SECRET?: string;
   /**

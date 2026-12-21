@@ -7,7 +7,9 @@ import { fulfillmentOutbox as outboxTable } from "../../../../infra/drizzle/fulf
 import { errorResponse, jsonResponse } from "../do/runtime/index.js";
 import { requireOpsFinance } from "../ops-console/auth.js";
 import type { Env } from "../config/env.js";
+import { edgeRedis } from "../config/redis.js";
 import { createLogisticsDatabase, type LogisticsDatabase } from "./db.js";
+import { afterLogisticsCommit, type LogisticsInvalidationRuntime } from "./repository.js";
 import {
   parseSqlJson as parsed,
   readSqlRows as readRows,
@@ -138,7 +140,10 @@ function storageAssessment(cartQuotes: Row[], periodStart: number, periodEnd: nu
 }
 
 export class PostgresGovernanceStore implements GovernanceStore {
-  constructor(private readonly db: LogisticsDatabase) {}
+  constructor(
+    private readonly db: LogisticsDatabase,
+    private readonly redis?: LogisticsInvalidationRuntime | null,
+  ) {}
 
   async recordSellerPenalty(entry: SellerPenaltyEntry): Promise<SellerPenaltyRecord> {
     return this.db.transaction(async (tx) => {
@@ -171,7 +176,8 @@ export class PostgresGovernanceStore implements GovernanceStore {
   }
 
   async syncDemurrage(now: Date): Promise<DemurrageSyncResult> {
-    return this.db.transaction(async (tx) => {
+    let groupIds: string[] = [];
+    return afterLogisticsCommit(this.redis, () => this.db.transaction(async (tx) => {
       const groups = await readRows(tx, sql`
         SELECT dg.*, (
           SELECT MAX(handoff.occurred_at) FROM fulfillment_final_handoffs handoff
@@ -184,6 +190,7 @@ export class PostgresGovernanceStore implements GovernanceStore {
         LIMIT 100
         FOR UPDATE
       `);
+      groupIds = groups.map((group) => text(group.id));
       let assessmentsCommitted = 0;
       let assessedKobo = 0;
       for (const group of groups) {
@@ -232,7 +239,7 @@ export class PostgresGovernanceStore implements GovernanceStore {
         `);
       }
       return { groupsExamined: groups.length, assessmentsCommitted, assessedKobo };
-    });
+    }), () => ({ groupIds }));
   }
 }
 
@@ -253,7 +260,7 @@ function handle(options: GovernanceRouteOptions, handler: (c: GovernanceContext,
   return async (c: GovernanceContext): Promise<Response> => {
     let resources: ReturnType<typeof createLogisticsDatabase> | undefined;
     try {
-      const store = options.store ?? new PostgresGovernanceStore((resources = createLogisticsDatabase(c.env)).db);
+      const store = options.store ?? new PostgresGovernanceStore((resources = createLogisticsDatabase(c.env)).db, edgeRedis(c.env));
       return await handler(c, new LogisticsGovernanceService(store, options.now));
     } catch (error) {
       return failure(error);

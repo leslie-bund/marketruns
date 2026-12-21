@@ -12,6 +12,7 @@ import type { LogisticsRouteCache, LogisticsWaypoint, ProposedLogisticsRoute } f
 import { planProposedRunnerRoute } from "./route-planner.js";
 import { PostgresLogisticsAutomationRepository } from "./automation-repository.js";
 import { PostgresLogisticsRouteCache } from "./postgres-route-cache.js";
+import type { LogisticsInvalidationRuntime } from "./repository.js";
 
 export type AutomationLeg = RunnerLeg;
 export type AutomationSaveResult = "created" | "already-exists" | "no-longer-eligible";
@@ -227,6 +228,7 @@ export interface ScheduledLogisticsAutomationOptions {
 export interface PostgresScheduledLogisticsAutomationOptions extends Omit<ScheduledLogisticsAutomationOptions, "repository" | "routeCache"> {
   db: LogisticsDatabase;
   routeCache?: LogisticsRouteCache;
+  redis?: LogisticsInvalidationRuntime | null;
 }
 
 type RoutePlanner = typeof planProposedRunnerRoute;
@@ -617,6 +619,7 @@ async function planLastMile(
     cohorts.set(key, cohort);
   }
 
+  let targets: DispatchTripSnapshot[] | null = null;
   for (const cohort of cohorts.values()) {
     cohort.sort((left, right) => left.cutoffAt! - right.cutoffAt! || left.id.localeCompare(right.id));
     const contracts = await options.repository.lastMileContracts(cohort[0]!.consolidationPoint.id, now);
@@ -629,8 +632,8 @@ async function planLastMile(
     }
     const floorRate = JSON.parse(floorRates[0]!) as Omit<FloorRateInputs, "distanceMeters" | "estimatedDurationMs">;
     const capacity = Math.min(...capacities.map((capacity) => capacity!));
+    if (targets === null) targets = await options.repository.replanningTrips(now);
     for (const group of cohort) {
-      const targets = await options.repository.replanningTrips(now);
       const compatible = targets.filter((target) => target.leg === "last-mile" && target.route && target.lastMilePlan &&
         target.groups.length > 0 && target.groups.every((candidate) => candidate.consolidationPoint.id === group.consolidationPoint.id &&
           candidate.serviceDay === group.serviceDay) && !target.groups.some((candidate) => candidate.id === group.id));
@@ -653,7 +656,10 @@ async function planLastMile(
           routePlanner,
           now,
         });
-        if (result.revised) summary.revisedTrips += 1;
+        if (result.revised) {
+          summary.revisedTrips += 1;
+          targets = await options.repository.replanningTrips(now);
+        }
         summary.planningTriages += result.triaged;
         continue;
       }
@@ -673,7 +679,10 @@ async function planLastMile(
         routePlanner,
         now,
       });
-      if (result.saved) summary.plannedTrips += 1;
+      if (result.saved) {
+        summary.plannedTrips += 1;
+        targets = await options.repository.replanningTrips(now);
+      }
       summary.planningTriages += result.triaged;
     }
   }
@@ -873,7 +882,7 @@ export async function runPostgresScheduledLogisticsAutomation(
   options: PostgresScheduledLogisticsAutomationOptions,
 ): Promise<LogisticsAutomationSummary> {
   return runScheduledLogisticsAutomation({
-    repository: new PostgresLogisticsAutomationRepository(options.db),
+    repository: new PostgresLogisticsAutomationRepository(options.db, options.redis),
     osrmBaseUrl: options.osrmBaseUrl,
     routeCache: options.routeCache ?? new PostgresLogisticsRouteCache(options.db),
     ...(options.now !== undefined ? { now: options.now } : {}),

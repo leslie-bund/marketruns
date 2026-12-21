@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { AppState } from "react-native";
+import { createPollingController } from "./polling";
 
 /**
- * Poll a read endpoint while the screen is mounted. Live updates broadcast
- * over WebSockets, while polling is the fallback — refresh errors are surfaced,
- * not swallowed.
+ * Poll a read endpoint while the screen is mounted and foregrounded. Live
+ * updates broadcast over WebSockets, while polling is the fallback — refresh
+ * errors are surfaced, not swallowed.
  */
 export function usePoll<T>(load: () => Promise<T>, intervalMs = 3000): {
   data: T | null;
@@ -14,38 +16,36 @@ export function usePoll<T>(load: () => Promise<T>, intervalMs = 3000): {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
-  const mounted = useRef(true);
   const loadRef = useRef(load);
+  const controllerRef = useRef<ReturnType<typeof createPollingController<T>> | null>(null);
   loadRef.current = load;
 
-  const refresh = useCallback(() => setTick((value) => value + 1), []);
+  const refresh = useCallback(() => {
+    setTick((value) => value + 1);
+    controllerRef.current?.refresh();
+  }, []);
 
   useEffect(() => {
-    mounted.current = true;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let busy = false;
-    const poll = async () => {
-      if (busy) return;
-      busy = true;
-      try {
-        const result = await loadRef.current();
-        if (mounted.current) {
-          setData(result);
-          setError(null);
-        }
-      } catch (cause) {
-        if (mounted.current) setError(cause instanceof Error ? cause.message : String(cause));
-      } finally {
-        busy = false;
-        timer = setTimeout(poll, intervalMs);
-      }
-    };
-    void poll();
+    const controller = createPollingController({
+      load: () => loadRef.current(),
+      intervalMs,
+      isForeground: () => AppState.currentState === "active",
+      subscribeToForeground: (listener) => {
+        const subscription = AppState.addEventListener("change", listener);
+        return () => subscription.remove();
+      },
+      onData: (result) => {
+        setData(result);
+        setError(null);
+      },
+      onError: (cause) => setError(cause instanceof Error ? cause.message : String(cause)),
+    });
+    controllerRef.current = controller;
     return () => {
-      mounted.current = false;
-      clearTimeout(timer);
+      controller.dispose();
+      if (controllerRef.current === controller) controllerRef.current = null;
     };
-  }, [intervalMs, tick]);
+  }, [intervalMs]);
 
   return { data, error, refreshing: tick > 0 && data === null, refresh };
 }

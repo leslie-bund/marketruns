@@ -2,6 +2,7 @@ import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Env } from "../config/env.js";
+import { edgeRedis } from "../config/redis.js";
 import { errorResponse, jsonResponse } from "../do/runtime/index.js";
 import { participant, requireTransactionRole } from "../app/middleware/participant.js";
 import { requireOpsRole } from "../ops-console/auth.js";
@@ -131,7 +132,7 @@ function withDependencies(options: OrderDisputeRouteOptions, handler: (c: OrderD
           return errorResponse(503, "logistics-database-unconfigured", "Configure HYPERDRIVE or local DATABASE_URL for final-order disputes");
         }
         resources = createLogisticsDatabase(c.env);
-        store = new DrizzleFinalOrderStore(resources.db);
+        store = new DrizzleFinalOrderStore(resources.db, edgeRedis(c.env));
         directory = new DrizzleOrderDisputeDirectory(resources.db);
       }
       return await handler(c, { store, directory });

@@ -1,4 +1,5 @@
 import { sql, type SQL } from "drizzle-orm";
+import type { EpochInvalidation, EpochInvalidator } from "@market-runs/redis";
 import {
   BagCategorySchema,
   LogisticsRouteSchema,
@@ -30,6 +31,23 @@ export class LogisticsError extends Error {
     super(message);
     this.name = "LogisticsError";
   }
+}
+
+export interface LogisticsInvalidationRuntime {
+  epochs: EpochInvalidator;
+}
+
+export async function afterLogisticsCommit<T>(
+  redis: LogisticsInvalidationRuntime | null | undefined,
+  commit: () => Promise<T>,
+  invalidation: EpochInvalidation | ((value: T) => EpochInvalidation),
+): Promise<T> {
+  const value = await commit();
+  if (!redis) return value;
+  const plan = typeof invalidation === "function" ? invalidation(value) : invalidation;
+  if (!plan.config && !(plan.runnerIds?.length) && !(plan.groupIds?.length)) return value;
+  await redis.epochs.afterCommit(async () => undefined, plan);
+  return value;
 }
 
 export interface OpsActor {
@@ -414,7 +432,10 @@ function operatorRoleCan(role: OperatorScope["role"], permission: "custody" | "i
 }
 
 export class PostgresLogisticsRepository implements LogisticsRepository {
-  constructor(private readonly db: LogisticsDatabase) {}
+  constructor(
+    private readonly db: LogisticsDatabase,
+    private readonly redis?: LogisticsInvalidationRuntime | null,
+  ) {}
 
   rehearsalProvisioning(input: RehearsalProvisioningRequest): Promise<RehearsalProvisioningChecklist> {
     return readRehearsalProvisioningChecklist(this.db, input);
@@ -489,7 +510,7 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
   }
 
   async savePoint(actor: OpsActor, point: PointWrite, now: number) {
-    return this.db.transaction(async (tx) => {
+    return afterLogisticsCommit(this.redis, () => this.db.transaction(async (tx) => {
       await this.savePointInTransaction(tx, actor, point, now);
       const saved = requireRow(await one(tx, sql`SELECT * FROM logistics_network_points WHERE id = ${point.id}`), "Logistics Point was not saved");
       await appendOutbox(tx, {
@@ -502,11 +523,11 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
         now,
       });
       return { id: text(saved.id) };
-    }).then(async () => (await this.listPoints(now)).find((candidate) => candidate.id === point.id)!);
+    }).then(async () => (await this.listPoints(now)).find((candidate) => candidate.id === point.id)!), { config: true });
   }
 
   async bindPointToOrganization(actor: OpsActor, pointId: string, organizationId: string, now: number) {
-    return this.db.transaction(async (tx) => {
+    return afterLogisticsCommit(this.redis, () => this.db.transaction(async (tx) => {
       const point = await one(tx, sql`
         SELECT id, name, kind, organization_id
         FROM logistics_network_points
@@ -541,7 +562,7 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
         kind: text(point.kind),
         alreadyBound: existingOrganizationId !== null,
       };
-    });
+    }), { config: true });
   }
 
   private async savePointInTransaction(tx: Transaction, actor: OpsActor, point: PointWrite, now: number): Promise<void> {
@@ -586,7 +607,7 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
   }
 
   async commandPoint(actor: OpsActor, pointId: string, command: PointStateCommand, now: number) {
-    return this.db.transaction(async (tx) => {
+    return afterLogisticsCommit(this.redis, () => this.db.transaction(async (tx) => {
       const current = requireRow(await one(tx, sql`SELECT * FROM logistics_network_points WHERE id = ${pointId} FOR UPDATE`), "Logistics Point not found");
       const verification = command.verification ?? text(current.verification) as PointWrite["verification"];
       const verificationDueAt = command.verificationDueAt === undefined ? current.verification_due_at : date(command.verificationDueAt);
@@ -616,7 +637,7 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
       const point = (await this.listPoints(now)).find((candidate) => candidate.id === pointId);
       if (!point) throw new LogisticsError(404, "not-found", "Logistics Point not found");
       return point;
-    });
+    }), { config: true });
   }
 
   async closePoint(actor: OpsActor, pointId: string, now: number) {
@@ -683,7 +704,7 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
 
   async saveRoute(actor: OpsActor, route: RouteWrite, now: number) {
     const value = LogisticsRouteSchema.parse(route);
-    return this.db.transaction(async (tx) => {
+    return afterLogisticsCommit(this.redis, () => this.db.transaction(async (tx) => {
       await this.assertRouteMarketMappings(tx, value, route.marketIds);
       if (value.active) await this.assertRoutePointsOperational(tx, value, now);
       if (value.active) {
@@ -725,7 +746,7 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
         WHERE r.id = ${value.id} AND r.version = ${value.version}
       `), "Logistics Route was not saved");
       return this.staticRouteProjection(saved);
-    });
+    }), { config: true });
   }
 
   private async assertRouteMarketMappings(tx: Transaction, route: LogisticsRoute, marketIds: string[]): Promise<void> {
@@ -776,7 +797,7 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
   }
 
   async retireRoute(actor: OpsActor, routeId: string, now: number) {
-    await this.db.transaction(async (tx) => {
+    await afterLogisticsCommit(this.redis, () => this.db.transaction(async (tx) => {
       const changed = await rows(tx, sql`
         UPDATE logistics_routes SET active = false, retired_at = ${date(now)}
         WHERE id = ${routeId} AND active = true
@@ -792,7 +813,7 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
         payload: { actorId: actor.id, routeId },
         now,
       });
-    });
+    }), { config: true });
   }
 
   async listBagCategories() {
@@ -813,7 +834,7 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
 
   async saveBagCategory(actor: OpsActor, category: BagCategory, now: number) {
     const value = BagCategorySchema.parse(category);
-    await this.db.transaction(async (tx) => {
+    await afterLogisticsCommit(this.redis, () => this.db.transaction(async (tx) => {
       if (value.active) {
         await tx.execute(sql`
           UPDATE bag_categories SET active = false, retired_at = ${date(now)}
@@ -844,12 +865,12 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
         payload: { actorId: actor.id, categoryId: value.id, version: value.version, active: value.active },
         now,
       });
-    });
+    }), { config: true });
     return value;
   }
 
   async retireBagCategory(actor: OpsActor, categoryId: string, now: number) {
-    await this.db.transaction(async (tx) => {
+    await afterLogisticsCommit(this.redis, () => this.db.transaction(async (tx) => {
       const changed = await rows(tx, sql`
         UPDATE bag_categories SET active = false, retired_at = ${date(now)}
         WHERE id = ${categoryId} AND active = true RETURNING id
@@ -864,7 +885,7 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
         payload: { actorId: actor.id, categoryId },
         now,
       });
-    });
+    }), { config: true });
   }
 
   async listRunnerContracts() {
@@ -919,7 +940,7 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
       ...contract.floorRate,
       ...(contract.bagCapacity !== null && contract.bagCapacity !== undefined ? { bagCapacity: contract.bagCapacity } : {}),
     } : null;
-    await this.db.transaction(async (tx) => {
+    await afterLogisticsCommit(this.redis, () => this.db.transaction(async (tx) => {
       await tx.execute(sql`
         INSERT INTO runner_contracts (
           id, runner_id, leg, channel, active, fixed_consignment_fee_kobo, rate_amount_kobo,
@@ -948,13 +969,13 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
         payload: { actorId: actor.id, contractId: contract.id, runnerId: contract.runnerId, active: contract.active },
         now,
       });
-    });
+    }), { config: true });
     const stored = requireRow(await one(this.db, sql`SELECT * FROM runner_contracts WHERE id = ${contract.id}`), "Runner Contract was not saved");
     return this.runnerContractProjection(stored);
   }
 
   async retireRunnerContract(actor: OpsActor, contractId: string, now: number) {
-    await this.db.transaction(async (tx) => {
+    await afterLogisticsCommit(this.redis, () => this.db.transaction(async (tx) => {
       const changed = await rows(tx, sql`
         UPDATE runner_contracts SET active = false WHERE id = ${contractId} AND active = true RETURNING id
       `);
@@ -968,7 +989,7 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
         payload: { actorId: actor.id, contractId },
         now,
       });
-    });
+    }), { config: true });
   }
 
   async listDispatchPolicies() {
@@ -1001,7 +1022,7 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
       openWindowMs: policy.openWindowMs,
     });
     const id = policy.id ?? `dispatch-policy:${policy.marketId}:${policy.leg}`;
-    await this.db.transaction(async (tx) => {
+    await afterLogisticsCommit(this.redis, () => this.db.transaction(async (tx) => {
       requireRow(await one(tx, sql`SELECT id FROM markets WHERE id = ${policy.marketId}`), "Market not found");
       if (policy.active) {
         await tx.execute(sql`
@@ -1031,7 +1052,7 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
         payload: { actorId: actor.id, policy: normalized, active: policy.active },
         now,
       });
-    });
+    }), { config: true });
     const saved = (await this.listDispatchPolicies()).find((candidate) => candidate.id === id);
     if (!saved) throw new LogisticsError(503, "policy-unavailable", "Dispatch Policy could not be read after writing");
     return saved;
@@ -1388,7 +1409,11 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
           COALESCE((SELECT jsonb_agg(c.cart_id ORDER BY c.cart_id) FROM fulfillment_carts c
             WHERE c.delivery_group_id = g.id ${cartFilter}), '[]'::jsonb) AS cart_ids,
           COALESCE((SELECT SUM(c.bag_count) FROM fulfillment_carts c WHERE c.delivery_group_id = g.id ${cartFilter}), 0)::int AS bag_count,
-          COALESCE((SELECT SUM(c.declared_bag_volume_cm3) FROM fulfillment_carts c WHERE c.delivery_group_id = g.id ${cartFilter}), 0)::float AS volume_cm3
+          COALESCE((SELECT SUM(c.declared_bag_volume_cm3) FROM fulfillment_carts c WHERE c.delivery_group_id = g.id ${cartFilter}), 0)::float AS volume_cm3,
+          (SELECT COUNT(*)::int FROM fulfillment_carts c WHERE c.delivery_group_id = g.id ${cartFilter}) AS cart_count,
+          (SELECT COUNT(*)::int FROM fulfillment_carts c WHERE c.delivery_group_id = g.id ${cartFilter}
+            AND (c.buyer_id <> g.buyer_id OR c.payment_status <> 'paid'
+              ${leg === "first-mile" ? sql`` : sql`OR c.preparation_status <> 'ready-for-collection'`})) AS unavailable_cart_count
         FROM fulfillment_plan_groups pg
         JOIN delivery_groups g ON g.id = pg.delivery_group_id
         WHERE pg.plan_id = ${text(row.plan_id)}
@@ -1400,25 +1425,8 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
       : planGroups;
     if (groups.length === 0 || stops.length < 2) throw new LogisticsError(503, "offer-incomplete", "Runner Offer requires Delivery Groups and complete stops");
     for (const group of groups) {
-      const cartCount = await one(executor, sql`SELECT COUNT(*)::int AS count FROM fulfillment_carts c WHERE c.delivery_group_id = ${text(group.id)} ${cartFilter}`);
-      if (numeric(cartCount?.count) === 0) return null;
-      if (leg === "first-mile") {
-        const unavailable = await one(executor, sql`
-          SELECT 1 AS blocked FROM fulfillment_carts c
-          WHERE c.delivery_group_id = ${text(group.id)} ${cartFilter}
-            AND (c.buyer_id <> ${text(group.buyer_id)} OR c.payment_status <> 'paid') LIMIT 1
-        `);
-        if (unavailable) return null;
-        continue;
-      }
-      if (group.locked_at === null) return null;
-      const unavailable = await one(executor, sql`
-        SELECT 1 AS blocked FROM fulfillment_carts
-        WHERE delivery_group_id = ${text(group.id)}
-          AND (payment_status <> 'paid' OR preparation_status <> 'ready-for-collection')
-        LIMIT 1
-      `);
-      if (unavailable) return null;
+      if (numeric(group.cart_count) === 0 || numeric(group.unavailable_cart_count) > 0) return null;
+      if (leg !== "first-mile" && group.locked_at === null) return null;
     }
 
     const snapshotRoute = (rawSnapshot.route ?? rawSnapshot) as unknown;
@@ -1595,7 +1603,9 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
   }
 
   async acceptRunnerOffer(actor: RunnerActor, offerId: string, now: number) {
-    return this.db.transaction(async (tx) => {
+    const runnerIds = new Set<string>([actor.id]);
+    let groupIds: string[] = [];
+    return afterLogisticsCommit(this.redis, () => this.db.transaction(async (tx) => {
       const existing = await one(tx, sql`
         SELECT a.*, o.runner_id FROM dispatch_assignments a
         JOIN dispatch_offers o ON o.id = a.offer_id
@@ -1624,6 +1634,7 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
       }
       const offer = await this.runnerOfferView(tx, row, now);
       if (!offer) throw new LogisticsError(409, "offer-not-eligible", "Runner channel, Dispatch window, Contract, or Delivery Group readiness is not eligible");
+      groupIds = offer.deliveryGroups.map((group) => String(group.id));
       if (offer.capacity.used > offer.capacity.limit) throw new LogisticsError(409, "capacity-exceeded", "Runner Trip exceeds its declared capacity");
       const accepted = await rows(tx, sql`
         UPDATE dispatch_offers SET status = 'accepted'
@@ -1648,10 +1659,12 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
         RETURNING id
       `);
       if (trip.length === 0) throw new LogisticsError(409, "trip-unavailable", "Runner Trip changed before assignment");
-      await tx.execute(sql`
+      const expiredOffers = await rows(tx, sql`
         UPDATE dispatch_offers SET status = 'expired'
         WHERE trip_id = ${offer.tripId} AND id <> ${offerId} AND status = 'open'
+        RETURNING runner_id
       `);
+      for (const expired of expiredOffers) runnerIds.add(text(expired.runner_id));
       await appendOutbox(tx, {
         id: `outbox:runner-assignment:${assignmentId}`,
         aggregateType: "fulfillment-trip",
@@ -1662,7 +1675,7 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
         now,
       });
       return this.assignmentProjection(inserted[0]!, false);
-    });
+    }), () => ({ runnerIds: [...runnerIds], groupIds }));
   }
 
   private assignmentProjection(assignment: Row, idempotent: boolean) {
@@ -1682,10 +1695,17 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
   }
 
   async declineRunnerOffer(actor: RunnerActor, offerId: string, now: number) {
-    return this.db.transaction(async (tx) => {
+    let groupIds: string[] = [];
+    return afterLogisticsCommit(this.redis, () => this.db.transaction(async (tx) => {
       const offer = requireRow(await one(tx, sql`
-        SELECT * FROM dispatch_offers WHERE id = ${offerId} AND runner_id = ${actor.id} FOR UPDATE
+        SELECT o.*, COALESCE((
+          SELECT jsonb_agg(pg.delivery_group_id) FROM fulfillment_plan_groups pg
+          JOIN fulfillment_trips t ON t.plan_id = pg.plan_id
+          WHERE t.id = o.trip_id
+        ), '[]'::jsonb) AS group_ids
+        FROM dispatch_offers o WHERE o.id = ${offerId} AND o.runner_id = ${actor.id} FOR UPDATE OF o
       `), "Runner Offer not found");
+      groupIds = parseJson(offer.group_ids as string[]);
       if (offer.status === "rejected") return { offerId, status: "rejected", idempotent: true };
       if (offer.status !== "open") throw new LogisticsError(409, "offer-unavailable", "Only an open Runner Offer can be declined");
       await tx.execute(sql`UPDATE dispatch_offers SET status = 'rejected' WHERE id = ${offerId} AND status = 'open'`);
@@ -1699,7 +1719,7 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
         now,
       });
       return { offerId, status: "rejected", idempotent: false };
-    });
+    }), () => ({ runnerIds: [actor.id], groupIds }));
   }
 
   async buyerDeliveryGroup(buyerId: string, deliveryGroupId: string): Promise<BuyerFulfillmentProjection> {
@@ -1949,10 +1969,11 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
   }
 
   async recordInventoryMovement(scope: OperatorScope, pointId: string, input: { id: string; cartId: string; fromLocation: string; toLocation: string; note?: string }, now: number) {
-    return this.db.transaction(async (tx) => {
+    let groupId = "";
+    return afterLogisticsCommit(this.redis, () => this.db.transaction(async (tx) => {
       await this.assertOperatorScope(tx, scope, pointId, "inventory");
-      requireRow(await one(tx, sql`
-        SELECT c.cart_id FROM fulfillment_carts c JOIN delivery_groups g ON g.id = c.delivery_group_id
+      const cart = requireRow(await one(tx, sql`
+        SELECT c.cart_id, c.delivery_group_id FROM fulfillment_carts c JOIN delivery_groups g ON g.id = c.delivery_group_id
         WHERE c.cart_id = ${input.cartId} AND ${this.cartPointCondition(pointId)}
           AND EXISTS (
             SELECT 1 FROM custody_event_subjects s JOIN custody_events e ON e.id = s.event_id
@@ -1961,6 +1982,7 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
           )
         FOR UPDATE OF c
       `), "Received Cart at this Point not found");
+      groupId = text(cart.delivery_group_id);
       const metadata = {
         pointId,
         cartId: input.cartId,
@@ -1992,7 +2014,7 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
         now,
       });
       return { id: input.id, cartId: input.cartId, pointId, fromLocation: input.fromLocation, toLocation: input.toLocation, createdAt: millis(stored.occurred_at) };
-    });
+    }), () => ({ groupIds: [groupId] }));
   }
 
   async operatorRoutes(scope: OperatorScope, pointId: string, now: number) {
@@ -2022,10 +2044,13 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
   }
 
   async createDispatchOffer(scope: OperatorScope, pointId: string, input: { offerId: string; tripId: string; runnerId: string }, now: number) {
-    return this.db.transaction(async (tx) => {
+    let groupIds: string[] = [];
+    return afterLogisticsCommit(this.redis, () => this.db.transaction(async (tx) => {
       await this.assertOperatorScope(tx, scope, pointId, "dispatch");
       const trip = requireRow(await one(tx, sql`
-        SELECT t.*, origin.market_id, r.origin_point_id, r.destination_point_id FROM fulfillment_trips t
+        SELECT t.*, origin.market_id, r.origin_point_id, r.destination_point_id,
+          COALESCE((SELECT jsonb_agg(pg.delivery_group_id) FROM fulfillment_plan_groups pg WHERE pg.plan_id = t.plan_id), '[]'::jsonb) AS group_ids
+        FROM fulfillment_trips t
         LEFT JOIN logistics_routes r ON r.id = t.route_id AND r.version = t.route_version
         LEFT JOIN logistics_network_points origin ON origin.id = r.origin_point_id
         WHERE t.id = ${input.tripId} AND t.leg IN ('second-mile', 'last-mile')
@@ -2035,6 +2060,7 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
           ))
         FOR UPDATE OF t
       `), "Proposed Runner Trip at this Point not found");
+      groupIds = parseJson(trip.group_ids as string[]);
       const policy = requireRow(await one(tx, sql`
         SELECT * FROM dispatch_policies WHERE market_id = ${trip.market_id} AND leg = ${trip.leg} AND active = true
       `), "Active per-Market/per-leg Dispatch Policy not found");
@@ -2097,7 +2123,7 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
         now,
       });
       return { id: input.offerId, offerId: input.offerId, tripId: input.tripId, runnerId: input.runnerId, status: text(stored.status), offeredAt: millis(stored.offered_at), expiresAt: millis(stored.expires_at) };
-    });
+    }), () => ({ runnerIds: [input.runnerId], groupIds }));
   }
 
   async listPackagingDiscrepancies(scope?: OperatorScope, pointId?: string) {
@@ -2137,7 +2163,8 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
   }
 
   async recordPackagingDiscrepancy(scope: OperatorScope, pointId: string, input: PackagingDiscrepancyWrite) {
-    return this.db.transaction(async (tx) => {
+    let groupId = "";
+    return afterLogisticsCommit(this.redis, () => this.db.transaction(async (tx) => {
       await this.assertOperatorScope(tx, scope, pointId, "inventory");
       const packaging = requireRow(await one(tx, sql`
         SELECT p.*, c.delivery_group_id FROM fulfillment_product_packaging p
@@ -2147,6 +2174,7 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
           AND ${this.cartPointCondition(pointId)}
         FOR UPDATE OF p, c
       `), "Accepted Product packaging at this Point not found");
+      groupId = text(packaging.delivery_group_id);
       const expected = {
         bagCategoryId: text(packaging.bag_category_id),
         bagCategoryVersion: numeric(packaging.bag_category_version),
@@ -2183,12 +2211,18 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
         now: input.recordedAt,
       });
       return this.discrepancyProjection(stored);
-    });
+    }), () => ({ groupIds: [groupId] }));
   }
 
   async reviewPackagingDiscrepancy(actor: OpsActor, discrepancyId: string, status: "accepted" | "resolved", now: number) {
-    return this.db.transaction(async (tx) => {
-      const discrepancy = requireRow(await one(tx, sql`SELECT * FROM packaging_discrepancies WHERE id = ${discrepancyId} FOR UPDATE`), "Packaging discrepancy not found");
+    let groupId = "";
+    return afterLogisticsCommit(this.redis, () => this.db.transaction(async (tx) => {
+      const discrepancy = requireRow(await one(tx, sql`
+        SELECT d.*, c.delivery_group_id FROM packaging_discrepancies d
+        JOIN fulfillment_carts c ON c.cart_id = d.cart_id
+        WHERE d.id = ${discrepancyId} FOR UPDATE OF d
+      `), "Packaging discrepancy not found");
+      groupId = text(discrepancy.delivery_group_id);
       if (discrepancy.status !== "open" && discrepancy.status !== status) {
         throw new LogisticsError(409, "discrepancy-write-once", "A reviewed Packaging discrepancy cannot be reviewed again with a different decision");
       }
@@ -2209,11 +2243,11 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
       }
       const stored = requireRow(await one(tx, sql`SELECT * FROM packaging_discrepancies WHERE id = ${discrepancyId}`), "Packaging discrepancy not found");
       return this.discrepancyProjection(stored);
-    });
+    }), () => ({ groupIds: [groupId] }));
   }
 
   async lockDeliveryGroup(actor: OpsActor | OperatorScope, deliveryGroupId: string, pointId: string | undefined, now: number) {
-    return this.db.transaction(async (tx) => {
+    return afterLogisticsCommit(this.redis, () => this.db.transaction(async (tx) => {
       if (actor.kind === "operator") {
         if (!pointId) throw new LogisticsError(403, "point-scope-required", "Point scope is required");
         await this.assertOperatorScope(tx, actor, pointId, "manage");
@@ -2261,7 +2295,7 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
         lockedAt: millis(stored.locked_at),
         carts: carts.map((cart) => ({ cartId: text(cart.cart_id), marketId: text(cart.market_id), paymentStatus: text(cart.payment_status), preparationStatus: text(cart.preparation_status) })),
       };
-    });
+    }), { groupIds: [deliveryGroupId] });
   }
 
   async issueCustodyChallenge(actor: ParticipantActor | OperatorScope, challenge: CustodyChallengeWrite) {
@@ -2303,7 +2337,8 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
   }
 
   async confirmCustodyChallenge(actor: ParticipantActor | OperatorScope, input: CustodyConfirmationInput, secret: string, now: number) {
-    return this.db.transaction(async (tx) => {
+    let invalidation: EpochInvalidation = {};
+    return afterLogisticsCommit(this.redis, () => this.db.transaction(async (tx) => {
       const prior = await one(tx, sql`SELECT * FROM custody_events WHERE id = ${input.eventId}`);
       if (prior) {
         const actorId = actor.kind === "operator" ? actor.participantId : actor.id;
@@ -2315,6 +2350,11 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
       const challenge = await this.lockAndVerifyChallenge(tx, actor, input.proof, secret, now, input.connectivity === "online");
       const decoded = this.decodeChallenge(challenge);
       const subjects = decoded.subjects;
+      invalidation = await this.custodyDisplayInvalidation(
+        tx,
+        challenge.trip_id === null ? null : text(challenge.trip_id),
+        subjects,
+      );
       const issuedAt = millis(challenge.issued_at);
       const expiresAt = millis(challenge.expires_at);
       if (input.photos.some((photo) => photo.capturedAt < issuedAt || photo.capturedAt > now || now - photo.capturedAt > expiresAt - issuedAt)) {
@@ -2392,7 +2432,35 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
       }
       const stored = requireRow(await one(tx, sql`SELECT * FROM custody_events WHERE id = ${input.eventId}`), "Custody Event was not stored");
       return this.custodyEventProjection(stored, false);
-    });
+    }), () => invalidation);
+  }
+
+  private async custodyDisplayInvalidation(tx: Transaction, tripId: string | null, subjects: CustodySubjectsInput): Promise<EpochInvalidation> {
+    const cartIds = subjects.cartIds ?? [];
+    const productIds = subjects.productIds ?? [];
+    const palletIds = subjects.palletIds ?? [];
+    const [runners, tripGroups, subjectGroups] = await Promise.all([
+      tripId ? rows(tx, sql`SELECT runner_id FROM dispatch_offers WHERE trip_id = ${tripId}`) : [],
+      tripId ? rows(tx, sql`
+        SELECT pg.delivery_group_id FROM fulfillment_trips t
+        JOIN fulfillment_plan_groups pg ON pg.plan_id = t.plan_id WHERE t.id = ${tripId}
+      `) : [],
+      rows(tx, sql`
+        SELECT DISTINCT c.delivery_group_id FROM fulfillment_carts c
+        WHERE c.cart_id = ANY(${textArray(cartIds)}::text[])
+          OR c.cart_id IN (
+            SELECT p.cart_id FROM fulfillment_product_packaging p WHERE p.product_id = ANY(${textArray(productIds)}::text[])
+          )
+          OR c.cart_id IN (
+            SELECT lc.cart_id FROM second_mile_loads l JOIN second_mile_load_carts lc ON lc.load_id = l.id
+            WHERE l.pallet_id = ANY(${textArray(palletIds)}::text[])
+          )
+      `),
+    ]);
+    return {
+      runnerIds: runners.map((row) => text(row.runner_id)),
+      groupIds: [...new Set([...tripGroups, ...subjectGroups].map((row) => text(row.delivery_group_id)))],
+    };
   }
 
   private async applyConfirmedTripCustody(tx: Transaction, input: {

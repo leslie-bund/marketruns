@@ -9,7 +9,7 @@ import {
   type RunnerProposedTrip,
   type RunnerTripSellerContacts,
 } from "../../src/api";
-import { ProposedRunnerTripCard, RunnerCustodyControl, runnerTripToCard } from "../../src/features/logistics";
+import { partitionRunnerTrips, ProposedRunnerTripCard, RunnerCustodyControl, runnerTripToCard } from "../../src/features/logistics";
 import { Button, Card, KeyValue, Page, Section, s } from "../../src/ui";
 
 type PendingAction = {
@@ -139,18 +139,13 @@ function RunnerTripSection({
 }
 
 export default function RunnerTrips() {
-  const firstMile = usePoll(() => listRunnerTrips("first-mile"), 10000);
-  const secondMile = usePoll(() => listRunnerTrips("second-mile"), 10000);
-  const lastMile = usePoll(() => listRunnerTrips("last-mile"), 10000);
+  const poll = usePoll(() => listRunnerTrips(), 10000);
+  const { firstMile, secondMile, lastMile } = partitionRunnerTrips(poll.data);
   const [pending, setPending] = useState<PendingAction>(null);
   const [mutationError, setMutationError] = useState<string | null>(null);
   const [sellerContacts, setSellerContacts] = useState<SellerContactsState>(null);
 
-  const refresh = () => {
-    firstMile.refresh();
-    secondMile.refresh();
-    lastMile.refresh();
-  };
+  const refresh = poll.refresh;
 
   const act = async (tripId: string, action: "accept" | "decline") => {
     if (pending) return;
@@ -167,7 +162,7 @@ export default function RunnerTrips() {
   };
 
   const showSellerContacts = async (tripId: string) => {
-    if (!firstMile.data?.some((trip) => trip.offer.tripId === tripId && trip.assignment?.status === "assigned")) return;
+    if (!firstMile?.some((trip) => trip.offer.tripId === tripId && trip.assignment?.status === "assigned")) return;
     setSellerContacts({ tripId, contacts: null, error: null, pending: true });
     try {
       const contacts = await getRunnerTripSellerContacts(tripId);
@@ -189,10 +184,10 @@ export default function RunnerTrips() {
       {mutationError ? <Card><Text style={s.body}>{mutationError}</Text><Button title="Retry proposals" secondary onPress={refresh} /></Card> : null}
       <RunnerTripSection
         title="First-Mile"
-        trips={firstMile.data}
-        error={firstMile.error}
+        trips={firstMile}
+        error={poll.error}
         pending={pending}
-        onRetry={firstMile.refresh}
+        onRetry={refresh}
         onAccept={(tripId) => void act(tripId, "accept")}
         onDecline={(tripId) => void act(tripId, "decline")}
         sellerContacts={sellerContacts}
@@ -201,20 +196,20 @@ export default function RunnerTrips() {
       />
       <RunnerTripSection
         title="Second-Mile"
-        trips={secondMile.data}
-        error={secondMile.error}
+        trips={secondMile}
+        error={poll.error}
         pending={pending}
-        onRetry={secondMile.refresh}
+        onRetry={refresh}
         onAccept={(tripId) => void act(tripId, "accept")}
         onDecline={(tripId) => void act(tripId, "decline")}
         onCustodyRecorded={refresh}
       />
       <RunnerTripSection
         title="Last-Mile"
-        trips={lastMile.data}
-        error={lastMile.error}
+        trips={lastMile}
+        error={poll.error}
         pending={pending}
-        onRetry={lastMile.refresh}
+        onRetry={refresh}
         onAccept={(tripId) => void act(tripId, "accept")}
         onDecline={(tripId) => void act(tripId, "decline")}
         onCustodyRecorded={refresh}

@@ -292,9 +292,9 @@ test("role screens mount real fulfillment routes and checkout no longer sets up 
   assert.match(read("app/runner/index.tsx"), /\/runner\/trips/);
   assert.match(read("app/buyer/index.tsx"), /\/buyer\/fulfillment/);
   assert.match(read("app/seller/negotiations.tsx"), /\/seller\/packaging/);
-  assert.match(read("app/runner/trips.tsx"), /listRunnerTrips\("first-mile"\)/);
-  assert.match(read("app/runner/trips.tsx"), /listRunnerTrips\("second-mile"\)/);
-  assert.match(read("app/runner/trips.tsx"), /listRunnerTrips\("last-mile"\)/);
+  assert.match(read("app/runner/trips.tsx"), /usePoll\(\(\) => listRunnerTrips\(\), 10000\)/);
+  assert.match(read("app/runner/trips.tsx"), /partitionRunnerTrips\(poll\.data\)/);
+  assert.doesNotMatch(read("app/runner/trips.tsx"), /listRunnerTrips\("/);
   assert.match(read("app/buyer/fulfillment.tsx"), /getBuyerFulfillmentStatus/);
   assert.match(read("app/seller/packaging.tsx"), /saveProductPackaging/);
 

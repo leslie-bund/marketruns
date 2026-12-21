@@ -66,10 +66,10 @@ async function logisticsRequest<T>(
   }
 }
 
-export async function listRunnerTrips(leg: "first-mile" | "second-mile" | "last-mile"): Promise<RunnerProposedTrip[]> {
-  const query = new URLSearchParams({ leg });
-  const trips = await logisticsRequest(`/fulfillment/runner/trips?${query}`, parseRunnerTripsResponse);
-  if (trips.some((trip) => trip.offer.route.leg !== leg)) {
+export async function listRunnerTrips(leg?: "first-mile" | "second-mile" | "last-mile"): Promise<RunnerProposedTrip[]> {
+  const query = leg ? `?${new URLSearchParams({ leg })}` : "";
+  const trips = await logisticsRequest(`/fulfillment/runner/trips${query}`, parseRunnerTripsResponse);
+  if (leg && trips.some((trip) => trip.offer.route.leg !== leg)) {
     throw new ApiError(502, "invalid-fulfillment-response", `The ${leg} Trips read returned a different Delivery Leg.`);
   }
   return trips;

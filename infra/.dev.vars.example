@@ -119,3 +119,11 @@
 # HTTPS URL of the privacy notice shown at capture time — forwarded in the
 # vendor consent record (NDPA 2023: biometrics are sensitive personal data).
 # SMILEID_PRIVACY_NOTICE_URL=
+
+# ── Selective Redis caching and distributed rate limits (ADR-0045) ──────────
+# Use an isolated rehearsal database and the Upstash primary region eu-west-2.
+# Keep routine automated tests on local Postgres. Never reuse the previous
+# account's Hyperdrive configuration for the isolated Neon Redis rehearsal.
+# UPSTASH_REDIS_REST_URL=
+# UPSTASH_REDIS_REST_TOKEN=
+# RATE_LIMIT_HMAC_SECRET=replace-with-an-independent-random-secret-of-32+-characters

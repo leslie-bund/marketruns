@@ -80,6 +80,33 @@ describe("deployed edge topology", () => {
     expect(valid.status).toBe(200);
   });
 
+  it("requires a complete Upstash pair and HMAC secret when deployed limiting is enabled", async () => {
+    const base = { ...bindings, ALLOW_HEADER_AUTH: "false", ...URLS, ...AUTH_SECRETS, EDGE_ENV: "production" } as Env;
+    const partial = await createApp().fetch(new Request("http://edge/healthz"), {
+      ...base,
+      UPSTASH_REDIS_REST_URL: "https://redis.example.com",
+    });
+    expect(partial.status).toBe(503);
+    expect((await readJson(partial)).message).toContain("must be configured together");
+
+    const missingHmac = await createApp().fetch(new Request("http://edge/healthz"), {
+      ...base,
+      UPSTASH_REDIS_REST_URL: "https://redis.example.com",
+      UPSTASH_REDIS_REST_TOKEN: "token",
+      RATE_LIMIT_HMAC_SECRET: undefined,
+    });
+    expect(missingHmac.status).toBe(503);
+    expect((await readJson(missingHmac)).message).toContain("RATE_LIMIT_HMAC_SECRET");
+
+    const valid = await createApp().fetch(new Request("http://edge/healthz"), {
+      ...base,
+      UPSTASH_REDIS_REST_URL: "https://redis.example.com",
+      UPSTASH_REDIS_REST_TOKEN: "token",
+      RATE_LIMIT_HMAC_SECRET: "rate-limit-test-secret",
+    });
+    expect(valid.status).toBe(200);
+  });
+
   it("keeps local development defaults working", async () => {
     const response = await createApp().fetch(new Request("http://edge/healthz"), bindings);
     expect(response.status).toBe(200);

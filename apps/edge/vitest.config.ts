@@ -5,7 +5,8 @@ const betterAuthStub = new URL("./test/better-auth-stub.ts", import.meta.url).pa
 /**
  * Durable Object tests run in the real Workers runtime (workerd) against the
  * bindings declared in the single wrangler config (AGENTS.md: tests use
- * @cloudflare/vitest-pool-workers).
+ * @cloudflare/vitest-pool-workers). Run the complete suite one file per process
+ * to avoid the shared-runtime V8 heap limit documented in AGENTS.md.
  */
 export default defineWorkersConfig({
   resolve: {
@@ -26,6 +27,8 @@ export default defineWorkersConfig({
             OSRM_BASE_URL: "",
             OSRM_LIVE_TEST_BASE_URL: process.env.OSRM_LIVE_TEST_BASE_URL ?? "",
             DATABASE_URL: "",
+            UPSTASH_REDIS_REST_URL: "",
+            UPSTASH_REDIS_REST_TOKEN: "",
             ALLOW_HEADER_AUTH: "true",
             ID_DOCUMENT_HMAC_SECRET: "test-document-hmac-key",
             OPS_LEGACY_DEV: "true",

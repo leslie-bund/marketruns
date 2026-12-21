@@ -15,3 +15,10 @@ export function createLogisticsDatabase(env: Pick<Env, "DATABASE_URL" | "HYPERDR
   const client = postgres(connectionString, { max: 1, prepare: false });
   return { db: drizzle(client, { schema }), client };
 }
+
+export function createCachedLogisticsDatabase(env: Pick<Env, "DATABASE_URL" | "HYPERDRIVE_CACHED">) {
+  const connectionString = env.DATABASE_URL ?? env.HYPERDRIVE_CACHED?.connectionString;
+  if (!connectionString) throw new Error("Cached logistics database unavailable: configure HYPERDRIVE_CACHED or local DATABASE_URL");
+  const client = postgres(connectionString, { max: 1, prepare: false });
+  return { db: drizzle(client, { schema }), client };
+}

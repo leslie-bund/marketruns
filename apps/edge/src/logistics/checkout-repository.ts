@@ -14,6 +14,7 @@ import type {
   LogisticsTransportLeg,
 } from "@market-runs/domain";
 import type { LogisticsDatabase } from "./db.js";
+import { afterLogisticsCommit, type LogisticsInvalidationRuntime } from "./repository.js";
 
 export class CheckoutError extends Error {
   constructor(
@@ -277,7 +278,10 @@ function sameDestination(left: CheckoutDestination, right: CheckoutDestination):
 }
 
 export class PostgresCheckoutRepository implements CheckoutRepository {
-  constructor(private readonly db: LogisticsDatabase) {}
+  constructor(
+    private readonly db: LogisticsDatabase,
+    private readonly redis?: LogisticsInvalidationRuntime | null,
+  ) {}
 
   async planningContext(marketId: string, now: number, excludeCartId?: string): Promise<CheckoutPlanningContext> {
     const [marketRows, pointRows, routeRows, storeRows, contractRows, policyRows, usageRows] = await Promise.all([
@@ -492,7 +496,7 @@ export class PostgresCheckoutRepository implements CheckoutRepository {
 
   async commit(input: CheckoutCommitInput): Promise<{ deliveryGroupId: string; planId: string }> {
     const quote = input.quote;
-    return this.db.transaction(async (tx) => {
+    return afterLogisticsCommit(this.redis, () => this.db.transaction(async (tx) => {
       const current = await one(tx, sql`SELECT * FROM fulfillment_checkout_quotes WHERE cart_id = ${quote.cartId} FOR UPDATE`);
       if (!current || text(current.quote_id) !== quote.quoteId || text(current.buyer_id) !== quote.buyerId) {
         throw new CheckoutError(409, "quote-mismatch", "The quote does not match this Cart");
@@ -700,15 +704,17 @@ export class PostgresCheckoutRepository implements CheckoutRepository {
       `);
       await tx.execute(sql`UPDATE fulfillment_checkout_quotes SET status = 'committed', payment_refs = ${JSON.stringify(input.paymentRefs)}::jsonb WHERE cart_id = ${quote.cartId}`);
       return { deliveryGroupId: quote.deliveryGroupId, planId: quote.planId };
-    });
+    }), (result) => ({ groupIds: [result.deliveryGroupId] }));
   }
 
   async markFinalized(cartId: string, finalizedAt: number): Promise<void> {
-    await this.db.transaction(async (tx) => {
+    let deliveryGroupId = "";
+    await afterLogisticsCommit(this.redis, () => this.db.transaction(async (tx) => {
       const updated = await rows(tx, sql`
         UPDATE fulfillment_checkout_quotes SET status = 'finalized'
-        WHERE cart_id = ${cartId} AND status IN ('committed', 'finalized') RETURNING quote_id
+        WHERE cart_id = ${cartId} AND status IN ('committed', 'finalized') RETURNING quote_id, delivery_group_id
       `);
+      deliveryGroupId = text(updated[0]?.delivery_group_id ?? "");
       if (updated.length === 0) throw new CheckoutError(409, "checkout-not-committed", "Cart finalization requires durable checkout");
       await tx.execute(sql`
         INSERT INTO fulfillment_outbox (
@@ -719,6 +725,6 @@ export class PostgresCheckoutRepository implements CheckoutRepository {
           'pending', ${date(finalizedAt)}, ${date(finalizedAt)}
         ) ON CONFLICT (dedupe_key) DO NOTHING
       `);
-    });
+    }), () => ({ groupIds: deliveryGroupId ? [deliveryGroupId] : [] }));
   }
 }

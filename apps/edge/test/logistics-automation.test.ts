@@ -80,6 +80,7 @@ class RepositoryFake implements LogisticsAutomationRepository {
   readonly outbox: AutomationOutboxWrite[] = [];
   readonly lastMileWrites: LastMileTripWrite[] = [];
   readonly revisionWrites: LastMileRouteRevisionWrite[] = [];
+  replanningReads = 0;
 
   async planningGroups() {
     const planned = new Set(this.trips.filter((trip) => trip.leg === "last-mile" && trip.status !== "cancelled")
@@ -140,6 +141,7 @@ class RepositoryFake implements LogisticsAutomationRepository {
   }
 
   async replanningTrips() {
+    this.replanningReads += 1;
     return structuredClone(this.trips.filter((trip) => trip.leg === "last-mile" &&
       ["proposed", "dispatching", "assigned", "in-progress"].includes(trip.status)));
   }
@@ -295,6 +297,7 @@ describe("scheduled Last-Mile planning", () => {
     expect(write.capacity).toEqual({ used: 4, limit: 5, unit: "bags" });
     expect(repository.groups.map((candidate) => candidate.standaloneLastMile)).toEqual(chargesBefore);
     expect(repository.trips.filter((trip) => trip.status === "assigned")).toHaveLength(0);
+    expect(repository.replanningReads).toBe(3);
 
     const retry = await run(repository);
     expect(retry.plannedTrips).toBe(0);
@@ -303,6 +306,22 @@ describe("scheduled Last-Mile planning", () => {
     expect(repository.revisionWrites).toHaveLength(1);
     expect(repository.trips.filter((trip) => trip.leg === "last-mile")).toHaveLength(1);
     expect(repository.outbox.filter((event) => event.eventType === "logistics.last-mile-trip.planned")).toHaveLength(1);
+  });
+
+  it("reads replanning candidates once when no planning mutation commits", async () => {
+    const repository = new RepositoryFake();
+    repository.groups.push(
+      group("group:oversized-a", 6, 6.51),
+      group("group:oversized-b", 6, 6.52),
+      group("group:oversized-c", 6, 6.53),
+    );
+
+    const result = await run(repository);
+
+    expect(result.plannedTrips).toBe(0);
+    expect(result.revisedTrips).toBe(0);
+    expect(result.planningTriages).toBe(3);
+    expect(repository.replanningReads).toBe(1);
   });
 
   it("refuses a group that cannot fit any eligible vehicle and records triage", async () => {

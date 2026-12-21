@@ -9,7 +9,7 @@
   "scripts": {
     "dev:all": "bash infra/dev-all.sh",
     "dev:stop": "bash infra/dev-servers.sh --stop",
-    "test": "pnpm --filter @market-runs/domain test && pnpm --filter @market-runs/proto test",
+    "test": "pnpm --filter @market-runs/domain test && pnpm --filter @market-runs/proto test && pnpm --filter @market-runs/redis test",
     "test:e2e": "node infra/e2e-session.mjs",
     "test:e2e:web": "playwright test",
     "test:e2e:web:live": "E2E_LIVE=1 playwright test --grep @live",

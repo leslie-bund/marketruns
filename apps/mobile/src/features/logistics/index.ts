@@ -3,6 +3,7 @@ export { buyerStatusToTimelineEvents, packagingResponseToFormValue, runnerTripTo
 export type { LogisticsRouteMapProps } from "./LogisticsRouteMap";
 export { ProposedRunnerTripCard } from "./ProposedRunnerTripCard";
 export type { ProposedRunnerTripCardProps } from "./ProposedRunnerTripCard";
+export { partitionRunnerTrips } from "./runner-trips";
 export { BuyerFulfillmentStatusTimeline } from "./BuyerFulfillmentStatusTimeline";
 export type { BuyerFulfillmentStatusTimelineProps } from "./BuyerFulfillmentStatusTimeline";
 export { SellerPackagingForm } from "./SellerPackagingForm";

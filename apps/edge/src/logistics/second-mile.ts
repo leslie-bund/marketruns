@@ -2,10 +2,17 @@ import { sql, type SQL } from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "zod";
 import type { Env } from "../config/env.js";
+import { edgeRedis } from "../config/redis.js";
 import { errorResponse, jsonResponse } from "../do/runtime/index.js";
 import { createLogisticsDatabase, type LogisticsDatabase } from "./db.js";
 import { operatorProxyAuth, operatorProxyIdentity } from "./operator-auth.js";
-import { LogisticsError, PostgresLogisticsRepository, type OperatorScope } from "./repository.js";
+import {
+  afterLogisticsCommit,
+  LogisticsError,
+  PostgresLogisticsRepository,
+  type LogisticsInvalidationRuntime,
+  type OperatorScope,
+} from "./repository.js";
 
 const SEAL_EVIDENCE_FRESHNESS_MS = 15 * 60 * 1000;
 const IdSchema = z.string().trim().min(1).max(200);
@@ -129,8 +136,11 @@ export async function sealSecondMileLoad(
   loadId: string,
   input: SecondMileSealInput,
   now: number,
+  redis?: LogisticsInvalidationRuntime | null,
 ): Promise<Record<string, unknown>> {
-  return db.transaction(async (tx) => {
+  let groupIds: string[] = [];
+  let runnerIds: string[] = [];
+  return afterLogisticsCommit(redis, () => db.transaction(async (tx) => {
     if (scope.pointId !== pointId || !["owner", "manager", "receiver"].includes(scope.role)) {
       throw new LogisticsError(403, "forbidden", "Owner, manager, or receiver scope at the load's Sortation Point is required");
     }
@@ -184,6 +194,12 @@ export async function sealSecondMileLoad(
       FOR UPDATE OF c
     `);
     if (carts.length === 0) throw new LogisticsError(409, "load-empty", "A Second-Mile load requires whole-Cart membership");
+    groupIds = [...new Set(carts.map((cart) => text(cart.delivery_group_id)))];
+    const attachedRunners = await rows(tx, sql`
+      SELECT o.runner_id FROM dispatch_offers o
+      JOIN fulfillment_trips t ON t.id = o.trip_id WHERE t.second_mile_load_id = ${loadId}
+    `);
+    runnerIds = attachedRunners.map((runner) => text(runner.runner_id));
     if (carts.some((cart) => cart.payment_status !== "paid")) {
       throw new LogisticsError(409, "cart-not-paid", "Every load member Cart must be paid before sealing");
     }
@@ -297,7 +313,7 @@ export async function sealSecondMileLoad(
       now,
     });
     return sealProjection(sealed[0]!, discrepancyIds, false);
-  });
+  }), () => ({ groupIds, runnerIds }));
 }
 
 export interface SecondMileOperatorRouteOptions {
@@ -336,7 +352,7 @@ export function secondMileOperatorRoutes(options: SecondMileOperatorRouteOptions
       const now = (options.now ?? Date.now)();
       const result = options.sealLoad
         ? await options.sealLoad(c.env, scope, pointId, loadId, input, now)
-        : await sealSecondMileLoad(resources!.db, scope, pointId, loadId, input, now);
+        : await sealSecondMileLoad(resources!.db, scope, pointId, loadId, input, now, edgeRedis(c.env));
       return jsonResponse(result);
     } catch (error) {
       if (error instanceof LogisticsError) return errorResponse(error.status, error.code, error.message);

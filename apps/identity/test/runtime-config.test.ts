@@ -58,6 +58,24 @@ describe("deployed identity runtime configuration", () => {
     expect(() => validateIdentityRuntime(staging)).not.toThrow();
   });
 
+  it("requires a complete Upstash pair and HMAC secret when deployed limiting is enabled", () => {
+    expect(() => validateIdentityRuntime({
+      ...production,
+      UPSTASH_REDIS_REST_URL: "https://redis.example.com",
+    })).toThrow(/must be configured together/);
+    expect(() => validateIdentityRuntime({
+      ...production,
+      UPSTASH_REDIS_REST_URL: "https://redis.example.com",
+      UPSTASH_REDIS_REST_TOKEN: "token",
+    })).toThrow(/RATE_LIMIT_HMAC_SECRET/);
+    expect(() => validateIdentityRuntime({
+      ...production,
+      UPSTASH_REDIS_REST_URL: "https://redis.example.com",
+      UPSTASH_REDIS_REST_TOKEN: "token",
+      RATE_LIMIT_HMAC_SECRET: "rate-limit-test-secret",
+    })).not.toThrow();
+  });
+
   it("allows the identity fixture only in explicit non-production sandbox modes", () => {
     for (const mode of ["sandbox", "test", "development"] as const) {
       expect(() => validateIdentityRuntime({ ...staging, SMILE_ID_ENV_MODE: mode })).not.toThrow();

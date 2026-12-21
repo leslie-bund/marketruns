@@ -21,7 +21,9 @@ crons = ["*/5 * * * *"]
 # time — never committed. Secrets: IDENTITY_ENCRYPTION_KEY, IDENTITY_SESSION_
 # SECRET, IDENTITY_INTERNAL_TOKEN via `wrangler secret put`; committed dev
 # defaults exist (apps/identity/src/env.ts) so the local stack runs out of the
-# box, matching the OPS_TOKEN posture (ADR-0015). Vars: FACE_VERIFIER (default
+# box, matching the OPS_TOKEN posture (ADR-0015). Redis-limited auth endpoints
+# also accept UPSTASH_REDIS_REST_URL, UPSTASH_REDIS_REST_TOKEN, and
+# RATE_LIMIT_HMAC_SECRET through the same secret flow (ADR-0045). Vars: FACE_VERIFIER (default
 # "stub"; "hybrid" = async Biometric KYC enrollment + local 1:1 login/recovery,
 # requires SMILEID_PARTNER_ID + SMILEID_API_KEY, BIOMETRICS_SERVICE_URL/TOKEN,
 # model artifacts, and this private R2 binding), FACE_MATCH_THRESHOLD (default

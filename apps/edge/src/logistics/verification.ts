@@ -2,10 +2,12 @@ import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 import type { Env } from "../config/env.js";
+import { edgeRedis } from "../config/redis.js";
 import { errorResponse, jsonResponse } from "../do/runtime/index.js";
 import { requireOpsRole } from "../ops-console/auth.js";
 import { createLogisticsDatabase, logisticsDatabaseConfigured, type LogisticsDatabase } from "./db.js";
 import { operatorProxyAuth, operatorProxyIdentity } from "./operator-auth.js";
+import { afterLogisticsCommit, type LogisticsInvalidationRuntime } from "./repository.js";
 
 export const MAX_PROPERTY_DOCUMENT_BYTES = 10 * 1024 * 1024;
 export const PROPERTY_DOCUMENT_KINDS = ["deed", "lease", "land-use", "utility-bill"] as const;
@@ -267,7 +269,10 @@ function inspectionProjection(row: Row): PremisesInspection {
 }
 
 export class PostgresVerificationStore implements VerificationStore {
-  constructor(private readonly db: LogisticsDatabase) {}
+  constructor(
+    private readonly db: LogisticsDatabase,
+    private readonly redis?: LogisticsInvalidationRuntime | null,
+  ) {}
 
   async resolveScope(userId: string, organizationId: string, pointId: string): Promise<VerificationScope> {
     const row = await one(this.db, sql`
@@ -442,7 +447,7 @@ export class PostgresVerificationStore implements VerificationStore {
   }
 
   async reviewInspection(actor: OpsActor, inspectionId: string, review: z.infer<typeof PremisesInspectionReviewSchema>, now: number) {
-    return this.db.transaction(async (tx) => {
+    return afterLogisticsCommit(this.redis, () => this.db.transaction(async (tx) => {
       const current = required(await one(tx, sql`SELECT * FROM premises_verification_inspections WHERE id = ${inspectionId} FOR UPDATE`), "Premises inspection not found");
       if (current.status !== "pending") throw new VerificationError(409, "review-write-once", "Only a pending premises inspection can be reviewed");
       if (actor.id === text(current.submitted_by_user_id) || actor.id === text(current.submitted_by_participant_id) ||
@@ -463,11 +468,11 @@ export class PostgresVerificationStore implements VerificationStore {
         payload: { inspectionId, decision: review.decision, reviewedBy: actor.id, nextDueAt: millis(current.next_due_at), reason: review.reason, evidenceRef: review.evidenceRef }, now,
       });
       return inspectionProjection(changed[0]!);
-    });
+    }), { config: review.decision === "confirmed" });
   }
 
   async confirmDirectInspection(actor: OpsActor, pointId: string, input: z.infer<typeof DirectPremisesInspectionSchema>, now: number) {
-    return this.db.transaction(async (tx) => {
+    return afterLogisticsCommit(this.redis, () => this.db.transaction(async (tx) => {
       await tx.execute(sql`SET LOCAL TIME ZONE 'UTC'`);
       await this.assertPointOrganization(tx, pointId, input.organizationId);
       if (input.inspectedAt > now) throw new VerificationError(400, "inspection-in-future", "In-person inspection time cannot be in the future");
@@ -496,7 +501,7 @@ export class PostgresVerificationStore implements VerificationStore {
         payload: { inspectionId: id, pointId, organizationId: input.organizationId, kind: input.kind, inspectorId: actor.id, inspectedAt: input.inspectedAt, nextDueAt }, now,
       });
       return inspectionProjection(stored);
-    });
+    }), { config: true });
   }
 
   async verificationQueue(now: number) {
@@ -537,9 +542,10 @@ export interface VerificationSchedulerResult {
 export async function runVerificationScheduler(input: {
   db: LogisticsDatabase;
   now?: number;
+  redis?: LogisticsInvalidationRuntime | null;
 }): Promise<VerificationSchedulerResult> {
   const now = input.now ?? Date.now();
-  return input.db.transaction(async (tx) => {
+  return afterLogisticsCommit(input.redis, () => input.db.transaction(async (tx) => {
     const expired = await rows(tx, sql`
       UPDATE verification_documents SET status = 'expired'
       WHERE kind = 'lease' AND status IN ('pending', 'verified') AND valid_until <= ${date(now)}
@@ -589,17 +595,17 @@ export async function runVerificationScheduler(input: {
       }
     }
     return { expiredDocuments: expired.length, alertsCreated, pointsEvaluated: points.length };
-  });
+  }), (result) => ({ config: result.expiredDocuments > 0 }));
 }
 
 export async function runVerificationSchedulerFromEnv(
-  env: Pick<Env, "DATABASE_URL" | "HYPERDRIVE">,
+  env: Pick<Env, "DATABASE_URL" | "HYPERDRIVE" | "EDGE_ENV" | "UPSTASH_REDIS_REST_URL" | "UPSTASH_REDIS_REST_TOKEN">,
   now = Date.now(),
 ): Promise<VerificationSchedulerResult> {
   if (!logisticsDatabaseConfigured(env)) throw new VerificationError(503, "verification-database-unconfigured", "Configure HYPERDRIVE or local DATABASE_URL");
   const resources = createLogisticsDatabase(env);
   try {
-    return await runVerificationScheduler({ db: resources.db, now });
+    return await runVerificationScheduler({ db: resources.db, now, redis: edgeRedis(env) });
   } finally {
     await resources.client.end();
   }
@@ -651,7 +657,7 @@ function withVerificationStore(options: VerificationRouteOptions, handler: (c: V
           return errorResponse(503, "verification-database-unconfigured", "Configure HYPERDRIVE or local DATABASE_URL for verification");
         }
         resources = createLogisticsDatabase(c.env);
-        store = new PostgresVerificationStore(resources.db);
+        store = new PostgresVerificationStore(resources.db, edgeRedis(c.env));
       }
       return await handler(c, store);
     } catch (error) {

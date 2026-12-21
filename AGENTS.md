@@ -2,21 +2,22 @@
 
 Market Runs is a multi-market errand marketplace for Nigeria: buyers accept fresh, accept-once Products from persistent Seller Listings into paid single-Market Carts; Buyer Delivery Groups coordinate those Carts through First-Mile, Second-Mile, and optional Last-Mile logistics with evidence-gated custody.
 
-**ADR-0039 through ADR-0044 record the confirmed replacement target. They do not mean the replacement has been implemented, deployed, or live-verified.** The repository contains legacy auction/Muster Point implementation and may also contain in-progress replacement work; neither code presence nor tests alone establish deployment. The overhaul is a full replacement with **no production-data migration**; do not describe legacy code, endpoints, database records, or tests as evidence of the target architecture.
+**ADR-0039 through ADR-0045 record the confirmed replacement target. They do not mean the replacement has been implemented, deployed, or live-verified.** The repository contains legacy auction/Muster Point implementation and may also contain in-progress replacement work; neither code presence nor tests alone establish deployment. The overhaul is a full replacement with **no production-data migration**; do not describe legacy code, endpoints, database records, or tests as evidence of the target architecture.
 
 ## Read these first — they are the source of truth
 
 - `GLOSSARY.md` — the target domain language. Use these exact terms in code (types, tables, events). If a concept isn't in the glossary, it isn't in the target system.
-- `docs/adr/0001`–`0044` — every significant decision and *why*. ADR-0039–0044 govern the replacement; older ADRs retain their history and explicit supersession notes. Do not "fix" anything an ADR records as deliberate without flagging it to the human.
+- `docs/adr/0001`–`0045` — every significant decision and *why*. ADR-0039–0045 govern the replacement; older ADRs retain their history and explicit supersession notes. Do not "fix" anything an ADR records as deliberate without flagging it to the human.
 - `docs/runbooks/logistics-overhaul-local-rehearsal.md` — the target two-Market local acceptance rehearsal, gated on an aligned replacement build.
 - `docs/runbooks/` — other runbooks describe the legacy implementation unless their headers say otherwise. Keep every runbook accurate against the build it names; never substitute legacy success for replacement acceptance.
 
 If you change anything these documents describe, update them in the same change.
 
-## Target stack (ADR-0039–0044)
+## Target stack (ADR-0039–0045)
 
 - Cloudflare Workers, Queues, R2, and Cron Triggers; ProductDO and CartDO remain for serialized live commerce concurrency, but logistics is not DO-per-object and timers are not restricted to DO alarms
 - **One unsharded Postgres** on Neon via Hyperdrive — system of record and ledger, never D1 for money — with schemas/migrations bundled by owning domain and a transactional outbox
+- **Selective serverless Redis** for bounded-staleness display/observability caches and distributed rate limits — with epoch invalidation, request coalescing, origin-fill budgets, and fresh Postgres authorization for every mutation. Redis holds derived ephemeral state only (ADR-0045)
 - TypeScript everywhere; zod schemas shared between edge and clients in `packages/proto`, with buyer-safe schemas that omit internal supply-chain data by construction
 - Expo React Native remains the single Participant client; one new Next.js Muster operator app with its own BFF and Better Auth Organizations/point roles is the target point-operations surface; the existing dedicated Ops app remains
 - Payments and KYC vendors behind internal abstractions (ADR-0009); vendor names never appear in the domain model
@@ -30,6 +31,7 @@ The directories below describe the current/legacy layout and target additions. A
 ```
 packages/domain/   # current pure settlement/pricing/matching/timer/reputation logic; replacement keeps money and quote decisions pure
 packages/proto/    # wire schemas; replacement adds separate buyer-safe, runner, Muster, and Ops contracts
+packages/redis/    # ephemeral Redis cache/rate-limit adapters; epoch invalidation and stampede protection (ADR-0045)
 apps/edge/         # domain authority; current legacy Hono app/five DOs/operator APIs, target ProductDO+CartDO and Postgres logistics commands/reads
 apps/archive/      # current retirement/history consumer; replacement durable logistics reads move to domain-owned Postgres and outbox consumers
 apps/identity/     # current hybrid biometric worker; target augments canonical Participants through Better Auth without replacing HMAC/device/fresh-face controls
@@ -102,6 +104,7 @@ Each Delivery Group receives a standalone Last-Mile customer quote, but an optim
 | Included Consolidation Storage | First 24 h in upfront quote; actual volume-days monthly manual finance | Pricing + Ops finance |
 | Custody confirmation | Fresh QR or one-time short code + fresh photo; offline pending; **never auto-confirms** | Edge custody authority |
 | Final dispute window | 30 min per Cart from its confirmed group Final Handoff | Settlement scheduler |
+| Logistics scheduler cadence | Dispatch/final-order/payment outbox each minute; demurrage and weekly cycle evaluation every 15 min; retention sync hourly | Edge Cron Triggers |
 | First/Last-Mile runner execution | Automatic weekly after canonical Settlement | Payments |
 | Second-Mile Runner Worksheet | Manual weekly approval; no automatic Dispatch | Ops finance |
 | Consolidation volume-days | Manual monthly review; no automatic Dispatch | Ops finance |
@@ -123,15 +126,24 @@ Notifications use durable in-app records plus push and transactional email. **No
 
 Multi-Market behavior is required from the first replacement release, with local two-Market acceptance tests. The launch Market name remains TBD. Not in the target: buyer Runner auctions, legacy Muster Point Runs, designated receivers, straight-line quote fallback, logistics DO-per-object, production-data migration, sharding, automatic custody confirmation, automatic Second-Mile/consolidation Dispatch, sortation Settlement legs, or SMS notifications. Previously deferred steganographic media signing, USSD commerce flows, and user-entered ratings remain out unless separately decided.
 
-The legacy `pnpm dev:all` rig and `first-live-test.md` do not establish ADR-0039–0044 acceptance unless specifically replaced and validated against every target requirement. Use `docs/runbooks/logistics-overhaul-local-rehearsal.md`; missing replacement controls are NOT TESTED, never permission to substitute the old auction/Muster flow. Legacy staging deployment docs remain scoped to the old architecture until rewritten for the replacement, and no production migration is authorized.
+The legacy `pnpm dev:all` rig and `first-live-test.md` do not establish ADR-0039–0045 acceptance unless specifically replaced and validated against every target requirement. Use `docs/runbooks/logistics-overhaul-local-rehearsal.md`; missing replacement controls are NOT TESTED, never permission to substitute the old auction/Muster flow. Legacy staging deployment docs remain scoped to the old architecture until rewritten for the replacement, and no production migration is authorized.
 
-**Automated tests and rehearsals always use local Postgres or an isolated local rehearsal database** (`market_runs_test` / `market_runs_rehearsal_*`). Never point test or rehearsal commands at staging or production. Staging database access is limited to explicit provisioning/migrations, read-only go/no-go and reconciliation checks, and separately authorized live staging rehearsals; it is never a substitute for local verification.
+**Routine automated tests and rehearsals use local Postgres or an isolated local rehearsal database** (`market_runs_test` / `market_runs_rehearsal_*`). Never point routine test or rehearsal commands at staging or production. ADR-0045 Redis integration measurements may also use the explicitly dedicated, empty Neon Redis rehearsal with synthetic data through targeted commands and ignored credentials; the previous Neon account is excluded. Staging database access is limited to explicit provisioning/migrations, read-only go/no-go and reconciliation checks, and separately authorized live staging rehearsals; it is never a substitute for local verification.
+
+**Edge test execution rule:** the single shared-runtime edge command encounters the existing `workerd` V8 heap limit, so run the complete suite with each file in a fresh process. Do not repeatedly retry the shared command and lose time to the same crash:
+
+```bash
+set -e
+for file in apps/edge/test/*.test.ts; do
+  pnpm --filter @market-runs/edge exec vitest run "${file#apps/edge/}"
+done
+```
 
 ## Open inputs (ask the human, do not guess)
 
 - Launch Market name; multi-Market support does not choose it.
 - Replacement provisioning/cutover plan and aligned application/schema deployment. The old staging wizard/checker approves only the legacy architecture and must not be represented as replacement go/no-go.
-- Credentials/resources: Neon connection string, payment/KYC vendor keys, Smile ID and private biometrics configuration, private R2 bindings, Resend/push configuration, and Better Auth Google/Apple/email credentials as applicable. Never commit secrets; use the established ignored local files and deployed secret managers.
+- Credentials/resources: Neon connection string, Upstash Redis REST credentials and rate-limit HMAC secret, payment/KYC vendor keys, Smile ID and private biometrics configuration, private R2 bindings, Resend/push configuration, and Better Auth Google/Apple/email credentials as applicable. Never commit secrets; use the established ignored local files and deployed secret managers.
 - Legal/privacy/contract review for the new quote components, external partner compensation, Seller Penalties, retention, biometric/account-deletion obligations, and current Consumer Policy.
 
 <!-- gitnexus:start -->

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { after, afterEach, before, beforeEach, test } from "node:test";
 import { Hono } from "hono";
+import { VersionedCache } from "@market-runs/redis";
+import { LocalRedis, ManualClock } from "@market-runs/redis/testing";
 import { resolveIntegrationDatabase } from "../../../packages/test-db/src/integration-db.js";
 import { createLogisticsDatabase } from "../src/logistics/db.js";
 import { opsPerformanceRoutes } from "../src/logistics/performance.js";
@@ -73,13 +75,37 @@ async function cleanup() {
   await client`DELETE FROM markets WHERE id IN (${marketA}, ${marketB})`;
 }
 
-async function performance(query = "") {
+function performanceCache() {
+  const store = new LocalRedis(new ManualClock(NOW));
+  const originFillBudget = { capacity: 20, refillTokens: 20, intervalMs: 1000 };
+  const cache = new VersionedCache({
+    store,
+    namespace: "ops-performance-integration:v1",
+    endpoints: {
+      "ops-performance": {
+        freshTtlMs: 60000,
+        staleTtlMs: 120000,
+        leaseMs: 5000,
+        followerWaitMs: 20,
+        followerPollMs: 1,
+        retryAfterMs: 500,
+        originFillBudget,
+        redisOutage: { policy: "origin", originBudget: originFillBudget },
+      },
+    },
+    random: () => 0.5,
+    token: () => crypto.randomUUID(),
+  });
+  return { cache, store };
+}
+
+async function performance(query = "", cache = null) {
   const edge = new Hono();
   edge.use("*", async (c, next) => {
     c.set("opsIdentity", { id: "ops:viewer", email: "viewer@example.test", name: "Viewer", role: "viewer", mustChangePassword: false });
     await next();
   });
-  edge.route("/ops/api/logistics", opsPerformanceRoutes({ now: () => NOW }));
+  edge.route("/ops/api/logistics", opsPerformanceRoutes({ now: () => NOW, cache }));
   const separator = query ? "&" : "";
   const response = await edge.fetch(new Request(`http://edge/ops/api/logistics/performance?from=${encodeURIComponent(window.from)}&to=${encodeURIComponent(window.to)}${separator}${query}`), { DATABASE_URL: databaseUrl });
   const body = await response.json();
@@ -215,6 +241,26 @@ test("empty durable records retain all topology and null metrics without fabrica
   assert.equal(metric.volumeDays, null);
   assert.equal(metric.costPerCartKobo, null);
   assert.equal(JSON.stringify(body).includes("r2://"), false);
+});
+
+test("cached null metrics survive a fresh hit and Redis outages fall back to current Postgres records", async () => {
+  const { cache, store } = performanceCache();
+  const filter = `marketId=${encodeURIComponent(marketA)}`;
+  const first = await performance(filter, cache);
+  const originalMetric = first.metrics.find((metric) => metric.pointId === sortA);
+  assert.deepEqual(originalMetric.averageDwellMinutes, { value: null, sampleCount: 0 });
+  assert.equal(originalMetric.damageRatePct, null);
+  assert.equal(originalMetric.costPerCartKobo, null);
+
+  const renamed = `${sortA}-renamed`;
+  await resources.client`UPDATE logistics_network_points SET name = ${renamed} WHERE id = ${sortA}`;
+  const hit = await performance(filter, cache);
+  assert.deepEqual(hit, first);
+
+  store.failNext("readEpochs", new Error("Redis unavailable"));
+  const fallback = await performance(filter, cache);
+  assert.equal(fallback.points.find((point) => point.id === sortA).name, renamed);
+  assert.deepEqual(fallback.metrics.find((metric) => metric.pointId === sortA).averageDwellMinutes, { value: null, sampleCount: 0 });
 });
 
 test("Market filtering preserves direction and active/inactive routes without leaking unrelated records", async () => {

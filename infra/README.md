@@ -106,6 +106,8 @@ The backend tunnel carries app↔edge traffic; the Expo tunnel carries the JS bu
 | `apps/notifications` (`infra/wrangler.notifications.toml`) | 8791 | `notification-events` consumer plus durable notification read/mark-read API, realtime/email delivery, and the internal `POST /internal/participant-auth/email` webhook (bearer `NOTIFICATION_INTERNAL_TOKEN`) that sends identity magic links and Organization invitations through Resend | Var: `DATABASE_URL` (dev) / Hyperdrive (prod), `EDGE_URL`, `IDENTITY_URL`. Secrets: `NOTIFICATION_INTERNAL_TOKEN`, `RESEND_API_KEY`; verified sender var `RESEND_FROM_EMAIL` |
 | `apps/muster` (Vercel `market-runs-muster-staging`) | 8796 | Next.js Muster operator UI and BFF for invitation-led Organizations, point-scoped custody, inventory, dispatch and route maps. Edge remains the domain authority. | `IDENTITY_URL`, `EDGE_API_URL=http://localhost:8787` (edge origin, no path), `MUSTER_PUBLIC_URL`, `MUSTER_EDGE_SHARED_SECRET` (must match edge `MUSTER_INTERNAL_TOKEN`). Participant credential auth uses the `/participant-auth` identity routes; see `apps/muster/AUTH_INTEGRATION.md`. Deployed staging project env uses the staging identity/edge/public origins |
 
+The edge registers three scheduler cadences in `infra/wrangler.edge.toml`: every minute for rematch, verification, dispatch automation, final orders, and payment-outbox draining; every 15 minutes for demurrage and weekly payout-cycle evaluation; and hourly for retention synchronization. `apps/edge/src/index.ts` dispatches on `ScheduledEvent.cron`, so an unmapped expression fails loudly instead of running every job.
+
 ## Deployed topology and identity
 
 `wrangler.edge.toml` and `wrangler.notifications.toml` contain explicit `staging` examples. Replace every `example.com` hostname with the staged worker's real HTTPS route before `wrangler deploy --env staging`. `EDGE_ENV=staging|production` makes the edge require all four service URLs and reject loopback/HTTP values before any route, including `/healthz`; `NOTIFICATIONS_ENV` applies the same check to notification fetches and queue delivery. The root `[vars]` remain local-development defaults and are never valid deployed topology.
@@ -213,8 +215,10 @@ Wrangler's dev registry connects the edge's `ARCHIVE_QUEUE` producer to the arch
 Tests:
 
 ```bash
-pnpm test                        # domain + proto
-(cd apps/edge && npx vitest run) # DO unit tests + public-HTTP e2e
+pnpm test                        # domain + proto + redis
+for file in apps/edge/test/*.test.ts; do
+  pnpm --filter @market-runs/edge exec vitest run "${file#apps/edge/}"
+done                            # full edge suite, fresh workerd per file
 (cd apps/archive && npx vitest run)
 (cd apps/payments && npx vitest run)
 ```
@@ -230,3 +234,17 @@ created and migrated on first use, so a test run can never truncate the
 suites truncate their own tables on entry and exit; they FAIL with an actionable
 message when Postgres is unreachable — they never silently skip. Point them
 elsewhere with `ARCHIVE_TEST_DATABASE_URL` / `PAYMENTS_TEST_DATABASE_URL`.
+
+## Isolated Redis rehearsal (ADR-0045)
+
+See `docs/runbooks/redis-neon-rehearsal.md` for the complete verification and rollout procedure. Use the dedicated empty Neon Redis rehearsal for targeted integration measurements only; routine tests remain on `market_runs_test` or an isolated local rehearsal database. The previous Neon account and its Hyperdrive configuration are excluded from rehearsal traffic. Production CU sizing is a separate operational concern from a free-tier account exhausting its quota.
+
+Provision the Upstash primary in `eu-west-2`, alongside the isolated Neon rehearsal. Store its REST credentials and an independent rate-limit HMAC secret only in ignored `infra/.redis-rehearsal/.dev.vars` and the explicitly selected Worker secret stores. Create separate fresh/cached Hyperdrive configurations against the isolated Neon database without changing the previous configuration. The fresh configuration disables query caching; the cached configuration starts with a 60-second maximum age for approved reference reads.
+
+Apply migrations to the isolated rehearsal with:
+
+```bash
+node --env-file=infra/.redis-rehearsal/.dev.vars infra/drizzle/migrate-bundles.mjs
+```
+
+Use synthetic two-Market fixtures and compare normalized query totals, Redis hit/stale/invalidation rates, cache-fill concurrency, CU-hours, and compute active time before and after each optimization slice. The fresh Hyperdrive configuration disables query caching for auth, permissions, money, custody, allocation, and read-after-write paths. Redis holds derived display/observability data only; every mutation revalidates against Postgres.

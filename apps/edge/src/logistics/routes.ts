@@ -1,11 +1,13 @@
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { z } from "zod";
 import { BagCategorySchema } from "@market-runs/proto";
+import type { SlidingWindowLimiter, SlidingWindowResult } from "@market-runs/redis";
 import type { Env } from "../config/env.js";
+import { edgeRedis } from "../config/redis.js";
 import { errorResponse, jsonResponse } from "../do/runtime/index.js";
 import { participant, requireTransactionRole, requireVerifiedParticipant } from "../app/middleware/participant.js";
 import { requireOpsFinance, requireOpsRole } from "../ops-console/auth.js";
-import { createLogisticsDatabase, logisticsDatabaseConfigured } from "./db.js";
+import { createCachedLogisticsDatabase, createLogisticsDatabase, logisticsDatabaseConfigured } from "./db.js";
 import { PostgresLogisticsRepository, LogisticsError } from "./repository.js";
 import {
   operatorOrganizationIdentity,
@@ -32,12 +34,15 @@ import {
   PackagingDiscrepancyReviewSchema,
   RunnerContractMutationSchema,
   RunnerPreferenceMutationSchema,
+  type LogisticsDisplayRuntime,
   type LogisticsParticipant,
 } from "./service.js";
 
 export interface LogisticsEnvironment extends Env {
   LOGISTICS_CUSTODY_SECRET?: string;
   MUSTER_INTERNAL_TOKEN?: string;
+  RATE_LIMIT_RUNNER_TRIPS_PARTICIPANT?: string;
+  RATE_LIMIT_RUNNER_TRIPS_IP?: string;
 }
 
 export type LogisticsHonoEnvironment = { Bindings: LogisticsEnvironment };
@@ -48,6 +53,12 @@ export interface LogisticsRouteOptions {
   musterInternalToken?: string;
   now?: () => number;
   governanceStore?: GovernanceStore;
+  redis?: LogisticsDisplayRuntime | null;
+  waitUntil?: (promise: Promise<unknown>) => void;
+}
+
+export interface FulfillmentLogisticsRouteOptions extends LogisticsRouteOptions {
+  rateLimiter?: Pick<SlidingWindowLimiter, "limit"> | null;
 }
 
 type LogisticsContext = Context<LogisticsHonoEnvironment>;
@@ -70,12 +81,36 @@ function handle(options: LogisticsRouteOptions, handler: ServiceHandler) {
         }
         resources = createLogisticsDatabase(c.env);
         const custodySecret = options.custodySecret ?? c.env.CUSTODY_CHALLENGE_SECRET ?? c.env.LOGISTICS_CUSTODY_SECRET;
+        const redis = options.redis === undefined ? edgeRedis(c.env) : options.redis;
+        const waitUntil = options.waitUntil ?? ((promise: Promise<unknown>) => c.executionCtx.waitUntil(promise));
         service = new LogisticsService({
-          repository: new PostgresLogisticsRepository(resources.db),
+          repository: new PostgresLogisticsRepository(resources.db, redis),
           ...(custodySecret !== undefined ? { custodySecret } : {}),
           ...(options.now !== undefined ? { now: options.now } : {}),
+          redis,
+          waitUntil,
         });
       }
+      return await handler(c, service);
+    } catch (error) {
+      return failure(error);
+    } finally {
+      if (resources) await resources.client.end().catch(() => undefined);
+    }
+  };
+}
+
+function handleCached(options: LogisticsRouteOptions, handler: ServiceHandler) {
+  const fallback = handle(options, handler);
+  return async (c: LogisticsContext): Promise<Response> => {
+    if (options.service || !c.env.HYPERDRIVE_CACHED) return fallback(c);
+    let resources: ReturnType<typeof createCachedLogisticsDatabase> | undefined;
+    try {
+      resources = createCachedLogisticsDatabase(c.env);
+      const service = new LogisticsService({
+        repository: new PostgresLogisticsRepository(resources.db),
+        ...(options.now !== undefined ? { now: options.now } : {}),
+      });
       return await handler(c, service);
     } catch (error) {
       return failure(error);
@@ -149,7 +184,7 @@ export function opsLogisticsRoutes(options: LogisticsRouteOptions = {}): Hono<Lo
   app.get("/network", handle(options, async (_c, service) => jsonResponse(await service.network())));
   app.get("/points", handle(options, async (_c, service) => jsonResponse({ items: await service.points() })));
   app.get("/routes", handle(options, async (_c, service) => jsonResponse({ routes: await service.routes() })));
-  app.get("/bag-categories", handle(options, async (_c, service) => jsonResponse({ items: await service.bagCategories() })));
+  app.get("/bag-categories", handleCached(options, async (_c, service) => jsonResponse({ items: await service.bagCategories() })));
   app.get("/runner-contracts", handle(options, async (_c, service) => jsonResponse({ items: await service.runnerContracts() })));
   app.get("/dispatch-policies", handle(options, async (_c, service) => jsonResponse({ items: await service.dispatchPolicies() })));
   app.get("/discrepancies", handle(options, async (_c, service) => jsonResponse({ discrepancies: await service.discrepancies() })));
@@ -247,7 +282,58 @@ export function opsLogisticsRoutes(options: LogisticsRouteOptions = {}): Hono<Lo
   return app;
 }
 
-export function fulfillmentLogisticsRoutes(options: LogisticsRouteOptions = {}): Hono<LogisticsHonoEnvironment> {
+function configuredLimit(value: string | undefined, fallback: number, name: string): number {
+  if (value === undefined) return fallback;
+  const limit = Number(value);
+  if (!Number.isInteger(limit) || limit <= 0) throw new Error(`${name} must be a positive integer`);
+  return limit;
+}
+
+function retryAfterSeconds(results: SlidingWindowResult[]): number {
+  const retryAfterMs = Math.max(...results.map((result) => result.retryAfterMs));
+  return Math.max(1, Math.ceil(retryAfterMs / 1_000));
+}
+
+function runnerTripsRateLimit(options: FulfillmentLogisticsRouteOptions): MiddlewareHandler<LogisticsHonoEnvironment> {
+  return async (c, next) => {
+    let limiter: Pick<SlidingWindowLimiter, "limit"> | null | undefined;
+    let participantLimit: number;
+    let ipLimit: number;
+    try {
+      limiter = options.rateLimiter === undefined ? edgeRedis(c.env)?.limiter : options.rateLimiter;
+      participantLimit = configuredLimit(c.env.RATE_LIMIT_RUNNER_TRIPS_PARTICIPANT, 30, "RATE_LIMIT_RUNNER_TRIPS_PARTICIPANT");
+      ipLimit = configuredLimit(c.env.RATE_LIMIT_RUNNER_TRIPS_IP, 120, "RATE_LIMIT_RUNNER_TRIPS_IP");
+    } catch (error) {
+      return errorResponse(503, "rate-limit-unconfigured", error instanceof Error ? error.message : String(error));
+    }
+    if (!limiter) {
+      await next();
+      return;
+    }
+    const results = await Promise.all([
+      limiter.limit(`participant:${participantIdentity(c).id}`, {
+        policy: "fulfillment.runner-trips.participant",
+        limit: participantLimit,
+        window: "1 m",
+        outage: "fail-open",
+      }),
+      limiter.limit(`ip:${c.req.header("cf-connecting-ip") ?? "unknown"}`, {
+        policy: "fulfillment.runner-trips.ip",
+        limit: ipLimit,
+        window: "1 m",
+        outage: "fail-open",
+      }),
+    ]);
+    if (results.some((result) => result.status === "limited")) {
+      const response = errorResponse(429, "rate-limited", "Too many Runner Trip requests; retry later");
+      response.headers.set("retry-after", String(retryAfterSeconds(results)));
+      return response;
+    }
+    await next();
+  };
+}
+
+export function fulfillmentLogisticsRoutes(options: FulfillmentLogisticsRouteOptions = {}): Hono<LogisticsHonoEnvironment> {
   const app = new Hono<LogisticsHonoEnvironment>();
   app.use("*", participant());
   app.use("*", participantAuthenticated);
@@ -258,7 +344,7 @@ export function fulfillmentLogisticsRoutes(options: LogisticsRouteOptions = {}):
   app.get("/delivery-groups/:deliveryGroupId/buyer-status", buyerOnly, handle(options, async (c, service) =>
     jsonResponse(await service.buyerDeliveryGroupStatus(participantIdentity(c), pathParam(c, "deliveryGroupId")))));
 
-  app.get("/runner/trips", runnerOnly, handle(options, async (c, service) => {
+  app.get("/runner/trips", runnerTripsRateLimit(options), runnerOnly, handle(options, async (c, service) => {
     const query = z.object({ leg: z.enum(["first-mile", "second-mile", "last-mile"]).optional() }).strict().parse({ leg: c.req.query("leg") });
     return jsonResponse({ trips: await service.runnerTripOffers(participantIdentity(c), query.leg) });
   }));

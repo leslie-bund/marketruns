@@ -37,7 +37,7 @@ binding = "ARCHIVE_BUCKET"
 bucket_name = "market-runs-archive"
 
 [triggers]
-crons = ["* * * * *"]
+crons = ["* * * * *", "*/15 * * * *", "0 * * * *"]
 
 [vars]
 # Dev-only: base URL of the archive service for the ops console reputation
@@ -68,6 +68,10 @@ NOTIFICATIONS_URL = "http://localhost:8791"
 #   wrangler secret put ID_DOCUMENT_HMAC_SECRET   # edge only — keyed BVN/NIN digests
 #   wrangler secret put OPS_AUTH_SECRET           # edge only — Better Auth, at least 32 characters
 #   wrangler secret put RESEND_API_KEY            # edge + notifications — ops magic links and delivery
+#   wrangler secret put UPSTASH_REDIS_REST_URL    # edge + identity — selective cache/rate limits (ADR-0045)
+#   wrangler secret put UPSTASH_REDIS_REST_TOKEN  # edge + identity — selective cache/rate limits
+#   wrangler secret put RATE_LIMIT_HMAC_SECRET    # edge + identity — normalized-email limiter keys
+#   HYPERDRIVE_CACHED is a separate cache-enabled Hyperdrive binding for approved reads only.
 #   (IDENTITY_ENCRYPTION_KEY lives on the identity worker only)
 
 # Dev-only: the free public OSRM demo server (no key, demo usage policy).

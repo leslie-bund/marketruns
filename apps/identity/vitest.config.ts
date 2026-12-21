@@ -11,6 +11,10 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   test: {
     environment: "node",
+    env: {
+      UPSTASH_REDIS_REST_URL: "",
+      UPSTASH_REDIS_REST_TOKEN: "",
+    },
     // Integration files share market_runs_test and truncate tables; run files
     // serially so one suite's cleanup cannot remove a concurrent suite's rows.
     fileParallelism: false,

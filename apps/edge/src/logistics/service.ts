@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { EpochInvalidator, EpochSelection, VersionedCache } from "@market-runs/redis";
 import {
   BagCategorySchema,
   LogisticsRouteSchema,
@@ -274,11 +275,18 @@ export interface LogisticsParticipant {
   source: "header" | "anonymous" | "session" | "unauthenticated";
 }
 
+export interface LogisticsDisplayRuntime {
+  cache: VersionedCache;
+  epochs: EpochInvalidator;
+}
+
 export interface LogisticsServiceOptions {
   repository: LogisticsRepository;
   custodySecret?: string;
   now?: () => number;
   newId?: () => string;
+  redis?: LogisticsDisplayRuntime | null;
+  waitUntil?: (promise: Promise<unknown>) => void;
 }
 
 export class LogisticsService {
@@ -494,12 +502,36 @@ export class LogisticsService {
 
   async runnerTripOffers(participant: LogisticsParticipant, leg?: "first-mile" | "second-mile" | "last-mile") {
     const actor = this.runner(participant);
-    const offers = await this.options.repository.listRunnerOffers(actor, this.now(), leg);
-    const assigned = await this.options.repository.listRunnerAssignments(actor, this.now(), leg);
-    return [
-      ...offers.map((offer) => this.runnerTripProjection(offer)),
-      ...assigned.map((trip) => this.runnerTripProjection(trip.offer, trip.assignment)),
-    ];
+    return this.cachedDisplay("runner-trips", JSON.stringify([participant.id, leg ?? null]), {
+      runnerId: participant.id,
+      config: true,
+    }, async () => {
+      const now = this.now();
+      const [offers, assigned] = await Promise.all([
+        this.options.repository.listRunnerOffers(actor, now, leg),
+        this.options.repository.listRunnerAssignments(actor, now, leg),
+      ]);
+      return [
+        ...offers.map((offer) => this.runnerTripProjection(offer)),
+        ...assigned.map((trip) => this.runnerTripProjection(trip.offer, trip.assignment)),
+      ];
+    });
+  }
+
+  private async cachedDisplay<T>(endpoint: "runner-trips" | "buyer-group", key: string, epochs: EpochSelection, load: () => Promise<T>): Promise<T> {
+    const redis = this.options.redis;
+    if (!redis) return load();
+    const result = await redis.cache.read({
+      endpoint,
+      key,
+      epochs,
+      load,
+      ...(this.options.waitUntil ? { waitUntil: this.options.waitUntil } : {}),
+    });
+    if (result.status === "retry") {
+      throw new LogisticsError(503, "display-refresh-required", `Display refresh is in progress; retry after ${result.retryAfterMs} ms (${result.reason})`);
+    }
+    return result.value;
   }
 
   assertRunnerCustodyCapture(participant: LogisticsParticipant, tripId: string) {
@@ -579,7 +611,9 @@ export class LogisticsService {
 
   buyerDeliveryGroup(participant: LogisticsParticipant, deliveryGroupId: string) {
     if (participant.role !== "buyer") throw new LogisticsError(403, "forbidden", "Buyer role is required");
-    return this.options.repository.buyerDeliveryGroup(participant.id, deliveryGroupId);
+    return this.cachedDisplay("buyer-group", JSON.stringify([participant.id, deliveryGroupId]), {
+      groupId: deliveryGroupId,
+    }, () => this.options.repository.buyerDeliveryGroup(participant.id, deliveryGroupId));
   }
 
   operatorScope(userId: string, organizationId: string, pointId: string) {

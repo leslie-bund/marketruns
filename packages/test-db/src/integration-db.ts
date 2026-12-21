@@ -60,7 +60,7 @@ async function probe(databaseUrl: string): Promise<void> {
   try {
     await sql`SELECT 1`;
   } catch (cause) {
-    throw new Error(`integration test DB: cannot reach Postgres at ${databaseUrl}. ${START_HINT}`, { cause });
+    throw new Error(`integration test DB: cannot reach the configured Postgres database. ${START_HINT}`, { cause });
   } finally {
     await sql.end();
   }

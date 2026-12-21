@@ -24,6 +24,7 @@ import {
 } from "../src/logistics/payouts.js";
 
 const NOW = 1_800_000_000_000;
+const TEST_TIMEOUT_MS = Number(process.env.LOGISTICS_TEST_TIMEOUT_MS ?? 120_000);
 const PREFIX = "logistics-two-market-rehearsal-it";
 const SECRET = "logistics-two-market-rehearsal-custody-secret";
 const TOKEN = "logistics-two-market-rehearsal-muster-token";
@@ -384,7 +385,7 @@ after(async () => {
   await resources.client.end();
 });
 
-test("connected two-Market replacement rehearsal", { timeout: 120_000 }, async (t) => {
+test("connected two-Market replacement rehearsal", { timeout: TEST_TIMEOUT_MS }, async (t) => {
   await t.test("1 provisioning gate and explicit shared infrastructure", async () => {
     const gate = { marketIds: markets, expectedSharedSortationPointId: sortation };
     const before = await service.checkRehearsalProvisioning(gate);
