@@ -37,7 +37,7 @@ binding = "ARCHIVE_BUCKET"
 bucket_name = "market-runs-archive"
 
 [triggers]
-crons = ["* * * * *", "*/15 * * * *", "0 * * * *"]
+crons = ["* * * * *", "0 * * * *"]
 
 [vars]
 # Dev-only: base URL of the archive service for the ops console reputation

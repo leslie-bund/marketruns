@@ -29,10 +29,10 @@ function expectJobCalls(jobs: ReturnType<typeof logisticsJobs>, expected: Array<
 }
 
 describe("edge scheduler cron configuration", () => {
-  it("registers the frequent, finance, and hourly retention triggers", () => {
+  it("registers the consolidated frequent and hourly retention triggers", () => {
     const trigger = wranglerConfig.match(/crons\s*=\s*(\[[^\]]+\])/)?.[1];
     expect(trigger).toBeDefined();
-    expect(JSON.parse(trigger!)).toEqual(Object.values(EDGE_SCHEDULER_CRONS));
+    expect(JSON.parse(trigger!)).toEqual([EDGE_SCHEDULER_CRONS.frequent, EDGE_SCHEDULER_CRONS.retention]);
     expect(EDGE_SCHEDULER_CRONS).toEqual({
       frequent: "* * * * *",
       finance: "*/15 * * * *",
@@ -46,6 +46,22 @@ describe("logistics scheduler cadence", () => {
     const jobs = logisticsJobs();
     await runLogisticsSchedulerJobs(EDGE_SCHEDULER_CRONS.frequent, jobs);
     expectJobCalls(jobs, ["automation", "payoutOutbox", "finalOrders"]);
+  });
+
+  it("includes finance in the frequent trigger only at fifteen-minute boundaries", async () => {
+    const jobs = logisticsJobs();
+    try {
+      vi.setSystemTime(new Date("2027-01-15T10:00:00Z"));
+      await runLogisticsSchedulerJobs(EDGE_SCHEDULER_CRONS.frequent, jobs);
+      expect(jobs.weeklyPayouts).toHaveBeenCalledOnce();
+      expect(jobs.demurrage).toHaveBeenCalledOnce();
+      vi.setSystemTime(new Date("2027-01-15T10:01:00Z"));
+      await runLogisticsSchedulerJobs(EDGE_SCHEDULER_CRONS.frequent, jobs);
+      expect(jobs.weeklyPayouts).toHaveBeenCalledOnce();
+      expect(jobs.demurrage).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("evaluates weekly payout cycles and demurrage every fifteen minutes", async () => {

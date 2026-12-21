@@ -281,6 +281,8 @@ npx wrangler deploy --config infra/wrangler.edge.toml --env staging
 
 The archive deploys its canonical payment producer **before** edge. During a mixed-version rollout, temporary dual emission is idempotent. Reversing this order can create a payment-emission gap (ADR-0029). Notifications deploys before identity so the participant-auth email webhook is live before identity starts delivering magic links or invitations. Do not remove or rewrite queue messages as part of deployment. Identity deploys after its external biometrics dependency is available; edge deploys last so the public callback/proxy plane lands after its owning Workers.
 
+Edge uses two cron triggers: the every-minute trigger includes finance work at each 15-minute boundary, and the hourly trigger handles retention. This preserves the documented cadence while fitting the Cloudflare Workers Free limit of five total triggers across the account.
+
 **Referral deployment boundary:** apply and verify migration `0030_runner_referral_codes` before deploying edge code that issues or validates Runner Referral Codes. The migration is additive, so the previous edge can continue serving while it lands; deploying referral-capable edge against a pre-`0030` database is not a supported mixed-version state. If edge must be rolled back, leave the additive table, constraints, and indexes in place. Never use rollback to delete historical attributions or codes, and never treat migration success as live referral-flow verification.
 
 Build and deploy the dedicated dashboard after edge:

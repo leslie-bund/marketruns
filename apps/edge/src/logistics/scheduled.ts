@@ -24,12 +24,18 @@ export interface LogisticsSchedulerJobs {
 
 export async function runLogisticsSchedulerJobs(cron: string, jobs: LogisticsSchedulerJobs) {
   switch (cron) {
-    case EDGE_SCHEDULER_CRONS.frequent:
-      return {
+    case EDGE_SCHEDULER_CRONS.frequent: {
+      const result: Record<string, unknown> = {
         automation: await jobs.automation(),
         payouts: await jobs.payoutOutbox(),
         finalOrders: await jobs.finalOrders(),
       };
+      if (new Date().getUTCMinutes() % 15 === 0) {
+        result.weeklyPayouts = await jobs.weeklyPayouts();
+        result.demurrage = await jobs.demurrage();
+      }
+      return result;
+    }
     case EDGE_SCHEDULER_CRONS.finance:
       return {
         payouts: await jobs.weeklyPayouts(),
