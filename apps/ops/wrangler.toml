@@ -15,10 +15,6 @@ EDGE_ORIGIN = "http://localhost:8787"
 name = "market-runs-ops-staging"
 workers_dev = true
 
-[[env.staging.routes]]
-pattern = "ops.marketruns.org"
-custom_domain = true
-
 [env.staging.vars]
 EDGE_ORIGIN = "https://market-runs-edge-staging.leslie-bund.workers.dev"
 
