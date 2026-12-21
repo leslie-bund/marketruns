@@ -81,14 +81,18 @@ A Seller's virtual storefront registered to a particular Market. A Seller has ex
 A Store's registered physical place for First-Mile Runner collection or the origin of a seller self-submission. It is distinct from a Sortation Point, Consolidation Point, and Custody Event.
 
 **Intent**:
-A Buyer's expression of demand for specific goods, visible to Stores whose Shop Items match it. It carries a required item and Price Band, optional quantity/note, and optional reference media.
+A Buyer's expression of demand for specific goods, created by selecting an active, clearance-eligible Shop Item Dictionary Entry linked by Stores in that Market. It carries the stable dictionary-entry id and Price Band, optional quantity/note, and optional reference media; freeform item names are not accepted.
 _Avoid_: order, request, bid (buyer-side)
 
 **Price Band**:
 The Buyer's stated price expectation on an Intent. It guides matching and negotiation but never caps a Product; the Buyer decides whether to accept.
 
+**Shop Item Dictionary Entry**:
+A global, Ops-curated product-name identity with a stable id, display name, normalized search key, active state, and optional merge target. Seller Shop Item creation may add a missing entry immediately and alert Ops; Buyers cannot create entries.
+_Avoid_: product, Seller Listing
+
 **Shop Item**:
-A persistent normalized catalog-vocabulary entry inside a Store, used to match Intents to sellers. It is distinct from the Seller Listing's sellable content and the fresh Product's accept-once offer.
+A Store's active link to a Shop Item Dictionary Entry, making that entry available for Intent selection in the Store's Market. It is distinct from the Seller Listing's sellable content and the fresh Product's accept-once offer.
 _Avoid_: product, Seller Listing
 
 **Seller Listing**:

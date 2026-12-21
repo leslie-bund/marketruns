@@ -2,12 +2,12 @@ import { useState } from "react";
 import { router } from "expo-router";
 import { Alert, Pressable, Text, View } from "react-native";
 import type { LocationFix } from "@market-runs/proto";
-import { getDeviceLocationFix, listVocabulary, locationFromFix, newId, registerGovernedStore, setActiveStore, useActiveMarket, useActiveParticipant, usePoll } from "../../src/api";
+import { ensureShopItemDictionaryEntry, getDeviceLocationFix, listShopItemDictionary, locationFromFix, newId, registerGovernedStore, setActiveStore, useActiveMarket, useActiveParticipant, usePoll } from "../../src/api";
 import { PayoutAccountCard } from "../../src/features/seller";
 import { Button, Card, ComboBox, Field, KeyValue, Label, Page, Pill, Section, s } from "../../src/ui";
 
 export default function JoinMarket() {
-  const vocabulary = usePoll(listVocabulary, 30000);
+  const dictionary = usePoll(async () => listShopItemDictionary(market), 30000);
   const market = useActiveMarket();
   const { participant } = useActiveParticipant();
   const [name, setName] = useState("");
@@ -22,11 +22,20 @@ export default function JoinMarket() {
   const toggle = (item: string) =>
     setSelected((current) => (current.includes(item) ? current.filter((entry) => entry !== item) : [...current, item]));
 
-  const addCustom = () => {
+  const addCustom = async () => {
     const item = custom.trim();
     if (!item) return;
-    if (!selected.some((entry) => entry.toLowerCase() === item.toLowerCase())) setSelected((current) => [...current, item]);
-    setCustom("");
+    setBusy(true);
+    try {
+      const entry = await ensureShopItemDictionaryEntry(market, item);
+      setSelected((current) => current.includes(entry.id) ? current : [...current, entry.id]);
+      setCustom("");
+      dictionary.refresh();
+    } catch (error) {
+      Alert.alert("Shop Item not added", error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusy(false);
+    }
   };
 
   const locate = async () => {
@@ -50,7 +59,7 @@ export default function JoinMarket() {
           location: locationFromFix(fix),
           ...(instructions.trim() ? { instructions: instructions.trim() } : {}),
         },
-        shopItems: selected,
+        shopItemDictionaryIds: selected,
       });
       await setActiveStore(store);
       setJoined(true);
@@ -61,9 +70,8 @@ export default function JoinMarket() {
     }
   };
 
-  const suggestions = (vocabulary.data ?? []).filter(
-    (item) => !selected.some((entry) => entry.toLowerCase() === item.toLowerCase()),
-  );
+  const suggestions = (dictionary.data ?? []).filter((entry) => !selected.includes(entry.id));
+  const displayName = (dictionaryId: string) => dictionary.data?.find((entry) => entry.id === dictionaryId)?.name ?? dictionaryId;
 
   if (joined) {
     const sellerId = participant?.id;
@@ -89,13 +97,13 @@ export default function JoinMarket() {
 
       <Section title="Shop Items">
         {selected.length > 0 ? <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-          {selected.map((item) => <Pressable key={item} accessibilityLabel={`Remove ${item}`} onPress={() => toggle(item)}><Pill active>{item} ×</Pill></Pressable>)}
+          {selected.map((dictionaryId) => <Pressable key={dictionaryId} accessibilityLabel={`Remove ${displayName(dictionaryId)}`} onPress={() => toggle(dictionaryId)}><Pill active>{displayName(dictionaryId)} ×</Pill></Pressable>)}
         </View> : <Text style={s.muted}>No Shop Items selected.</Text>}
-        {suggestions.length > 0 ? <ComboBox value="" options={suggestions.map((item) => ({ value: item, label: item }))} placeholder="Add a suggested Shop Item" onChange={toggle} /> : null}
-        <Label>Custom Shop Item</Label>
+        {suggestions.length > 0 ? <ComboBox value="" options={suggestions.map((entry) => ({ value: entry.id, label: entry.name }))} placeholder="Search the global Shop Item dictionary" onChange={toggle} /> : null}
+        <Label>New global Shop Item name</Label>
         <View style={{ flexDirection: "row", gap: 10, alignItems: "center" }}>
-          <View style={{ flex: 1 }}><Field value={custom} onChangeText={setCustom} placeholder="e.g. Plantain" onSubmitEditing={addCustom} /></View>
-          <Button title="Add" secondary onPress={addCustom} />
+          <View style={{ flex: 1 }}><Field value={custom} onChangeText={setCustom} placeholder="e.g. Plantain" onSubmitEditing={() => void addCustom()} /></View>
+          <Button title="Add" secondary disabled={busy} onPress={() => void addCustom()} />
         </View>
       </Section>
       <Button title={busy ? "Creating…" : "Create Store"} disabled={busy} onPress={() => void join()} />

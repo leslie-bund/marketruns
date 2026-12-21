@@ -28,6 +28,7 @@ import {
   ScaleCalibrationRecordSchema,
   SellerReferralAttributionSchema,
   SellerListingSnapshotSchema,
+  ShopItemDictionaryEntrySchema,
   ShopItemRecordSchema,
   StoreRevisionSchema,
   TransportVerificationPolicySchema,
@@ -69,6 +70,7 @@ import type {
   ScaleCalibrationRecord,
   SellerReferralAttribution,
   SellerListingSnapshot,
+  ShopItemDictionaryEntry,
   ShopItemRecord,
   Store,
   StoreRevision,
@@ -103,6 +105,7 @@ interface MemoryState {
   memberships: Map<string, RunnerPoolMembership>;
   poolAccounts: Map<string, PoolSettlementAccount>;
   storeRevisions: Map<string, StoreRevision>;
+  shopItemDictionary: Map<string, ShopItemDictionaryEntry>;
   shopItems: Map<string, ShopItemRecord>;
   reservedGoods: Map<string, ReservedGoods>;
   reservedGoodsMappings: Map<string, ReservedGoodsMapping>;
@@ -147,6 +150,7 @@ const state: MemoryState = globalRegistry[key] ??= {
   memberships: new Map(),
   poolAccounts: new Map(),
   storeRevisions: new Map(),
+  shopItemDictionary: new Map(),
   shopItems: new Map(),
   reservedGoods: new Map(),
   reservedGoodsMappings: new Map(),
@@ -183,6 +187,7 @@ state.pools ??= new Map();
 state.memberships ??= new Map();
 state.poolAccounts ??= new Map();
 state.storeRevisions ??= new Map();
+state.shopItemDictionary ??= new Map();
 state.shopItems ??= new Map();
 state.reservedGoods ??= new Map();
 state.reservedGoodsMappings ??= new Map();
@@ -243,8 +248,8 @@ function hydrateStore(store: Store): Store {
     .sort((left, right) => right.submittedAt - left.submittedAt)[0];
   return clone({
     ...store,
-    shopItems: records.length > 0 ? records.filter((item) => item.active).map((item) => item.name) : store.shopItems,
-    ...(records.length > 0 ? { shopItemRecords: records } : {}),
+    shopItems: records.filter((item) => item.active).map((item) => item.name),
+    shopItemRecords: records,
     ...(pendingRevision ? { pendingRevision: clone(pendingRevision) } : {}),
   });
 }
@@ -309,29 +314,19 @@ export class MemoryCoreRegistry implements CoreRegistry {
     return value ? hydrateStore(value) : null;
   }
 
+  async listStores(marketId?: string) {
+    return [...state.stores.values()]
+      .filter((store) => !marketId || store.market.toLowerCase() === marketId.toLowerCase())
+      .map(hydrateStore);
+  }
+
   async saveStore(store: Store) {
     if ([...state.stores.values()].some((existing) => existing.id !== store.id && existing.sellerParticipantId === store.sellerParticipantId && existing.market.toLowerCase() === store.market.toLowerCase())) throw new Error("Seller already has a Store in this Market");
     const { shopItemRecords, pendingRevision: _pendingRevision, ...profile } = store;
-    state.stores.set(store.id, clone(profile));
-    const desired = new Map<string, ShopItemRecord>();
-    for (const item of shopItemRecords ?? []) desired.set(normalizeShopItemName(item.name), ShopItemRecordSchema.parse(item));
-    for (const name of store.shopItems) {
-      const normalizedName = normalizeShopItemName(name);
-      if (!desired.has(normalizedName)) {
-        const existing = [...state.shopItems.values()].find((item) => item.storeId === store.id && item.normalizedName === normalizedName);
-        desired.set(normalizedName, {
-          id: existing?.id ?? `shop-item:${store.id}:${normalizedName}`,
-          storeId: store.id,
-          name,
-          normalizedName,
-          active: true,
-          createdAt: existing?.createdAt ?? store.joinedAt,
-          updatedAt: store.joinedAt,
-        });
-      }
-    }
+    state.stores.set(store.id, clone({ ...profile, shopItems: [], shopItemRecords: [] }));
+    const desired = new Map(shopItemRecords.map((item) => [item.id, ShopItemRecordSchema.parse(item)]));
     for (const existing of [...state.shopItems.values()].filter((item) => item.storeId === store.id)) {
-      if (!desired.has(existing.normalizedName)) await this.saveShopItem({ ...existing, active: false });
+      if (!desired.has(existing.id)) await this.saveShopItem({ ...existing, active: false });
     }
     for (const item of desired.values()) await this.saveShopItem(item);
     syncStoreProjection(store.id);
@@ -503,12 +498,29 @@ export class MemoryCoreRegistry implements CoreRegistry {
     const value = ShopItemRecordSchema.parse(item);
     if (value.normalizedName !== normalizeShopItemName(value.name)) throw new Error("Shop Item normalizedName does not match its name");
     if (!state.stores.has(value.storeId)) throw new Error("Shop Item requires a Store");
-    if ([...state.shopItems.values()].some((existing) => existing.id !== value.id && existing.storeId === value.storeId && existing.normalizedName === value.normalizedName)) throw new Error("normalized Shop Item already exists in Store");
+    if (!state.shopItemDictionary.has(value.dictionaryId)) throw new Error("Shop Item requires a global dictionary entry");
+    if ([...state.shopItems.values()].some((existing) => existing.id !== value.id && existing.storeId === value.storeId && existing.dictionaryId === value.dictionaryId)) throw new Error("Shop Item dictionary entry already exists in Store");
     state.shopItems.set(value.id, clone(value));
     syncStoreProjection(value.storeId);
   }
   async shopItem(id: string) { const value = state.shopItems.get(id); return value ? clone(value) : null; }
   async listShopItems(storeId: string, includeInactive = false) { return [...state.shopItems.values()].filter((value) => value.storeId === storeId && (includeInactive || value.active)).sort(byCreated).map(clone); }
+  async listMarketShopItems(marketId?: string) {
+    const storeIds = new Set([...state.stores.values()].filter((store) => !marketId || store.market.toLowerCase() === marketId.toLowerCase()).map((store) => store.id));
+    return [...state.shopItems.values()].filter((item) => storeIds.has(item.storeId)).sort(byCreated).map(clone);
+  }
+  async saveShopItemDictionaryEntry(entry: ShopItemDictionaryEntry) {
+    const value = ShopItemDictionaryEntrySchema.parse(entry);
+    if (value.normalizedName !== normalizeShopItemName(value.name)) throw new Error("Dictionary normalizedName does not match its name");
+    if ([...state.shopItemDictionary.values()].some((existing) => existing.id !== value.id && existing.normalizedName === value.normalizedName)) throw new Error("normalized Shop Item already exists in the global dictionary");
+    state.shopItemDictionary.set(value.id, clone(value));
+  }
+  async shopItemDictionaryEntry(id: string) { const value = state.shopItemDictionary.get(id); return value ? clone(value) : null; }
+  async shopItemDictionaryEntryByName(normalizedName: string) {
+    const value = [...state.shopItemDictionary.values()].find((entry) => entry.normalizedName === normalizedName);
+    return value ? clone(value) : null;
+  }
+  async listShopItemDictionary() { return [...state.shopItemDictionary.values()].sort(byCreated).map(clone); }
   async saveReservedGoods(goods: ReservedGoods) { const value = ReservedGoodsSchema.parse(goods); state.reservedGoods.set(value.id, clone(value)); }
   async reservedGoods(id: string) { const value = state.reservedGoods.get(id); return value ? clone(value) : null; }
   async listReservedGoods() { return [...state.reservedGoods.values()].sort(byCreated).map(clone); }

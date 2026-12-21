@@ -35,8 +35,8 @@ const currentSchema = () => ({
   })),
 });
 
-test("staging schema requires the exact complete journal through biometric diagnostics", () => {
-  assert.equal(expected.length, 33);
+test("staging schema requires the exact complete journal through the global Shop Item dictionary", () => {
+  assert.equal(expected.length, 35);
   assert.deepEqual(expected.slice(24).map((entry) => entry.tag), [
     "0024_loose_gauntlet",
     "0025_adr_foundation",
@@ -47,6 +47,8 @@ test("staging schema requires the exact complete journal through biometric diagn
     "0030_runner_referral_codes",
     "0031_identity_submission_integrity",
     "0032_biometric_diagnostic_sessions",
+    "0033_premium_reavers",
+    "0034_shop_item_dictionary",
   ]);
   assert.deepEqual(migrationFailures(expected, currentRows()), []);
 });
@@ -115,6 +117,7 @@ test("0030 referral codes require the table, primary key, and exact runner uniqu
     "0030 unique index public.runner_referral_codes.runner_referral_codes_pkey is missing",
     "0030 unique index public.runner_referral_codes.runner_referral_code_runner_unique is missing",
     "0031 unique index public.face_auth_jobs.face_auth_jobs_one_pending_participant is missing",
+    "0034 unique index public.shop_item_dictionary.shop_item_dictionary_normalized_name_unique is missing",
   ]);
 
   const nonUnique = indexes.map((row) => row.index_name === "runner_referral_code_runner_unique" ? { ...row, is_unique: false } : row);

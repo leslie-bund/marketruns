@@ -4,9 +4,8 @@ import { PickupLocationSchema, ShopItemRecordSchema, StoreRevisionSchema } from 
 
 /**
  * A Store is a seller's virtual storefront registered to one market
- * (GLOSSARY.md). Its shop items are the store's persistent catalog and feed
- * the market's item vocabulary, which grows from what sellers actually
- * register (ADR-0006) — the vocabulary is what scopes intents to stores.
+ * (GLOSSARY.md). Its Shop Items link global dictionary entries to the Store
+ * and determine which entries Buyers can select in that Market (ADR-0006).
  */
 export const StoreSchema = z.object({
   id: z.string().min(1),
@@ -17,9 +16,9 @@ export const StoreSchema = z.object({
   exchangePoint: z.string().min(1),
   /** Canonical structured location; absent on legacy rows with no reliable GPS pin. */
   pickupLocation: PickupLocationSchema.optional(),
-  /** Legacy-compatible active-name projection of canonical relational Shop Items. */
+  /** Active display-name projection of the Store's dictionary-linked Shop Items. */
   shopItems: z.array(z.string().min(1)),
-  shopItemRecords: z.array(ShopItemRecordSchema).optional(),
+  shopItemRecords: z.array(ShopItemRecordSchema),
   pendingRevision: StoreRevisionSchema.optional(),
   joinedAt: TimestampSchema,
 });
@@ -35,7 +34,7 @@ export const StoreRegisteredSchema = z.object({
   sellerParticipantId: z.string().min(1).optional(),
   exchangePoint: z.string().min(1),
   pickupLocation: PickupLocationSchema.optional(),
-  shopItems: z.array(z.string().min(1)).min(1),
+  shopItemDictionaryIds: z.array(z.string().min(1)).min(1),
 });
 export type StoreRegistered = z.infer<typeof StoreRegisteredSchema>;
 

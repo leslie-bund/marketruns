@@ -38,6 +38,7 @@ export const ProductSchema = z.object({
   id: z.string().min(1),
   intentId: z.string().min(1),
   shopItem: z.string().min(1),
+  shopItemDictionaryId: z.string().min(1),
   quantity: QuantitySchema,
   unit: z.string().min(1),
   priceKobo: KoboSchema,

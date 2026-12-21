@@ -33,6 +33,7 @@ import type {
   ScaleCalibrationRecord,
   SellerReferralAttribution,
   SellerListingSnapshot,
+  ShopItemDictionaryEntry,
   ShopItemRecord,
   Store,
   StoreRevision,
@@ -76,6 +77,7 @@ export interface CoreRegistry {
   acceptConsumerPolicy(participantId: string, policyVersion: string): Promise<ConsumerPolicyAcceptance | null>;
   store(storeId: string): Promise<Store | null>;
   storeForSeller(marketId: string, participantId: string): Promise<Store | null>;
+  listStores(marketId?: string): Promise<Store[]>;
   saveStore(store: Store): Promise<void>;
   saveSellerListing(listing: SellerListingSnapshot): Promise<void>;
   sellerListing(listingId: string): Promise<SellerListingSnapshot | null>;
@@ -126,6 +128,11 @@ export interface CoreRegistry {
   saveShopItem(item: ShopItemRecord): Promise<void>;
   shopItem(id: string): Promise<ShopItemRecord | null>;
   listShopItems(storeId: string, includeInactive?: boolean): Promise<ShopItemRecord[]>;
+  listMarketShopItems(marketId?: string): Promise<ShopItemRecord[]>;
+  saveShopItemDictionaryEntry(entry: ShopItemDictionaryEntry): Promise<void>;
+  shopItemDictionaryEntry(id: string): Promise<ShopItemDictionaryEntry | null>;
+  shopItemDictionaryEntryByName(normalizedName: string): Promise<ShopItemDictionaryEntry | null>;
+  listShopItemDictionary(): Promise<ShopItemDictionaryEntry[]>;
   saveReservedGoods(goods: ReservedGoods): Promise<void>;
   reservedGoods(id: string): Promise<ReservedGoods | null>;
   listReservedGoods(): Promise<ReservedGoods[]>;

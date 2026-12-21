@@ -36,6 +36,7 @@ let opsApi;
 let musterCustody;
 let form;
 let BiometricDiagnosticsPage;
+let DictionaryPage;
 
 before(async () => {
   server = await createServer({
@@ -61,6 +62,7 @@ before(async () => {
   musterCustody = await server.ssrLoadModule("/src/lib/muster.ts");
   form = await server.ssrLoadModule("/src/lib/form.ts");
   BiometricDiagnosticsPage = (await server.ssrLoadModule("/src/pages/BiometricDiagnosticsPage.tsx")).default;
+  DictionaryPage = (await server.ssrLoadModule("/src/pages/DictionaryPage.tsx")).default;
 });
 
 after(async () => {
@@ -99,6 +101,21 @@ test("login omits the staff-only tagline and secondary access prose", () => {
   assert.match(html, /Operations sign in/);
   assert.match(html, /Sign in with password/);
   assert.doesNotMatch(html, /Staff access only|login-access/);
+});
+
+test("the dedicated dictionary page includes global curation and Reserved Goods", () => {
+  const html = renderToStaticMarkup(createElement(
+    MemoryRouter,
+    null,
+    createElement(Routes, null, createElement(
+      Route,
+      { element: createElement(Outlet, { context: user }) },
+      createElement(Route, { index: true, element: createElement(DictionaryPage) }),
+    )),
+  ));
+  assert.match(html, /Global Shop Item dictionary/);
+  assert.match(html, /Reserved Goods/);
+  assert.match(html, /new seller entries awaiting review/);
 });
 
 test("biometric diagnostics requires a manual participant id and explicit consent", () => {
@@ -265,7 +282,7 @@ test("Participant governance never renders pool banking fields", async () => {
   assert.doesNotMatch(`${page}\n${panel}`, /poolSettlementAccount|accountNumber|accountName|bankCode/);
 });
 
-test("Ops API sends canonical merge and write-once payable payloads", async () => {
+test("Ops API sends global dictionary merge and write-once payable payloads", async () => {
   const originalFetch = globalThis.fetch;
   const calls = [];
   globalThis.fetch = async (path, init) => {
@@ -273,7 +290,7 @@ test("Ops API sends canonical merge and write-once payable payloads", async () =
     return Response.json({ payable: { id: "payable:1", status: "resolved" } });
   };
   try {
-    await opsApi.moderateVocabulary("Balogun", { action: "merge", from: "Rice ", into: "White rice" });
+    await opsApi.mergeShopItemDictionaryEntries("dictionary:rice", "dictionary:white-rice");
     await opsApi.resolvePlatformDeliveryPayable("payable:1", {
       externalReference: "bank:123",
       evidenceRef: "evidence:123",
@@ -283,8 +300,8 @@ test("Ops API sends canonical merge and write-once payable payloads", async () =
     globalThis.fetch = originalFetch;
   }
 
-  assert.equal(calls[0].path, "/ops/api/markets/Balogun/vocabulary");
-  assert.deepEqual(JSON.parse(calls[0].init.body), { action: "merge", from: "Rice ", into: "White rice" });
+  assert.equal(calls[0].path, "/ops/api/admin/shop-item-dictionary/dictionary%3Arice/merge");
+  assert.deepEqual(JSON.parse(calls[0].init.body), { targetId: "dictionary:white-rice" });
   assert.equal(calls[1].path, "/ops/api/admin/platform-delivery-payables/payable%3A1/resolution");
   assert.deepEqual(JSON.parse(calls[1].init.body), {
     externalReference: "bank:123",
@@ -295,6 +312,27 @@ test("Ops API sends canonical merge and write-once payable payloads", async () =
   assert.equal(calls[1].init.credentials, "same-origin");
 });
 
+
+test("dictionary and Store item APIs use stable ids and exact review payloads", async () => {
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (path, init) => {
+    calls.push({ path, init });
+    return Response.json({ entry: { id: "dictionary:rice" }, item: { id: "shop-item:rice" } });
+  };
+  try {
+    await opsApi.createShopItemDictionaryEntry("Rice");
+    await opsApi.updateShopItemDictionaryEntry("dictionary:rice", { reviewed: true });
+    await opsApi.createShopItem("store:one", { dictionaryId: "dictionary:rice", active: true });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assert.deepEqual(calls.map(({ path, init }) => ({ path, body: JSON.parse(init.body) })), [
+    { path: "/ops/api/admin/shop-item-dictionary", body: { name: "Rice" } },
+    { path: "/ops/api/admin/shop-item-dictionary/dictionary%3Arice", body: { reviewed: true } },
+    { path: "/ops/api/stores/store%3Aone/items", body: { dictionaryId: "dictionary:rice", active: true } },
+  ]);
+});
 
 test("Pool creation requires association and audited approval evidence without client-forged approval metadata", async () => {
   const source = await readFile(new URL("../src/pages/RunnerPoolsPage.tsx", import.meta.url), "utf8");

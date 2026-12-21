@@ -9,6 +9,7 @@ import {
   normalizeShopItemName,
   type GovernanceAuditRecord,
   type ReservedGoodsClearance,
+  type ShopItemDictionaryEntry,
   type ShopItemRecord,
   type Store,
   type StoreRegistered,
@@ -21,8 +22,19 @@ import { correlationHeaders } from "../middleware/request-id.js";
 import { requireTransactionRole } from "../middleware/participant.js";
 import { coreRegistry, headerAuthAllowed } from "../../registry/index.js";
 import type { CoreRegistry } from "../../registry/index.js";
+import {
+  ensureShopItemDictionaryEntry,
+  resolveShopItemDictionaryEntry,
+  ShopItemDictionaryError,
+} from "../shop-item-dictionary.js";
 
 const Name = z.string().trim().min(1).max(200);
+
+function dictionaryErrorResponse(error: unknown): Response {
+  if (error instanceof ShopItemDictionaryError) return errorResponse(error.status, error.code, error.message);
+  throw error;
+}
+
 const EvidenceRefs = z.array(z.string().trim().min(1).max(2048)).max(100);
 const StoreRevisionInput = z.object({ name: Name, pickupLocation: PickupLocationSchema }).strict();
 
@@ -108,25 +120,43 @@ async function itemHasCurrentClearance(
   return true;
 }
 
+export async function clearanceEligibleShopItemRecords(
+  registry: CoreRegistry,
+  store: Store,
+  now = Date.now(),
+): Promise<ShopItemRecord[]> {
+  const records = store.shopItemRecords;
+  const eligible: ShopItemRecord[] = [];
+  for (const item of records.filter((record) => record.active)) {
+    const dictionaryEntry = await registry.shopItemDictionaryEntry(item.dictionaryId);
+    if (!dictionaryEntry?.active || dictionaryEntry.mergedIntoId) continue;
+    if (await itemHasCurrentClearance(registry, store.sellerParticipantId, item.normalizedName, now)) eligible.push(item);
+  }
+  return eligible;
+}
+
 export async function clearanceEligibleShopItems(
   registry: CoreRegistry,
   store: Store,
   now = Date.now(),
 ): Promise<string[]> {
-  const records = store.shopItemRecords ?? store.shopItems.map((name, index) => ({
-    id: `legacy:${store.id}:${index}`,
-    storeId: store.id,
-    name,
-    normalizedName: normalizeShopItemName(name),
-    active: true,
-    createdAt: store.joinedAt,
-    updatedAt: store.joinedAt,
-  }));
-  const eligible: string[] = [];
-  for (const item of records.filter((record) => record.active)) {
-    if (await itemHasCurrentClearance(registry, store.sellerParticipantId, item.normalizedName, now)) eligible.push(item.name);
+  return (await clearanceEligibleShopItemRecords(registry, store, now)).map((item) => item.name);
+}
+
+export async function marketShopItemDictionaryEntries(
+  registry: CoreRegistry,
+  marketId: string,
+  now = Date.now(),
+): Promise<ShopItemDictionaryEntry[]> {
+  const entries = new Map<string, ShopItemDictionaryEntry>();
+  for (const store of await registry.listStores(marketId)) {
+    for (const item of await clearanceEligibleShopItemRecords(registry, store, now)) {
+      if (!item.dictionaryId || entries.has(item.dictionaryId)) continue;
+      const entry = await registry.shopItemDictionaryEntry(item.dictionaryId);
+      if (entry?.active && !entry.mergedIntoId) entries.set(entry.id, entry);
+    }
   }
-  return eligible;
+  return [...entries.values()].sort((left, right) => left.name.localeCompare(right.name));
 }
 
 export async function syncStoreToMarket(
@@ -137,9 +167,9 @@ export async function syncStoreToMarket(
 ): Promise<Response | null> {
   const store = await registry.store(storeId);
   if (!store) return null;
-  const shopItems = await sellerSuspended(registry, store.sellerParticipantId)
+  const shopItemRecords = await sellerSuspended(registry, store.sellerParticipantId)
     ? []
-    : await clearanceEligibleShopItems(registry, store);
+    : await clearanceEligibleShopItemRecords(registry, store);
   const response = await env.MARKET_DO.get(env.MARKET_DO.idFromName(store.market)).fetch(internalPost("/ops/store", {
     store: {
       id: store.id,
@@ -147,7 +177,8 @@ export async function syncStoreToMarket(
       name: store.name,
       sellerParticipantId: store.sellerParticipantId,
       exchangePoint: store.exchangePoint,
-      shopItems,
+      shopItems: shopItemRecords.map((item) => item.name),
+      shopItemRecords,
     },
   }, headers));
   if (!response.ok) return errorResponse(502, "market-store-sync-failed", `MarketDO refused Store synchronization (${response.status})`);
@@ -186,7 +217,7 @@ export async function validatePickupLocation(
 
 export async function checkProductStoreEligibility(
   env: Env,
-  input: { market: string; shopItem: string; storeId?: string | undefined; sellerParticipantId?: string | undefined },
+  input: { market: string; shopItem: string; shopItemDictionaryId?: string; storeId?: string | undefined; sellerParticipantId?: string | undefined },
   now: number,
 ): Promise<{ store: Store } | Response | null> {
   if (!input.storeId && headerAuthAllowed(env)) return null;
@@ -205,17 +236,12 @@ export async function checkProductStoreEligibility(
   if (await sellerSuspended(registry, store.sellerParticipantId)) {
     return errorResponse(403, "seller-suspended", "Seller suspension blocks new Product creation");
   }
-  const normalizedName = normalizeShopItemName(input.shopItem);
-  const records = store.shopItemRecords ?? [];
-  const item = records.length > 0
-    ? records.find((record) => record.normalizedName === normalizedName)
-    : store.shopItems.some((name) => normalizeShopItemName(name) === normalizedName)
-      ? { active: true }
-      : undefined;
+  if (!input.shopItemDictionaryId) return errorResponse(400, "shop-item-selection-required", "Product creation requires the Intent's global Shop Item dictionary entry");
+  const item = store.shopItemRecords.find((record) => record.dictionaryId === input.shopItemDictionaryId);
   if (!item?.active) {
     return errorResponse(403, "shop-item-inactive", "an active Shop Item registered to this Store is required");
   }
-  if (!(await itemHasCurrentClearance(registry, store.sellerParticipantId, normalizedName, now))) {
+  if (!(await itemHasCurrentClearance(registry, store.sellerParticipantId, item.normalizedName, now))) {
     return errorResponse(403, "reserved-goods-clearance-required", "current Reserved Goods Clearance is required for this Shop Item");
   }
   return { store };
@@ -287,8 +313,8 @@ export async function recordStoreRegistration(
   const sellerParticipantId = command.sellerParticipantId ?? "seller:legacy";
   const existing = await registry.store(command.storeId);
   if (existing) {
-    const activeNames = existing.shopItemRecords?.filter((item) => item.active).map((item) => item.name) ?? existing.shopItems;
-    const sameItems = [...activeNames.map(normalizeShopItemName)].sort().join("\u0000") === [...command.shopItems.map(normalizeShopItemName)].sort().join("\u0000");
+    const activeIds = existing.shopItemRecords.filter((item) => item.active).map((item) => item.dictionaryId);
+    const sameItems = [...activeIds].sort().join("\u0000") === [...command.shopItemDictionaryIds].sort().join("\u0000");
     if (existing.sellerParticipantId !== sellerParticipantId || existing.market.toLowerCase() !== command.market.toLowerCase() ||
         existing.name !== command.name || existing.exchangePoint !== command.exchangePoint || !sameItems ||
         !samePickup(existing.pickupLocation, command.pickupLocation)) {
@@ -315,6 +341,15 @@ export async function recordStoreRegistration(
     if (invalid) return invalid;
   }
   const now = Date.now();
+  const dictionaryEntries: ShopItemDictionaryEntry[] = [];
+  try {
+    for (const dictionaryId of command.shopItemDictionaryIds) {
+      const entry = await resolveShopItemDictionaryEntry(registry, dictionaryId);
+      if (!dictionaryEntries.some((candidate) => candidate.id === entry.id)) dictionaryEntries.push(entry);
+    }
+  } catch (error) {
+    return dictionaryErrorResponse(error);
+  }
   const store: Store = {
     id: command.storeId,
     market: command.market,
@@ -322,11 +357,21 @@ export async function recordStoreRegistration(
     sellerParticipantId,
     exchangePoint: command.exchangePoint,
     ...(command.pickupLocation ? { pickupLocation: command.pickupLocation } : {}),
-    shopItems: command.shopItems,
+    shopItems: dictionaryEntries.map((entry) => entry.name),
+    shopItemRecords: dictionaryEntries.map((entry) => ({
+      id: `shop-item:${command.storeId}:${entry.id}`,
+      storeId: command.storeId,
+      dictionaryId: entry.id,
+      name: entry.name,
+      normalizedName: entry.normalizedName,
+      active: true,
+      createdAt: now,
+      updatedAt: now,
+    })),
     joinedAt: now,
   };
   await registry.saveStore(store);
-  await ensureClearanceRecords(registry, sellerParticipantId, command.shopItems, now);
+  await ensureClearanceRecords(registry, sellerParticipantId, dictionaryEntries.map((entry) => entry.name), now);
   const syncFailed = await syncStoreToMarket(c.env, registry, store.id, correlationHeaders(c));
   if (syncFailed) return syncFailed;
   return jsonResponse({ type: "store.recorded", store: await registry.store(store.id) });
@@ -352,31 +397,62 @@ export function storeGovernanceRoutes(): Hono<{ Bindings: Env }> {
     return jsonResponse({ items: await coreRegistry(c.env).listShopItems(store.id, true) });
   });
 
-  app.post("/:market/store/items", async (c) => {
-    const store = await sellerStore(c);
-    if (store instanceof Response) return store;
+  app.get("/:market/store/dictionary", async (c) => {
+    const denied = await requireTransactionRole(c, "seller");
+    if (denied) return denied;
+    const query = normalizeShopItemName(c.req.query("search") ?? "");
+    const items = (await coreRegistry(c.env).listShopItemDictionary()).filter((entry) =>
+      entry.active && !entry.mergedIntoId && (!query || entry.normalizedName.includes(query)));
+    return jsonResponse({ items });
+  });
+
+  app.post("/:market/store/dictionary", async (c) => {
+    const denied = await requireTransactionRole(c, "seller");
+    if (denied) return denied;
     const parsed = z.object({ name: Name }).strict().safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return errorResponse(400, "invalid-body", "Shop Item name is required", { issues: parsed.error.issues });
     const registry = coreRegistry(c.env);
+    const actorId = c.get("participant").id;
     const now = Date.now();
-    const normalizedName = normalizeShopItemName(parsed.data.name);
-    const existing = (await registry.listShopItems(store.id, true)).find((item) => item.normalizedName === normalizedName);
-    if (existing?.active) return errorResponse(409, "shop-item-exists", "normalized Shop Item already exists in this Store");
-    const item: ShopItemRecord = {
-      id: existing?.id ?? `shop-item:${store.id}:${crypto.randomUUID()}`,
-      storeId: store.id,
-      name: parsed.data.name,
-      normalizedName,
-      active: true,
-      createdAt: existing?.createdAt ?? now,
-      updatedAt: now,
-    };
-    await registry.saveShopItem(item);
-    await ensureClearanceRecords(registry, store.sellerParticipantId, [item.name], now);
-    await appendStoreGovernanceAudit(registry, store.sellerParticipantId, "shop-item", item.id, existing ? "reactivated" : "created", now, [], { normalizedName });
-    const syncFailed = await syncStoreToMarket(c.env, registry, store.id, correlationHeaders(c));
-    if (syncFailed) return syncFailed;
-    return jsonResponse({ item }, existing ? 200 : 201);
+    try {
+      const entry = await ensureShopItemDictionaryEntry(registry, parsed.data.name, actorId, now);
+      await appendStoreGovernanceAudit(registry, actorId, "shop-item", entry.id, "dictionary-selected", now, [], { normalizedName: entry.normalizedName });
+      return jsonResponse({ entry });
+    } catch (error) {
+      return dictionaryErrorResponse(error);
+    }
+  });
+
+  app.post("/:market/store/items", async (c) => {
+    const store = await sellerStore(c);
+    if (store instanceof Response) return store;
+    const parsed = z.object({ dictionaryId: z.string().trim().min(1) }).strict().safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return errorResponse(400, "invalid-body", "Select a global Shop Item dictionary entry", { issues: parsed.error.issues });
+    const registry = coreRegistry(c.env);
+    const now = Date.now();
+    try {
+      const entry = await resolveShopItemDictionaryEntry(registry, parsed.data.dictionaryId);
+      const existing = (await registry.listShopItems(store.id, true)).find((item) => item.dictionaryId === entry.id);
+      if (existing?.active) return errorResponse(409, "shop-item-exists", "Shop Item dictionary entry already exists in this Store");
+      const item: ShopItemRecord = {
+        id: existing?.id ?? `shop-item:${store.id}:${crypto.randomUUID()}`,
+        storeId: store.id,
+        dictionaryId: entry.id,
+        name: entry.name,
+        normalizedName: entry.normalizedName,
+        active: true,
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+      };
+      await registry.saveShopItem(item);
+      await ensureClearanceRecords(registry, store.sellerParticipantId, [item.name], now);
+      await appendStoreGovernanceAudit(registry, store.sellerParticipantId, "shop-item", item.id, existing ? "reactivated" : "created", now, [], { dictionaryId: entry.id });
+      const syncFailed = await syncStoreToMarket(c.env, registry, store.id, correlationHeaders(c));
+      if (syncFailed) return syncFailed;
+      return jsonResponse({ item, dictionaryEntry: entry }, existing ? 200 : 201);
+    } catch (error) {
+      return dictionaryErrorResponse(error);
+    }
   });
 
   app.delete("/:market/store/items/:itemId", async (c) => {
@@ -450,7 +526,7 @@ export function storeGovernanceRoutes(): Hono<{ Bindings: Env }> {
     const goods = await registry.reservedGoods(reservedGoodsId);
     if (!goods?.active) return errorResponse(404, "unknown-reserved-goods", "Reserved Goods class is unknown or inactive");
     const existing = await registry.reservedGoodsClearance(store.sellerParticipantId, reservedGoodsId);
-    const records = store.shopItemRecords ?? [];
+    const records = store.shopItemRecords;
     const mappedHere = existing || await (async () => {
       for (const item of records) {
         if ((await registry.listReservedGoodsMappings(item.normalizedName)).some((mapping) => mapping.reservedGoodsId === reservedGoodsId)) return true;

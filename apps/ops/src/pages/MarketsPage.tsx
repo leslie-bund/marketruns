@@ -5,7 +5,6 @@ import MarketConfigDialog from "../components/MarketConfigDialog";
 import MarketOnboardingDialog from "../components/MarketOnboardingDialog";
 import MusterPointsPanel from "../components/MusterPointsPanel";
 import TransportPolicyPanel from "../components/TransportPolicyPanel";
-import VocabularyPanel from "../components/VocabularyPanel";
 import { ActionNotice, CopyValue, DetailGrid, DetailRow, EmptyState, ErrorState, LoadingState, PageHeader, RefreshButton, SearchField, SelectField, StatusBadge } from "../components/ops";
 import { dateTime, distance, duration, includesQuery, money } from "../lib/format";
 import { updateMarket } from "../lib/ops-api";
@@ -37,7 +36,6 @@ export default function MarketsPage() {
         {selected.config ? <MarketConfigSummary market={selected as OpsMarket & { config: MarketConfig }} /> : <div className="failure-box"><Settings2 size={17} /><div><strong>Configuration unavailable</strong><p>The stored configuration did not validate. Review it through the operational API before reopening this market.</p></div></div>}
         {user.role !== "viewer" && <div className="button-stack">{user.role === "admin" && selected.config && <button className="primary-button full-width" type="button" onClick={() => setConfiguring(true)}><Settings2 size={15} />Edit operational configuration</button>}<button className="secondary-button full-width" type="button" onClick={() => setToggleActive(true)}>{selected.active ? "Deactivate market" : "Reactivate market"}</button></div>}
         <TransportPolicyPanel market={selected} canManage={user.role !== "viewer"} />
-        <VocabularyPanel market={selected.id} canManage={user.role !== "viewer"} />
       </div>}</aside>
     </div>
     {selected && <MusterPointsPanel market={selected} canManage={user.role !== "viewer"} isAdmin={user.role === "admin"} />}

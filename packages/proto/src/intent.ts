@@ -8,6 +8,7 @@ export type IntentStatus = z.infer<typeof IntentStatusSchema>;
 export const IntentSchema = z.object({
   id: z.string().min(1),
   shopItem: z.string().min(1),
+  shopItemDictionaryId: z.string().min(1),
   quantity: QuantitySchema,
   unit: z.string().min(1),
   priceBand: PriceBandSchema,
@@ -26,7 +27,7 @@ export type Intent = z.infer<typeof IntentSchema>;
 export const IntentPostedSchema = z.object({
   type: z.literal("intent.posted"),
   intentId: z.string().min(1),
-  shopItem: z.string().min(1),
+  shopItemDictionaryId: z.string().min(1),
   quantity: QuantitySchema,
   unit: z.string().min(1),
   priceBand: PriceBandSchema,

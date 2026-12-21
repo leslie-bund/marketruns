@@ -10,7 +10,7 @@ import { participantObjectName } from "../src/do/participant-do.js";
 import { STATE_KEY } from "../src/do/state.js";
 import { internalPost } from "../src/do/transport.js";
 import { coreRegistry } from "../src/registry/index.js";
-import { bindings, readJson } from "./helpers.js";
+import { bindings, ensureTestDictionaryStore, readJson } from "./helpers.js";
 
 const BASE = "http://edge";
 const SESSION_SECRET = "market-runs-dev-session-secret";
@@ -173,17 +173,19 @@ describe("Participant verification and direct capability activation", () => {
     const id = unique("stale-role");
     await seed(profile(id, "buyer", [capability(id, "buyer")]));
     const token = await bearer(id, "seller");
+    const entry = await ensureTestDictionaryStore(MARKET);
     const forgedWithSession = await createApp().fetch(new Request(`${BASE}/command`, {
       method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
-      body: JSON.stringify({ type: "store.registered", market: MARKET, storeId: `store:${id}`, name: "Forged", exchangePoint: "Stall 1", shopItems: ["Tomatoes"] }),
+      body: JSON.stringify({ type: "store.registered", market: MARKET, storeId: `store:${id}`, name: "Forged", exchangePoint: "Stall 1", shopItemDictionaryIds: [entry.id] }),
     }), envWith({ IDENTITY_SESSION_SECRET: SESSION_SECRET }));
     expect(forgedWithSession.status).toBe(403);
 
     expect((await post("/command/capabilities/activate", { participantId: id, capability: "seller", marketId: MARKET }, id, "buyer")).status).toBe(200);
+    const entry = await ensureTestDictionaryStore(MARKET);
     const stale = await createApp().fetch(new Request(`${BASE}/command`, {
       method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${await bearer(id, "buyer")}` },
       body: JSON.stringify({
-        type: "intent.posted", intentId: `intent:${id}`, market: MARKET, shopItem: "Tomatoes", quantity: 1, unit: "kg",
+        type: "intent.posted", intentId: `intent:${id}`, market: MARKET, shopItemDictionaryId: entry.id, quantity: 1, unit: "kg",
         priceBand: { minKobo: 100_000, maxKobo: 120_000 },
       }),
     }), envWith({ IDENTITY_SESSION_SECRET: SESSION_SECRET }));
@@ -462,11 +464,12 @@ describe("referral, suspension, and private history", () => {
     const id = unique("suspended-session");
     await seed(profile(id, "seller", [capability(id, "buyer"), capability(id, "seller")]));
     expect((await post(`/ops/api/participant-capabilities/${id}/capabilities/seller/suspension`, { reason: "fraud review" }, undefined, undefined, opsEnv())).status).toBe(200);
+    const entry = await ensureTestDictionaryStore(MARKET);
     const response = await createApp().fetch(new Request(`${BASE}/command`, {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${await bearer(id, "seller")}` },
       body: JSON.stringify({
-        type: "store.registered", market: MARKET, storeId: `store:${id}`, name: "Suspended", exchangePoint: "Stall 1", shopItems: ["Tomatoes"],
+        type: "store.registered", market: MARKET, storeId: `store:${id}`, name: "Suspended", exchangePoint: "Stall 1", shopItemDictionaryIds: [entry.id],
       }),
     }), envWith({ IDENTITY_SESSION_SECRET: SESSION_SECRET }));
     expect(response.status).toBe(403);

@@ -15,6 +15,7 @@ import type {
   RunnerReferralCode,
   RunnerRiskAlert,
   RunnerTelemetry,
+  ShopItemDictionaryEntry,
   ShopItemRecord,
   Store,
   StoreRevision,
@@ -141,7 +142,7 @@ export function registerGovernedStore(input: {
   market: string;
   name: string;
   pickupLocation: PickupLocation;
-  shopItems: string[];
+  shopItemDictionaryIds: string[];
 }): Promise<{ store: Store }> {
   return adrRequest("/command", {
     method: "POST",
@@ -159,10 +160,24 @@ export async function listShopItems(market: string): Promise<ShopItemRecord[]> {
   return body.items;
 }
 
-export async function addShopItem(market: string, name: string): Promise<ShopItemRecord> {
-  const body = await adrRequest<{ item: ShopItemRecord }>(`/markets/${encodeURIComponent(market)}/store/items`, {
+export async function listShopItemDictionary(market: string, search = ""): Promise<ShopItemDictionaryEntry[]> {
+  const query = new URLSearchParams(search ? { search } : {});
+  const body = await adrRequest<{ items: ShopItemDictionaryEntry[] }>(`/markets/${encodeURIComponent(market)}/store/dictionary?${query}`);
+  return body.items;
+}
+
+export async function ensureShopItemDictionaryEntry(market: string, name: string): Promise<ShopItemDictionaryEntry> {
+  const body = await adrRequest<{ entry: ShopItemDictionaryEntry }>(`/markets/${encodeURIComponent(market)}/store/dictionary`, {
     method: "POST",
     body: JSON.stringify({ name }),
+  });
+  return body.entry;
+}
+
+export async function addShopItem(market: string, dictionaryId: string): Promise<ShopItemRecord> {
+  const body = await adrRequest<{ item: ShopItemRecord }>(`/markets/${encodeURIComponent(market)}/store/items`, {
+    method: "POST",
+    body: JSON.stringify({ dictionaryId }),
   });
   return body.item;
 }

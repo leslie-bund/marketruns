@@ -2,6 +2,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { MemoryCoreRegistry } from "../src/registry/memory.js";
 import type { Participant, PoolSettlementAccount } from "@market-runs/proto";
 import { auctionFundingRequirement, musterEvidenceDeleteAfter, normalizeShopItemName } from "@market-runs/proto";
+import { ensureShopItemDictionaryEntry } from "../src/app/shop-item-dictionary.js";
 
 const registry = new MemoryCoreRegistry();
 const now = 1_800_000_000_000;
@@ -100,11 +101,24 @@ describe("MemoryCoreRegistry ADR foundation", () => {
     })).rejects.toThrow("only one active");
   });
 
-  it("uses relational Shop Items as canonical and preserves legacy JSON read compatibility", async () => {
+  it("uses relational Shop Items linked to the global dictionary", async () => {
+    const tomatoes = await ensureShopItemDictionaryEntry(registry, "Fresh  Tomatoes", "test:dictionary", now);
+    const rice = await ensureShopItemDictionaryEntry(registry, "Rice", "test:dictionary", now);
     const store = {
       id: `${prefix}:store`, market: "Balogun", name: "Store", sellerParticipantId: `${prefix}:seller`,
       exchangePoint: "Legacy Stall", pickupLocation: { address: "Stall 1", location: { latitude: 6.4541, longitude: 3.3947 } },
-      shopItems: ["Fresh  Tomatoes"], joinedAt: now,
+      shopItems: ["Fresh  Tomatoes"],
+      shopItemRecords: [{
+        id: `${prefix}:shop-item`,
+        storeId: `${prefix}:store`,
+        dictionaryId: tomatoes.id,
+        name: tomatoes.name,
+        normalizedName: tomatoes.normalizedName,
+        active: true,
+        createdAt: now,
+        updatedAt: now,
+      }],
+      joinedAt: now,
     };
     await registry.saveStore(store);
     let stored = await registry.store(store.id);
@@ -119,7 +133,19 @@ describe("MemoryCoreRegistry ADR foundation", () => {
     await registry.saveParticipant(participant(`${prefix}:legacy-seller`, "seller"));
     await registry.saveStore({
       id: `${prefix}:legacy-store`, market: "Balogun", name: "Legacy", sellerParticipantId: `${prefix}:legacy-seller`,
-      exchangePoint: "Legacy", shopItems: ["Rice"], joinedAt: now,
+      exchangePoint: "Legacy",
+      shopItems: ["Rice"],
+      shopItemRecords: [{
+        id: `${prefix}:legacy-shop-item`,
+        storeId: `${prefix}:legacy-store`,
+        dictionaryId: rice.id,
+        name: rice.name,
+        normalizedName: rice.normalizedName,
+        active: true,
+        createdAt: now,
+        updatedAt: now,
+      }],
+      joinedAt: now,
     });
     expect((await registry.store(`${prefix}:legacy-store`))?.shopItems).toEqual(["Rice"]);
   });

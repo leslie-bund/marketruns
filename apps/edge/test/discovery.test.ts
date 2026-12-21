@@ -1,7 +1,7 @@
 import { runDurableObjectAlarm, runInDurableObject, SELF } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { STATE_KEY } from "../src/do/state.js";
-import { internalPost, marketStub, offerProduct, productStub, shiftTime } from "./helpers.js";
+import { ensureTestDictionaryStore, internalPost, marketStub, offerProduct, productStub, shiftTime } from "./helpers.js";
 
 /**
  * The filtered discovery read (proto/discovery.ts): open intents scoped to the
@@ -10,12 +10,13 @@ import { internalPost, marketStub, offerProduct, productStub, shiftTime } from "
  * intentProducts map dies with its intents instead of leaking forever.
  */
 
-async function postIntent(intentId: string, market: string, shopItem: string, buyerId?: string): Promise<void> {
+async function postIntent(intentId: string, market: string, shopItem: string, buyerId?: string) {
+  const entry = await ensureTestDictionaryStore(market, shopItem);
   const response = await marketStub(market).fetch(
     internalPost("/intent", {
       type: "intent.posted",
       intentId,
-      shopItem,
+      shopItemDictionaryId: entry.id,
       quantity: 2,
       unit: "kg",
       priceBand: { minKobo: 120_000, maxKobo: 180_000 },
@@ -24,6 +25,7 @@ async function postIntent(intentId: string, market: string, shopItem: string, bu
     }),
   );
   expect(response.status).toBe(200);
+  return entry;
 }
 
 interface DiscoveryEntry {
@@ -32,7 +34,15 @@ interface DiscoveryEntry {
 }
 
 async function discovery(path: string, headers?: Record<string, string>): Promise<DiscoveryEntry[]> {
-  const response = await SELF.fetch(new Request(`http://edge${path}`, { headers }));
+  const url = new URL(path, "http://edge");
+  const names = url.searchParams.get("shopItems");
+  if (names !== null) {
+    const market = decodeURIComponent(url.pathname.split("/")[2] ?? "");
+    const entries = await Promise.all(names.split(",").filter(Boolean).map((name) => ensureTestDictionaryStore(market, name)));
+    url.searchParams.delete("shopItems");
+    url.searchParams.set("shopItemDictionaryIds", entries.map((entry) => entry.id).join(","));
+  }
+  const response = await SELF.fetch(new Request(`http://edge${url.pathname}${url.search}`, { headers }));
   expect(response.status).toBe(200);
   const body = (await response.json()) as { intents: DiscoveryEntry[] };
   return body.intents;
@@ -56,14 +66,14 @@ describe("MarketDO discovery read", () => {
     expect(pepper.map((entry) => entry.intent.id)).toEqual(["disc-s-intent-pepper"]);
     expect(pepper[0]?.products).toEqual([]);
 
-    // The vocabulary match is case-insensitive, same as the /intents scope.
+    // The same dictionary ID scopes the discovery and direct Intent reads.
     const lower = await discovery(`/markets/${market}/discovery?shopItems=tomatoes`);
     expect(lower.map((entry) => entry.intent.id)).toEqual(["disc-s-intent-tomato"]);
   });
 
-  it("uses the shared Shop Item normalization for Intent list, discovery, and seller media authorization", async () => {
+  it("uses stable dictionary identity for Intent list, discovery, and seller media authorization", async () => {
     const market = "disc-normalized";
-    await postIntent("disc-normalized-intent", market, "  Ｆｒｅｓｈ　Ｔｏｍａｔｏｅｓ  ", "buyer:ada");
+    const entry = await postIntent("disc-normalized-intent", market, "  Ｆｒｅｓｈ　Ｔｏｍａｔｏｅｓ  ", "buyer:ada");
     const registered = await marketStub(market).fetch(internalPost("/store", {
       type: "store.registered",
       storeId: "disc-normalized-store",
@@ -71,14 +81,14 @@ describe("MarketDO discovery read", () => {
       name: "Normalized Store",
       sellerParticipantId: "seller:normalized",
       exchangePoint: "Stall 1",
-      shopItems: ["fresh tomatoes"],
+      shopItemDictionaryIds: [entry.id],
     }));
     expect(registered.status).toBe(200);
-    const scope = encodeURIComponent(" FRESH   TOMATOES ");
+    const scope = entry.id;
 
-    const listed = await marketStub(market).fetch(new Request(`http://do/intents?shopItems=${scope}`));
+    const listed = await marketStub(market).fetch(new Request(`http://do/intents?shopItemDictionaryIds=${encodeURIComponent(scope)}`));
     expect(((await listed.json()) as { intents: Array<{ id: string }> }).intents.map((intent) => intent.id)).toEqual(["disc-normalized-intent"]);
-    const discovered = await discovery(`/markets/${market}/discovery?shopItems=${scope}`);
+    const discovered = await discovery(`/markets/${market}/discovery?shopItemDictionaryIds=${encodeURIComponent(scope)}`);
     expect(discovered.map((entry) => entry.intent.id)).toEqual(["disc-normalized-intent"]);
     const media = await marketStub(market).fetch(new Request("http://do/intent-media/disc-normalized-intent", {
       headers: { "x-resolved-participant-id": "seller:normalized", "x-resolved-participant-role": "seller" },

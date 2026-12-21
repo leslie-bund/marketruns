@@ -6,7 +6,7 @@ The marketplace, fulfillment, pricing, identity, and operator-model overhaul in 
 
 ## Reusable listings, fresh Products, and paid Carts
 
-A Seller Listing is persistent and reusable. It owns the seller's durable description, terms, and listing media; a Shop Item remains the normalized market-vocabulary entry used for Intent matching. A seller responds to demand by creating a fresh, accept-once Product from a Seller Listing. Acceptance consumes that Product, never the Listing.
+A Seller Listing is persistent and reusable. It owns the seller's durable description, terms, and listing media; a Shop Item links a global dictionary entry to a Store and makes it available for selection in that Market. Intents and Products retain the stable dictionary-entry id. A seller responds to demand by creating a fresh, accept-once Product from a Seller Listing. Acceptance consumes that Product, never the Listing.
 
 When an unpaid Cart releases a Product, the Product is retired. The Seller Listing remains available and may source a **new** Product with a new identity and acceptance lifecycle. Reusing the Listing is not literal resurrection of the retired Product and must not restore its id, prior acceptance, negotiation, or retirement history. ProductDO remains the serialization boundary for negotiation and accept-once behavior; CartDO remains the boundary for each buyer/market Cart and its deadline.
 

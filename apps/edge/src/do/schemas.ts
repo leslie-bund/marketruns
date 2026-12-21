@@ -146,34 +146,6 @@ export const IntentProductRequestSchema = z.object({
 });
 export type IntentProductRequest = z.infer<typeof IntentProductRequestSchema>;
 
-/** A shop-item vocabulary string (ADR-0006): a trimmed display name, 1–64 chars. */
-export const VocabularyItemSchema = z.string().trim().min(1).max(64);
-
-/**
- * Ops console → MarketDO vocabulary moderation (ADR-0006: the platform
- * curates normalization and synonyms, not a canon). `remove` drops the item
- * from every store's shop items; `rename` rewrites it in place — the
- * normalization lever. Matching inside the DO is case-insensitive, the same
- * semantics as the /intents scope filter.
- */
-export const ModerateVocabularyRequestSchema = z
-  .discriminatedUnion("action", [
-    z.object({ action: z.literal("remove"), item: VocabularyItemSchema }),
-    z.object({ action: z.literal("rename"), from: VocabularyItemSchema, to: VocabularyItemSchema }),
-  ])
-  .refine((data) => data.action !== "rename" || data.from !== data.to, {
-    message: "rename from and to must differ",
-    path: ["to"],
-  });
-export type ModerateVocabularyRequest = z.infer<typeof ModerateVocabularyRequestSchema>;
-
-/** MarketDO → ops console: the post-action vocabulary plus every store the action touched. */
-export const ModerateVocabularyResponseSchema = z.object({
-  vocabulary: z.array(z.string()),
-  affectedStores: z.array(z.object({ id: z.string(), name: z.string() })),
-});
-export type ModerateVocabularyResponse = z.infer<typeof ModerateVocabularyResponseSchema>;
-
 /** MarketDO → buyers: the live discovery index for an intent. */
 export const IntentProductsResponseSchema = z.object({
   productIds: z.array(z.string().min(1)),
@@ -183,6 +155,7 @@ export type IntentProductsResponse = z.infer<typeof IntentProductsResponseSchema
 /** A seller's offer of a Product in response to an Intent (store route → ProductDO /offer). */
 export const OfferProductRequestSchema = ProductSchema.pick({
   shopItem: true,
+  shopItemDictionaryId: true,
   quantity: true,
   unit: true,
   priceKobo: true,

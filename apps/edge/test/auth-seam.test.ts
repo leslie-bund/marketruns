@@ -1,6 +1,7 @@
 import { SELF } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { requireOps, resolveParticipant } from "../src/app/middleware/participant.js";
+import { ensureTestDictionaryStore } from "./helpers.js";
 
 /**
  * The auth seam (ADR-0015). Identity enters through one middleware; the wire
@@ -9,6 +10,7 @@ import { requireOps, resolveParticipant } from "../src/app/middleware/participan
  */
 describe("participant identity on the wire", () => {
   it("adopts the authenticated caller's id when the wire omits buyerId", async () => {
+    const entry = await ensureTestDictionaryStore("auth");
     const posted = await SELF.fetch(new Request("http://edge/command", {
       method: "POST",
       headers: {
@@ -19,7 +21,7 @@ describe("participant identity on the wire", () => {
       body: JSON.stringify({
         type: "intent.posted",
         intentId: "auth-intent-1",
-        shopItem: "Tomatoes",
+        shopItemDictionaryId: entry.id,
         quantity: 2,
         unit: "kg",
         priceBand: { minKobo: 120_000, maxKobo: 180_000 },
@@ -34,13 +36,14 @@ describe("participant identity on the wire", () => {
   });
 
   it("keeps anonymous clients working without identity headers", async () => {
+    const entry = await ensureTestDictionaryStore("auth");
     const posted = await SELF.fetch(new Request("http://edge/command", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
         type: "intent.posted",
         intentId: "auth-intent-2",
-        shopItem: "Tomatoes",
+        shopItemDictionaryId: entry.id,
         quantity: 1,
         unit: "kg",
         priceBand: { minKobo: 100_000, maxKobo: 150_000 },

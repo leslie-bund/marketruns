@@ -12,7 +12,6 @@ import {
   IntentSchema,
   LocationFixSchema,
   RunSchema,
-  normalizeShopItemName,
   type ActiveRun,
   type LiveRun,
 } from "@market-runs/proto";
@@ -28,7 +27,7 @@ import { coreRegistry } from "../../registry/index.js";
 import { captureObjectKey } from "../../media.js";
 import { gigRunnerRecipient } from "../../do/run/payments.js";
 import { preAssignmentRunProjection } from "../run-access.js";
-import { clearanceEligibleShopItems, syncStoreToMarket } from "./store-governance.js";
+import { clearanceEligibleShopItemRecords, syncStoreToMarket } from "./store-governance.js";
 
 const RunnerTelemetryInput = z.object({
   runnerId: z.string().min(1).optional(),
@@ -158,8 +157,8 @@ export function marketsRoute(): Hono<{ Bindings: Env }> {
       if (!data.storeId) return errorResponse(400, "invalid-body", "authenticated offers require storeId");
       const store = await ownedStore(c, data.storeId, market);
       if (!store) return errorResponse(403, "forbidden", "seller does not own this store in the market");
-      if (!store.shopItems.some((item) => normalizeShopItemName(item) === normalizeShopItemName(data.shopItem))) {
-        return errorResponse(403, "forbidden", "shopItem is not registered to this store");
+      if (!store.shopItemRecords.some((item) => item.active && item.dictionaryId === data.shopItemDictionaryId)) {
+        return errorResponse(403, "forbidden", "Shop Item dictionary entry is not registered to this store");
       }
       data = { ...data, storeId: store.id, sellerParticipantId: store.sellerParticipantId, sellerName: store.name, exchangePoint: store.exchangePoint };
     }
@@ -341,10 +340,10 @@ export function marketsRoute(): Hono<{ Bindings: Env }> {
       const storeId = c.req.query("storeId") ?? "";
       const store = storeId ? await ownedStore(c, storeId, market) : null;
       if (!store) return errorResponse(403, "forbidden", "seller discovery requires an owned storeId");
-      const eligibleItems = await clearanceEligibleShopItems(coreRegistry(c.env), store);
+      const eligibleItems = (await clearanceEligibleShopItemRecords(coreRegistry(c.env), store)).map((item) => item.dictionaryId);
       const failed = await syncStoreToMarket(c.env, coreRegistry(c.env), store.id, correlationHeaders(c));
       if (failed) return failed;
-      search.set("shopItems", eligibleItems.join(","));
+      search.set("shopItemDictionaryIds", eligibleItems.join(","));
     }
     return forwardTo(c, marketStub(c), "/discovery", { extraHeaders: { "x-market-id": market }, search: `?${search.toString()}` });
   });

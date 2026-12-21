@@ -28,6 +28,7 @@ describe("Ops Store identity", () => {
       exchangePoint: "Original Point",
       pickupLocation: { address: "Original Point", location: { latitude: 6.4541, longitude: 3.3947 } },
       shopItems: [],
+      shopItemRecords: [],
       joinedAt: Date.now(),
     });
     const app = new Hono<{ Bindings: Env }>();

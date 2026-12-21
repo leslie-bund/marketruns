@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import type { Context } from "hono";
 import { arrayOverlaps, desc, eq, inArray, or } from "drizzle-orm";
 import { z } from "zod";
-import { PickupLocationSchema, StoreRevisionSchema, normalizeShopItemName, type Store as CoreStore, type StoreRevision } from "@market-runs/proto";
+import { PickupLocationSchema, StoreRevisionSchema, type Store as CoreStore, type StoreRevision } from "@market-runs/proto";
 import { archivedProducts, liveRuns, markets, runnerPoolMemberships, runnerPools, runsArchive, shopItems, stores } from "../../../../infra/drizzle/schema.js";
 import type { Env } from "../config/env.js";
 import { errorResponse, jsonResponse } from "../do/runtime/index.js";
@@ -18,11 +18,12 @@ import {
   syncStoreToMarket,
   validatePickupLocation,
 } from "../app/routes/store-governance.js";
+import { resolveShopItemDictionaryEntry, ShopItemDictionaryError } from "../app/shop-item-dictionary.js";
 
 const Name = z.string().trim().min(1).max(120);
 const MarketName = z.string().trim().min(1).max(64).regex(/^[A-Za-z0-9][A-Za-z0-9 ._-]*$/);
 const StoreInput = z.object({ marketId: MarketName, sellerId: Name, name: Name, exchangePoint: Name, pickupLocation: PickupLocationSchema.optional() }).strict();
-const ShopItemInput = z.object({ name: Name, attributes: z.record(z.unknown()).default({}), active: z.boolean().default(true) }).strict();
+const ShopItemInput = z.object({ dictionaryId: z.string().trim().min(1), attributes: z.record(z.unknown()).default({}), active: z.boolean().default(true) }).strict();
 const PoolFields = { marketId: MarketName, name: Name, active: z.boolean().default(true) };
 const PoolInput = z.object({
   ...PoolFields,
@@ -106,68 +107,6 @@ export function managementRoutes(): Hono<{ Bindings: Env }> {
     await auditOps(c, { action: "market.config", entityType: "market", entityId: id, summary: `Changed operational configuration for ${id}` });
     return jsonResponse({ market: { id }, config: written });
   });
-  app.get("/markets/:market/vocabulary", async (c) => {
-    const id = decodeURIComponent(c.req.param("market")); const db = c.get("opsDb"); if (!db) return noDb(c);
-    const registry = coreRegistry(c.env);
-    const storeRows = await db.select({ id: stores.id }).from(stores).where(eq(stores.marketId, id));
-    const rows: Array<{ name: string; storeId: string; store: string }> = [];
-    for (const row of storeRows) {
-      const store = await registry.store(row.id);
-      for (const item of store?.shopItemRecords?.filter((entry) => entry.active) ?? []) {
-        rows.push({ name: item.name, storeId: row.id, store: store!.name });
-      }
-    }
-    return jsonResponse({ market: id, vocabulary: [...new Set(rows.map((row) => row.name))].sort(), stores: rows });
-  });
-  app.post("/markets/:market/vocabulary", async (c) => {
-    const id = decodeURIComponent(c.req.param("market"));
-    const input = await body(c, z.discriminatedUnion("action", [
-      z.object({ action: z.literal("remove"), item: Name }).strict(),
-      z.object({ action: z.literal("rename"), from: Name, to: Name }).strict(),
-      z.object({ action: z.literal("merge"), from: Name, into: Name }).strict(),
-    ])); if (input instanceof Response) return input;
-    const db = c.get("opsDb"); if (!db) return noDb(c);
-    const registry = coreRegistry(c.env);
-    const source = normalizeShopItemName(input.action === "remove" ? input.item : input.from);
-    const target = input.action === "remove" ? null : normalizeShopItemName(input.action === "merge" ? input.into : input.to);
-    const storeRows = await db.select({ id: stores.id }).from(stores).where(eq(stores.marketId, id));
-    const affectedStores: Array<{ id: string; name: string }> = [];
-    const now = Date.now();
-    for (const row of storeRows) {
-      const store = await registry.store(row.id);
-      if (!store) continue;
-      const records = await registry.listShopItems(store.id, true);
-      let changed = false;
-      for (const item of records.filter((entry) => entry.normalizedName === source)) {
-        if (input.action === "remove") {
-          await registry.saveShopItem({ ...item, active: false, updatedAt: now });
-          changed = true;
-          continue;
-        }
-        const destinationName = input.action === "merge" ? input.into : input.to;
-        const destination = records.find((entry) => entry.normalizedName === target && entry.id !== item.id);
-        if (destination) {
-          await registry.saveShopItem({ ...destination, name: destinationName, active: destination.active || item.active, updatedAt: now });
-          await registry.saveShopItem({ ...item, active: false, updatedAt: now });
-        } else {
-          await registry.saveShopItem({ ...item, name: destinationName, normalizedName: target!, updatedAt: now });
-        }
-        changed = true;
-        await appendStoreGovernanceAudit(registry, c.get("opsIdentity").id, "shop-item", item.id, input.action, now, [], { market: id, from: item.normalizedName, to: target });
-      }
-      if (!changed) continue;
-      affectedStores.push({ id: store.id, name: store.name });
-      await syncStore(c, store.id);
-    }
-    const syncedStores = [] as CoreStore[];
-    for (const row of storeRows) {
-      const store = await registry.store(row.id);
-      if (store) syncedStores.push(store);
-    }
-    const vocabulary = [...new Set(syncedStores.flatMap((store) => store.shopItemRecords?.filter((item) => item.active).map((item) => item.name) ?? []))].sort();
-    await auditOps(c, { action: `vocabulary.${input.action}`, entityType: "market", entityId: id, summary: `Applied ${input.action} to ${source} in ${id}` });
-    return jsonResponse({ market: id, moderated: true, vocabulary, affectedStores });
-  });
 
   app.get("/stores", async (c) => {
     const db = c.get("opsDb"); if (!db) return c.json({ items: [] });
@@ -210,6 +149,7 @@ export function managementRoutes(): Hono<{ Bindings: Env }> {
       exchangePoint: input.exchangePoint,
       ...(input.pickupLocation ? { pickupLocation: input.pickupLocation } : {}),
       shopItems: [],
+      shopItemRecords: [],
       joinedAt: now,
     };
     await registry.saveStore(store);
@@ -269,15 +209,20 @@ export function managementRoutes(): Hono<{ Bindings: Env }> {
     if (Object.keys(input.attributes).length > 0) return errorResponse(400, "shop-item-attributes-unsupported", "Shop Items carry normalized names; variants belong to Products");
     const registry = coreRegistry(c.env);
     if (!(await registry.store(storeId))) return errorResponse(404, "unknown-store", "store is unknown");
-    const normalizedName = normalizeShopItemName(input.name);
-    const records = await registry.listShopItems(storeId, true);
-    if (records.some((item) => item.normalizedName === normalizedName)) return errorResponse(409, "shop-item-exists", "normalized Shop Item already exists in Store");
-    const now = Date.now();
-    const item = { id: `shop-item:${crypto.randomUUID()}`, storeId, name: input.name, normalizedName, active: input.active, createdAt: now, updatedAt: now };
-    await registry.saveShopItem(item); await syncStore(c, storeId);
-    await appendStoreGovernanceAudit(registry, c.get("opsIdentity").id, "shop-item", item.id, "created", now);
-    await auditOps(c, { action: "shop-item.create", entityType: "shop-item", entityId: item.id, summary: `Added ${input.name} to ${storeId}` });
-    return jsonResponse({ item }, 201);
+    try {
+      const entry = await resolveShopItemDictionaryEntry(registry, input.dictionaryId);
+      const records = await registry.listShopItems(storeId, true);
+      if (records.some((item) => item.dictionaryId === entry.id)) return errorResponse(409, "shop-item-exists", "Shop Item dictionary entry already exists in Store");
+      const now = Date.now();
+      const item = { id: `shop-item:${crypto.randomUUID()}`, storeId, dictionaryId: entry.id, name: entry.name, normalizedName: entry.normalizedName, active: input.active, createdAt: now, updatedAt: now };
+      await registry.saveShopItem(item); await syncStore(c, storeId);
+      await appendStoreGovernanceAudit(registry, c.get("opsIdentity").id, "shop-item", item.id, "created", now);
+      await auditOps(c, { action: "shop-item.create", entityType: "shop-item", entityId: item.id, summary: `Added ${entry.name} to ${storeId}` });
+      return jsonResponse({ item }, 201);
+    } catch (error) {
+      if (error instanceof ShopItemDictionaryError) return errorResponse(error.status, error.code, error.message);
+      throw error;
+    }
   });
   app.patch("/stores/:store/items/:item", async (c) => {
     const storeId = decodeURIComponent(c.req.param("store")); const id = decodeURIComponent(c.req.param("item"));
@@ -286,14 +231,25 @@ export function managementRoutes(): Hono<{ Bindings: Env }> {
     const registry = coreRegistry(c.env);
     const existing = await registry.shopItem(id);
     if (!existing || existing.storeId !== storeId) return errorResponse(404, "unknown-shop-item", "shop item is unknown");
-    const normalizedName = input.name ? normalizeShopItemName(input.name) : existing.normalizedName;
-    if ((await registry.listShopItems(storeId, true)).some((item) => item.id !== id && item.normalizedName === normalizedName)) {
-      return errorResponse(409, "shop-item-exists", "normalized Shop Item already exists in Store; use merge");
+    try {
+      const entry = input.dictionaryId ? await resolveShopItemDictionaryEntry(registry, input.dictionaryId) : null;
+      if (entry && (await registry.listShopItems(storeId, true)).some((item) => item.id !== id && item.dictionaryId === entry.id)) {
+        return errorResponse(409, "shop-item-exists", "Shop Item dictionary entry already exists in Store");
+      }
+      const item = {
+        ...existing,
+        ...(entry ? { dictionaryId: entry.id, name: entry.name, normalizedName: entry.normalizedName } : {}),
+        active: input.active ?? existing.active,
+        updatedAt: Date.now(),
+      };
+      await registry.saveShopItem(item); await syncStore(c, storeId);
+      await appendStoreGovernanceAudit(registry, c.get("opsIdentity").id, "shop-item", id, input.active === false ? "deactivated" : "updated", item.updatedAt);
+      await auditOps(c, { action: "shop-item.update", entityType: "shop-item", entityId: id, summary: `Updated shop item ${item.name}`, metadata: input });
+      return jsonResponse({ item });
+    } catch (error) {
+      if (error instanceof ShopItemDictionaryError) return errorResponse(error.status, error.code, error.message);
+      throw error;
     }
-    const item = { ...existing, name: input.name ?? existing.name, normalizedName, active: input.active ?? existing.active, updatedAt: Date.now() };
-    await registry.saveShopItem(item); await syncStore(c, storeId);
-    await appendStoreGovernanceAudit(registry, c.get("opsIdentity").id, "shop-item", id, input.active === false ? "deactivated" : "updated", item.updatedAt);
-    await auditOps(c, { action: "shop-item.update", entityType: "shop-item", entityId: id, summary: `Updated shop item ${item.name}`, metadata: input }); return jsonResponse({ item });
   });
   app.delete("/stores/:store/items/:item", async (c) => {
     const storeId = decodeURIComponent(c.req.param("store")); const id = decodeURIComponent(c.req.param("item")); const db = c.get("opsDb"); if (!db) return noDb(c);

@@ -26,6 +26,7 @@ const groups = [
     items: [
       { to: "/markets", label: "Markets", icon: Map },
       { to: "/logistics", label: "Logistics", icon: Waypoints },
+      { to: "/dictionary", label: "Shop Item dictionary", icon: PackageSearch },
       { to: "/stores", label: "Stores", icon: Store },
       { to: "/runner-pools", label: "Runner pools", icon: UsersRound },
       { to: "/participants", label: "Participants", icon: Users },

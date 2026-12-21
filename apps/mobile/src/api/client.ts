@@ -1,5 +1,5 @@
 import { ParticipantSelfSchema } from "@market-runs/proto";
-import type { ActiveRunsResponse, Cart, CartDeliveryOptions, CartQuote, CheckoutAccepted, ConsumerPolicyAcceptance, Delivery, DiscoveryResponse, Intent, IntentDiscoveryEntry, LocationFix, MarketRegistryEntry, ParticipantHistory, ParticipantRecorded, ParticipantSelf, PriceMove, Product, Run, Store } from "@market-runs/proto";
+import type { ActiveRunsResponse, Cart, CartDeliveryOptions, CartQuote, CheckoutAccepted, ConsumerPolicyAcceptance, Delivery, DiscoveryResponse, Intent, IntentDiscoveryEntry, LocationFix, MarketRegistryEntry, ParticipantHistory, ParticipantRecorded, ParticipantSelf, PriceMove, Product, Run, ShopItemDictionaryEntry, Store } from "@market-runs/proto";
 import { EDGE_URL, newId } from "./config";
 import { getActiveMarket } from "./active-market";
 import { getActiveParticipant, participantHeaders, setActiveParticipant } from "./participant";
@@ -134,8 +134,8 @@ export async function getHistory(): Promise<ParticipantHistory> {
 /* Buyer                                                               */
 /* ------------------------------------------------------------------ */
 
-export async function listIntents(shopItems?: string[] | null): Promise<Intent[]> {
-  const scope = shopItems && shopItems.length > 0 ? `?shopItems=${encodeURIComponent(shopItems.join(","))}` : "";
+export async function listIntents(shopItemDictionaryIds?: string[] | null): Promise<Intent[]> {
+  const scope = shopItemDictionaryIds && shopItemDictionaryIds.length > 0 ? `?shopItemDictionaryIds=${encodeURIComponent(shopItemDictionaryIds.join(","))}` : "";
   const body = await request<{ intents: Intent[] }>(`/markets/${encodeURIComponent(getActiveMarket())}/intents${scope}`);
   return body.intents;
 }
@@ -149,9 +149,9 @@ export async function listIntents(shopItems?: string[] | null): Promise<Intent[]
  * vocabulary is the room; a seller literally only receives intents for items
  * they listed).
  */
-export async function discoverIntentsForItems(shopItems: string[], storeId?: string): Promise<IntentDiscoveryEntry[]> {
-  if (shopItems.length === 0) return [];
-  const query = new URLSearchParams({ shopItems: shopItems.join(",") });
+export async function discoverIntentsForItems(shopItemDictionaryIds: string[], storeId?: string): Promise<IntentDiscoveryEntry[]> {
+  if (shopItemDictionaryIds.length === 0) return [];
+  const query = new URLSearchParams({ shopItemDictionaryIds: shopItemDictionaryIds.join(",") });
   // Session-authenticated seller discovery is authorized against this owned store.
   if (storeId) query.set("storeId", storeId);
   const body = await request<DiscoveryResponse>(`/markets/${encodeURIComponent(getActiveMarket())}/discovery?${query}`);
@@ -170,10 +170,10 @@ export async function discoverMyIntents(): Promise<IntentDiscoveryEntry[]> {
   return body.intents;
 }
 
-/** The market's item vocabulary — the union of what its stores supply (ADR-0006). */
-export async function listVocabulary(): Promise<string[]> {
-  const body = await request<{ shopItems: string[] }>(`/markets/${encodeURIComponent(getActiveMarket())}/vocabulary`);
-  return body.shopItems;
+/** Active, clearance-eligible global dictionary entries linked in this Market. */
+export async function listVocabulary(): Promise<Array<Pick<ShopItemDictionaryEntry, "id" | "name">>> {
+  const body = await request<{ items: Array<Pick<ShopItemDictionaryEntry, "id" | "name">> }>(`/markets/${encodeURIComponent(getActiveMarket())}/vocabulary`);
+  return body.items;
 }
 
 /** Buyer discovery: every live product offered against an intent. */
@@ -196,7 +196,7 @@ export async function listIntentProducts(intentId: string): Promise<Product[]> {
 }
 
 export async function postIntent(input: {
-  shopItem: string;
+  shopItemDictionaryId: string;
   quantity: number;
   unit: string;
   priceBand: { minKobo: number; maxKobo: number };

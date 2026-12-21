@@ -24,6 +24,13 @@ import type { CoreRegistry } from "../../registry/index.js";
 import { auditOps } from "../../ops-console/audit.js";
 import { requireOpsRole } from "../../ops-console/auth.js";
 import {
+  ensureShopItemDictionaryEntry,
+  mergeShopItemDictionaryEntries,
+  renameShopItemDictionaryEntry,
+  resolveShopItemDictionaryEntry,
+  ShopItemDictionaryError,
+} from "../shop-item-dictionary.js";
+import {
   appendStoreGovernanceAudit,
   clearanceEligibleShopItems,
   currentClearance,
@@ -40,6 +47,11 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 async function body<S extends z.ZodTypeAny>(c: Context<{ Bindings: Env }>, schema: S): Promise<z.output<S> | Response> {
   const parsed = schema.safeParse(await c.req.json().catch(() => null));
   return parsed.success ? parsed.data : errorResponse(400, "invalid-body", "request failed validation", { issues: parsed.error.issues });
+}
+
+function dictionaryFailure(error: unknown): Response {
+  if (error instanceof ShopItemDictionaryError) return errorResponse(error.status, error.code, error.message);
+  throw error;
 }
 
 async function allStoreIds(c: Context<{ Bindings: Env }>): Promise<string[]> {
@@ -275,6 +287,86 @@ export function storeGovernanceAdminRoutes(): Hono<{ Bindings: Env }> {
     await registry.saveStoreRevision(rejected);
     await audit(c, "store-revision", revision.id, "rejected", [], { storeId: revision.storeId, note: input.note });
     return jsonResponse({ revision: rejected });
+  });
+
+  app.get("/admin/shop-item-dictionary", async (c) => {
+    const items = await coreRegistry(c.env).listShopItemDictionary();
+    return jsonResponse({ items, alerts: items.filter((entry) => entry.reviewedAt == null) });
+  });
+
+  app.post("/admin/shop-item-dictionary", async (c) => {
+    const input = await body(c, z.object({ name: Name }).strict());
+    if (input instanceof Response) return input;
+    const registry = coreRegistry(c.env);
+    const actorId = c.get("opsIdentity").id;
+    const now = Date.now();
+    try {
+      const entry = await ensureShopItemDictionaryEntry(registry, input.name, actorId, now);
+      const reviewed = { ...entry, reviewedBy: actorId, reviewedAt: now, updatedAt: now };
+      await registry.saveShopItemDictionaryEntry(reviewed);
+      await audit(c, "shop-item", reviewed.id, "dictionary-created", [], { normalizedName: reviewed.normalizedName });
+      return jsonResponse({ entry: reviewed }, 201);
+    } catch (error) {
+      return dictionaryFailure(error);
+    }
+  });
+
+  app.patch("/admin/shop-item-dictionary/:entryId", async (c) => {
+    const input = await body(c, z.object({
+      name: Name.optional(),
+      active: z.boolean().optional(),
+      reviewed: z.boolean().optional(),
+    }).strict().refine((value) => Object.keys(value).length > 0));
+    if (input instanceof Response) return input;
+    const registry = coreRegistry(c.env);
+    const id = decodeURIComponent(c.req.param("entryId"));
+    const actorId = c.get("opsIdentity").id;
+    const now = Date.now();
+    try {
+      let entry = input.name
+        ? await renameShopItemDictionaryEntry(registry, id, input.name, actorId, now)
+        : await registry.shopItemDictionaryEntry(id);
+      if (!entry) return errorResponse(404, "shop-item-dictionary-not-found", "Shop Item dictionary entry not found");
+      if (input.active !== undefined || input.reviewed !== undefined) {
+        entry = {
+          ...entry,
+          ...(input.active !== undefined ? { active: input.active } : {}),
+          ...(input.reviewed !== undefined ? { reviewedBy: input.reviewed ? actorId : null, reviewedAt: input.reviewed ? now : null } : {}),
+          updatedAt: now,
+        };
+        await registry.saveShopItemDictionaryEntry(entry);
+      }
+      const failed = await synchronizeStores(c);
+      if (failed) return failed;
+      await audit(c, "shop-item", entry.id, "dictionary-updated", [], { before: { id }, after: entry });
+      return jsonResponse({ entry });
+    } catch (error) {
+      return dictionaryFailure(error);
+    }
+  });
+
+  app.post("/admin/shop-item-dictionary/:entryId/merge", async (c) => {
+    const input = await body(c, z.object({ targetId: z.string().min(1) }).strict());
+    if (input instanceof Response) return input;
+    const registry = coreRegistry(c.env);
+    const sourceId = decodeURIComponent(c.req.param("entryId"));
+    const actorId = c.get("opsIdentity").id;
+    try {
+      const result = await mergeShopItemDictionaryEntries(registry, sourceId, input.targetId, actorId, Date.now());
+      for (const market of await registry.listMarkets()) {
+        const response = await c.env.MARKET_DO.get(c.env.MARKET_DO.idFromName(market.id)).fetch(internalPost("/ops/dictionary-merge", {
+          sourceId: result.source.id,
+          targetId: result.target.id,
+        }, correlationHeaders(c)));
+        if (!response.ok) return errorResponse(502, "shop-item-dictionary-sync-failed", `MarketDO refused the dictionary merge (${response.status})`);
+      }
+      const failed = await synchronizeStores(c);
+      if (failed) return failed;
+      await audit(c, "shop-item", sourceId, "dictionary-merged", [], result);
+      return jsonResponse(result);
+    } catch (error) {
+      return dictionaryFailure(error);
+    }
   });
 
   app.get("/admin/reserved-goods", async (c) => {

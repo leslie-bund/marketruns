@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   acceptProduct,
   checkout,
+  ensureTestDictionaryStore,
   marketStub,
   offerProduct,
   postIntent,
@@ -35,11 +36,12 @@ function getJson(path: string, participantId?: string): Promise<Response> {
 async function driveToCart(market: string, buyerId: string, suffix: string): Promise<string> {
   const intentId = `${market}-intent-${suffix}`;
   const productId = `${market}-product-${suffix}`;
+  const entry = await ensureTestDictionaryStore(market);
 
   const posted = await postJson(
     "/command",
     {
-      type: "intent.posted", intentId, shopItem: "Tomatoes", quantity: 2, unit: "kg",
+      type: "intent.posted", intentId, shopItemDictionaryId: entry.id, quantity: 2, unit: "kg",
       priceBand: { minKobo: 120_000, maxKobo: 180_000 }, market,
     },
     buyerId,
@@ -47,7 +49,7 @@ async function driveToCart(market: string, buyerId: string, suffix: string): Pro
   expect(posted.status).toBe(200);
 
   const offered = await postJson(`/markets/${market}/offers`, {
-    productId, intentId, market, shopItem: "Tomatoes", quantity: 2, unit: "kg",
+    productId, intentId, market, shopItem: "Tomatoes", shopItemDictionaryId: entry.id, quantity: 2, unit: "kg",
     priceKobo: 165_000, sellerName: "Amina's Fresh Store", exchangePoint: `${market} Market, Stall B14`,
   });
   expect(offered.status).toBe(200);

@@ -1,39 +1,48 @@
 import { useState } from "react";
-import { Merge, Pencil, Tags, Trash2 } from "lucide-react";
+import { Check, Merge, Pencil, Plus, Tags, Trash2 } from "lucide-react";
 import ConfirmDialog from "./ConfirmDialog";
 import { EmptyState, ErrorState, LoadingState, RefreshButton, StatusBadge } from "./ops";
-import { moderateVocabulary } from "../lib/ops-api";
+import { createShopItemDictionaryEntry, mergeShopItemDictionaryEntries, updateShopItemDictionaryEntry } from "../lib/ops-api";
+import type { ShopItemDictionaryEntry } from "../lib/types";
 import { useResource } from "../hooks/use-resource";
 
 interface VocabularyData {
-  market: string;
-  vocabulary: string[];
-  stores: Array<{ name: string; storeId: string; store: string }>;
+  items: ShopItemDictionaryEntry[];
+  alerts: ShopItemDictionaryEntry[];
 }
 
-export default function VocabularyPanel({ market, canManage }: { market: string; canManage: boolean }) {
-  const resource = useResource<VocabularyData>(`/ops/api/markets/${encodeURIComponent(market)}/vocabulary`);
-  const [rename, setRename] = useState("");
-  const [merge, setMerge] = useState("");
-  const [remove, setRemove] = useState("");
+export default function VocabularyPanel({ canManage }: { canManage: boolean }) {
+  const resource = useResource<VocabularyData>("/ops/api/admin/shop-item-dictionary");
+  const [creating, setCreating] = useState(false);
+  const [name, setName] = useState("");
+  const [rename, setRename] = useState<ShopItemDictionaryEntry | null>(null);
+  const [merge, setMerge] = useState<ShopItemDictionaryEntry | null>(null);
+  const [remove, setRemove] = useState<ShopItemDictionaryEntry | null>(null);
   const [to, setTo] = useState("");
   const [notice, setNotice] = useState("");
 
   const done = (message: string) => {
-    setRename("");
-    setMerge("");
-    setRemove("");
+    setCreating(false);
+    setRename(null);
+    setMerge(null);
+    setRemove(null);
+    setName("");
     setTo("");
     setNotice(message);
     resource.refresh();
   };
 
-  return <section className="detail-section vocabulary-panel"><div className="detail-section-heading"><div><h3>Market item vocabulary</h3></div><RefreshButton loading={resource.loading} onClick={resource.refresh} label="Reload" /></div>{notice && <p className="action-notice" role="status">{notice}</p>}{resource.loading && <LoadingState label="Loading market vocabulary…" />}{resource.error && <ErrorState title="Vocabulary unavailable" error={resource.error} onRetry={resource.refresh} />}{resource.data && resource.data.vocabulary.length === 0 && <EmptyState title="No active vocabulary" icon={<Tags size={24} />} />}{resource.data && resource.data.vocabulary.length > 0 && <div className="vocabulary-list">{resource.data.vocabulary.map((item) => {
-    const storeCount = new Set(resource.data?.stores.filter((store) => store.name === item).map((store) => store.storeId)).size;
-    return <div key={item}><Tags size={15} /><div><strong>{item}</strong><span>Used by {storeCount} {storeCount === 1 ? "store" : "stores"}</span></div><StatusBadge status="active" />{canManage && <><button className="icon-button" type="button" aria-label={`Rename ${item}`} onClick={() => { setRename(item); setTo(item); }}><Pencil size={15} /></button><button className="icon-button" type="button" aria-label={`Merge ${item}`} onClick={() => { setMerge(item); setTo(""); }}><Merge size={15} /></button><button className="icon-button danger-icon" type="button" aria-label={`Remove ${item}`} onClick={() => setRemove(item)}><Trash2 size={15} /></button></>}</div>;
-  })}</div>}
-    {rename && <ConfirmDialog title={`Rename “${rename}”?`} description={`Rename this shop item across every store in ${market}, then resynchronize the market registry.`} confirmLabel="Rename everywhere" onClose={() => setRename("")} onConfirm={async () => { if (!to.trim()) throw new Error("Enter a replacement name."); await moderateVocabulary(market, { action: "rename", from: rename, to: to.trim() }); done(`Renamed ${rename} to ${to.trim()}.`); }}><label className="dialog-field">New shared name<input autoFocus maxLength={120} value={to} onChange={(event) => setTo(event.target.value)} /></label></ConfirmDialog>}
-    {merge && <ConfirmDialog title={`Merge “${merge}”?`} description={`Merge this name into an existing canonical Shop Item across ${market}.`} confirmLabel="Merge items" onClose={() => setMerge("")} onConfirm={async () => { if (!to.trim()) throw new Error("Enter a canonical item name."); await moderateVocabulary(market, { action: "merge", from: merge, into: to.trim() }); done(`Merged ${merge} into ${to.trim()}.`); }}><label className="dialog-field">Canonical item<select autoFocus required value={to} onChange={(event) => setTo(event.target.value)}><option value="">Choose an item</option>{resource.data?.vocabulary.filter((item) => item !== merge).map((item) => <option key={item} value={item}>{item}</option>)}</select></label></ConfirmDialog>}
-    {remove && <ConfirmDialog destructive title={`Remove “${remove}”?`} description={`Deactivate this shop item across all stores in ${market}. Stores remain registered, but this item stops matching intents.`} confirmLabel="Remove item" onClose={() => setRemove("")} onConfirm={async () => { await moderateVocabulary(market, { action: "remove", item: remove }); done(`Removed ${remove} from active matching.`); }} />}
+  return <section className="record-panel governance-panel">
+    <div className="panel-heading"><div><h2>Global Shop Item dictionary</h2><span>{resource.data?.alerts.length ?? 0} new seller entries awaiting review</span></div><div className="inline-actions">{canManage && <button className="primary-button compact-button" type="button" onClick={() => setCreating(true)}><Plus size={14} />Seed entry</button>}<RefreshButton loading={resource.loading} onClick={resource.refresh} /></div></div>
+    {notice && <p className="action-notice" role="status">{notice}</p>}
+    {resource.loading && <LoadingState label="Loading global Shop Item dictionary…" />}
+    {resource.error && <ErrorState title="Dictionary unavailable" error={resource.error} onRetry={resource.refresh} />}
+    {resource.data && resource.data.alerts.length > 0 && <section className="detail-section"><div className="detail-section-heading"><h3>New seller entries</h3></div><div className="record-cards">{resource.data.alerts.map((entry) => <article key={entry.id}><div><strong>{entry.name}</strong><StatusBadge status="pending" label="Review alert" /></div><p className="record-memo">Created by {entry.createdBy}. Ordinary entries remain active during curation; Reserved Goods restrictions still apply.</p>{canManage && <button className="secondary-button compact-button" type="button" onClick={async () => { await updateShopItemDictionaryEntry(entry.id, { reviewed: true }); done(`Reviewed ${entry.name}.`); }}><Check size={14} />Mark reviewed</button>}</article>)}</div></section>}
+    {resource.data && resource.data.items.length === 0 && <EmptyState title="No dictionary entries" icon={<Tags size={24} />} />}
+    {resource.data && resource.data.items.length > 0 && <div className="record-cards">{resource.data.items.map((entry) => <article key={entry.id} className={!entry.active ? "inactive" : ""}><div><Tags size={15} /><strong>{entry.name}</strong><StatusBadge status={entry.active} /></div><code>{entry.id}</code><p className="record-memo">{entry.mergedIntoId ? `Merged into ${entry.mergedIntoId}` : entry.normalizedName}</p>{canManage && <div className="catalog-actions"><button className="icon-button" type="button" aria-label={`Rename ${entry.name}`} disabled={!entry.active} onClick={() => { setRename(entry); setTo(entry.name); }}><Pencil size={15} /></button><button className="icon-button" type="button" aria-label={`Merge ${entry.name}`} disabled={!entry.active} onClick={() => { setMerge(entry); setTo(""); }}><Merge size={15} /></button><button className="icon-button danger-icon" type="button" aria-label={`${entry.active ? "Deactivate" : "Reactivate"} ${entry.name}`} onClick={() => entry.active ? setRemove(entry) : void updateShopItemDictionaryEntry(entry.id, { active: true }).then(() => done(`Reactivated ${entry.name}.`))}><Trash2 size={15} /></button></div>}</article>)}</div>}
+    {creating && <ConfirmDialog title="Seed a global Shop Item" confirmLabel="Create dictionary entry" onClose={() => setCreating(false)} onConfirm={async () => { if (!name.trim()) throw new Error("Enter a Shop Item name."); await createShopItemDictionaryEntry(name.trim()); done(`Created ${name.trim()}.`); }}><label className="dialog-field">Shop Item name<input autoFocus maxLength={200} value={name} onChange={(event) => setName(event.target.value)} /></label></ConfirmDialog>}
+    {rename && <ConfirmDialog title={`Rename “${rename.name}”?`} description="Update the global display and normalized names without changing the dictionary ID or Reserved Goods restrictions." confirmLabel="Rename globally" onClose={() => setRename(null)} onConfirm={async () => { if (!to.trim()) throw new Error("Enter a replacement name."); await updateShopItemDictionaryEntry(rename.id, { name: to.trim() }); done(`Renamed ${rename.name} to ${to.trim()}.`); }}><label className="dialog-field">Global display name<input autoFocus maxLength={200} value={to} onChange={(event) => setTo(event.target.value)} /></label></ConfirmDialog>}
+    {merge && <ConfirmDialog title={`Merge “${merge.name}”?`} description="Move Store links to another global entry and preserve matching for existing Intents and Reserved Goods mappings." confirmLabel="Merge entries" onClose={() => setMerge(null)} onConfirm={async () => { if (!to) throw new Error("Choose a target entry."); await mergeShopItemDictionaryEntries(merge.id, to); done(`Merged ${merge.name}.`); }}><label className="dialog-field">Target dictionary entry<select autoFocus required value={to} onChange={(event) => setTo(event.target.value)}><option value="">Choose an entry</option>{resource.data?.items.filter((entry) => entry.active && entry.id !== merge.id).map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}</select></label></ConfirmDialog>}
+    {remove && <ConfirmDialog destructive title={`Deactivate “${remove.name}”?`} description="Block new Store links and Buyer selection. Existing records remain retained." confirmLabel="Deactivate entry" onClose={() => setRemove(null)} onConfirm={async () => { await updateShopItemDictionaryEntry(remove.id, { active: false }); done(`Deactivated ${remove.name}.`); }} />}
   </section>;
 }

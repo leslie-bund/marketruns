@@ -239,6 +239,13 @@
       "when": 1797242501462,
       "tag": "0033_premium_reavers",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1797818351176,
+      "tag": "0034_shop_item_dictionary",
+      "breakpoints": true
     }
   ]
 }

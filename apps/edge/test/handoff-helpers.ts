@@ -1,6 +1,6 @@
 import { SELF } from "cloudflare:test";
 import { expect } from "vitest";
-import { readJson } from "./helpers.js";
+import { ensureTestDictionaryStore, readJson } from "./helpers.js";
 
 export const BASE = "http://edge";
 export const RUNNER = "runner:internal";
@@ -30,12 +30,13 @@ export async function driveToRun(
   const intentId = `intent-${market}`;
   const productId = `product-${market}`;
   const buyer = identity(buyerId, "buyer");
+  const entry = await ensureTestDictionaryStore(market);
   expect((await postJson("/command", {
-    type: "intent.posted", intentId, shopItem: "Tomatoes", quantity: 2, unit: "kg",
+    type: "intent.posted", intentId, shopItemDictionaryId: entry.id, quantity: 2, unit: "kg",
     priceBand: { minKobo: 120_000, maxKobo: 180_000 }, note: "firm and ripe", market,
   }, buyer)).status).toBe(200);
   expect((await postJson(`/markets/${market}/offers`, {
-    productId, intentId, market, shopItem: "Tomatoes", quantity: 2, unit: "kg",
+    productId, intentId, market, shopItem: "Tomatoes", shopItemDictionaryId: entry.id, quantity: 2, unit: "kg",
     priceKobo: 165_000, sellerName: "Amina's Fresh Store", sellerParticipantId: SELLER,
     exchangePoint: `${market} Market, Stall B14`,
   })).status).toBe(200);

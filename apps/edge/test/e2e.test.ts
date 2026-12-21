@@ -1,6 +1,6 @@
 import { SELF, runDurableObjectAlarm } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import { readJson, runStub, shiftTime } from "./helpers.js";
+import { ensureTestDictionaryStore, readJson, runStub, shiftTime } from "./helpers.js";
 import {
   RUNNER,
   SELLER,
@@ -63,14 +63,15 @@ async function driveToRun(market: string, buyerId: string): Promise<{ runId: str
   const intentId = `e2e-intent-${market}`;
   const productId = `e2e-product-${market}`;
   const buyer = identity(buyerId, "buyer");
+  const entry = await ensureTestDictionaryStore(market);
   const posted = await postJson("/command", {
-    type: "intent.posted", intentId, shopItem: "Tomatoes", quantity: 2, unit: "kg",
+    type: "intent.posted", intentId, shopItemDictionaryId: entry.id, quantity: 2, unit: "kg",
     priceBand: { minKobo: 120_000, maxKobo: 180_000 }, note: "firm and ripe", market,
   }, buyer);
   expect(posted.status).toBe(200);
   expect((await readJson(posted)).type).toBe("intent.recorded");
   const offered = await postJson(`/markets/${market}/offers`, {
-    productId, intentId, market, shopItem: "Tomatoes", quantity: 2, unit: "kg",
+    productId, intentId, market, shopItem: "Tomatoes", shopItemDictionaryId: entry.id, quantity: 2, unit: "kg",
     priceKobo: 165_000, sellerName: "Amina's Fresh Store", sellerParticipantId: SELLER, exchangePoint: `${market} Market, Stall B14`,
   });
   expect(offered.status).toBe(200);
@@ -215,13 +216,14 @@ describe("end-to-end over the public HTTP surface", () => {
 
 describe("buyer product discovery", () => {
   it("indexes offered products under their intent for the buyer app", async () => {
+    const entry = await ensureTestDictionaryStore("disc");
     const posted = await postJson("/command", {
-      type: "intent.posted", intentId: "disc-intent-1", shopItem: "Tomatoes", quantity: 2, unit: "kg",
+      type: "intent.posted", intentId: "disc-intent-1", shopItemDictionaryId: entry.id, quantity: 2, unit: "kg",
       priceBand: { minKobo: 120_000, maxKobo: 180_000 }, market: "disc", buyerId: "buyer:disc",
     });
     expect(posted.status).toBe(200);
     const offered = await postJson(`/markets/disc/offers`, {
-      productId: "disc-product-1", intentId: "disc-intent-1", market: "disc", shopItem: "Tomatoes",
+      productId: "disc-product-1", intentId: "disc-intent-1", market: "disc", shopItem: "Tomatoes", shopItemDictionaryId: entry.id,
       quantity: 2, unit: "kg", priceKobo: 165_000, sellerName: "Amina's Fresh Store", exchangePoint: "disc Market, Stall B14",
     });
     expect(offered.status).toBe(200);

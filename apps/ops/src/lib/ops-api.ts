@@ -1,6 +1,6 @@
 import type { CalibratedScale, CapabilityKind, InternalRunnerApplication, MarketConfig, MarketMusterPolicy, MobilityVerification, OpsMarket, OpsStore, PickupLocation, PlatformDeliveryPayable, PoolAccountResolution, PoolSettlementAccount, RecoveryAction, RiderAssociation, RunnerPool, ShopItem, StoreRevision, TransportMode, TransportVerificationPolicy } from "./types";
 
-export type { OpsMarket } from "./types";
+export type { OpsMarket, ShopItemDictionaryEntry } from "./types";
 
 export interface OpsUser {
   id: string;
@@ -144,8 +144,16 @@ export async function updateMarketConfig(market: string, config: MarketConfig): 
   await post(`/ops/api/markets/${id(market)}/config`, { ...config, opsConfigured: true });
 }
 
-export async function moderateVocabulary(market: string, input: { action: "remove"; item: string } | { action: "rename"; from: string; to: string } | { action: "merge"; from: string; into: string }): Promise<void> {
-  await post(`/ops/api/markets/${id(market)}/vocabulary`, input);
+export async function createShopItemDictionaryEntry(name: string): Promise<void> {
+  await post("/ops/api/admin/shop-item-dictionary", { name });
+}
+
+export async function updateShopItemDictionaryEntry(entryId: string, input: { name?: string; active?: boolean; reviewed?: boolean }): Promise<void> {
+  await patch(`/ops/api/admin/shop-item-dictionary/${id(entryId)}`, input);
+}
+
+export async function mergeShopItemDictionaryEntries(entryId: string, targetId: string): Promise<void> {
+  await post(`/ops/api/admin/shop-item-dictionary/${id(entryId)}/merge`, { targetId });
 }
 
 export interface SettleRunInput {
@@ -211,11 +219,11 @@ export async function deleteStore(store: string): Promise<void> {
   await remove(`/ops/api/stores/${id(store)}`);
 }
 
-export async function createShopItem(store: string, input: { name: string; active: boolean }): Promise<void> {
+export async function createShopItem(store: string, input: { dictionaryId: string; active: boolean }): Promise<void> {
   await post(`/ops/api/stores/${id(store)}/items`, input);
 }
 
-export async function updateShopItem(store: string, item: string, input: Partial<Pick<ShopItem, "name" | "active">>): Promise<void> {
+export async function updateShopItem(store: string, item: string, input: Partial<Pick<ShopItem, "dictionaryId" | "active">>): Promise<void> {
   await patch(`/ops/api/stores/${id(store)}/items/${id(item)}`, input);
 }
 

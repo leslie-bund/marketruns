@@ -4,6 +4,8 @@ import { STATE_KEY } from "../src/do/state.js";
 import type { MarketConfig } from "../src/do/schemas.js";
 import { defaultMarketConfig } from "../src/do/schemas.js";
 import { internalPost } from "../src/do/transport.js";
+import { ensureShopItemDictionaryEntry } from "../src/app/shop-item-dictionary.js";
+import { coreRegistry } from "../src/registry/index.js";
 
 /** cloudflare:test env augmented with the edge bindings (see test/ambient.d.ts). */
 export const bindings = env as unknown as Env;
@@ -25,12 +27,46 @@ export async function readJson(response: Response): Promise<Record<string, unkno
   return (await response.json()) as Record<string, unknown>;
 }
 
+export async function ensureTestDictionaryStore(market: string, name = "Tomatoes") {
+  const entry = await ensureShopItemDictionaryEntry(coreRegistry(bindings), name, "test:dictionary", Date.now());
+  const response = await marketStub(market).fetch(new Request("http://do/stores"));
+  const { stores } = await readJson(response) as { stores: any[] };
+  const linked = stores.flatMap((store) => store.shopItemRecords).some((item) => item.active && item.dictionaryId === entry.id);
+  if (linked) return entry;
+  const now = Date.now();
+  const existing = stores.find((store) => store.id === `store:test-dictionary:${market}`);
+  const shopItemRecords = [...(existing?.shopItemRecords ?? []), {
+    id: `shop-item:test-dictionary:${market}:${entry.id}`,
+    storeId: `store:test-dictionary:${market}`,
+    dictionaryId: entry.id,
+    name: entry.name,
+    normalizedName: entry.normalizedName,
+    active: true,
+    createdAt: now,
+    updatedAt: now,
+  }];
+  const store = {
+    id: `store:test-dictionary:${market}`,
+    market,
+    name: "Test Dictionary Store",
+    sellerParticipantId: "seller:test-dictionary",
+    exchangePoint: `${market} Test Stall`,
+    shopItems: shopItemRecords.filter((item) => item.active).map((item) => item.name),
+    shopItemRecords,
+    joinedAt: existing?.joinedAt ?? now,
+  };
+  const synced = await marketStub(market).fetch(internalPost("/ops/store", { store }));
+  if (!synced.ok) throw new Error(`Could not seed dictionary Store for ${market}`);
+  return entry;
+}
+
 export async function postIntent(intentId: string, market = "Balogun", buyerId?: string): Promise<Response> {
+  const entry = await ensureTestDictionaryStore(market);
   return marketStub(market).fetch(
     internalPost("/intent", {
       type: "intent.posted",
       intentId,
-      shopItem: "Tomatoes",
+      shopItemDictionaryId: entry.id,
       quantity: 2,
       unit: "kg",
       priceBand: { minKobo: 120_000, maxKobo: 180_000 },
@@ -47,12 +83,14 @@ export async function offerProduct(
   market = "Balogun",
   priceKobo = 165_000,
 ): Promise<Response> {
+  const entry = await ensureTestDictionaryStore(market);
   return productStub(productId).fetch(
     internalPost("/offer", {
       productId,
       intentId,
       market,
       shopItem: "Tomatoes",
+      shopItemDictionaryId: entry.id,
       quantity: 2,
       unit: "kg",
       priceKobo,

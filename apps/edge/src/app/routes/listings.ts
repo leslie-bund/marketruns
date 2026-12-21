@@ -4,11 +4,11 @@ import {
   ProductOfferedSchema,
   BagCategorySchema,
   SellerListingFulfillmentSchema,
-  normalizeShopItemName,
   type BagCategory,
   type PackagingSnapshot,
   type Product,
   type SellerListingSnapshot,
+  type ShopItemRecord,
 } from "@market-runs/proto";
 import type { Env } from "../../config/env.js";
 import { errorResponse, jsonResponse } from "../../do/runtime/index.js";
@@ -151,11 +151,10 @@ async function ownedListing(c: RecommerceContext, listingId: string): Promise<Se
   return listing;
 }
 
-function validateTemplateStore(productTemplate: Record<string, unknown>, shopItems: string[]): void {
-  const shopItem = productTemplate.shopItem;
-  if (typeof shopItem !== "string") return;
-  const normalized = normalizeShopItemName(shopItem);
-  if (!shopItems.some((item) => normalizeShopItemName(item) === normalized)) {
+function validateTemplateStore(productTemplate: Record<string, unknown>, shopItems: ShopItemRecord[]): void {
+  const dictionaryId = productTemplate.shopItemDictionaryId;
+  if (typeof dictionaryId !== "string") throw new RecommerceRouteError(400, "shop-item-selection-required", "The Listing template requires a global Shop Item dictionary entry");
+  if (!shopItems.some((item) => item.active && item.dictionaryId === dictionaryId)) {
     throw new RecommerceRouteError(403, "shop-item-inactive", "The Listing template Shop Item is not active in this Store");
   }
 }
@@ -207,7 +206,7 @@ async function sortationVerifiedRecommendation(
     JOIN second_mile_loads l ON l.id = lc.load_id
     WHERE p.product_id <> ${product.id}
       AND historical_listing.market_id = ${listing.marketId}
-      AND lower(trim(historical_listing.product_template->>'shopItem')) = lower(trim(${product.shopItem}))
+      AND historical_listing.product_template->>'shopItemDictionaryId' = ${product.shopItemDictionaryId}
       AND historical_listing.product_template->>'unit' = ${product.unit}
       AND l.sortation_verified_at IS NOT NULL
       AND l.sortation_verified_by IS NOT NULL
@@ -290,7 +289,7 @@ export function fulfillmentListingRoutes(options: FulfillmentListingRouteOptions
   app.post("/seller/listings", sellerOnly, async (c) => {
     const input = await requestJson(c, ListingCreateSchema);
     const store = await ownedStore(c, input.storeId, input.marketId);
-    validateTemplateStore(input.productTemplate, store.shopItems);
+    validateTemplateStore(input.productTemplate, store.shopItemRecords);
     const registry = coreRegistry(c.env);
     const id = input.id ?? `seller-listing:${crypto.randomUUID()}`;
     if (await registry.sellerListing(id)) {
@@ -327,7 +326,7 @@ export function fulfillmentListingRoutes(options: FulfillmentListingRouteOptions
     const input = await requestJson(c, ListingUpdateSchema);
     if (input.productTemplate) {
       const store = await ownedStore(c, existing.storeId, existing.marketId);
-      validateTemplateStore(input.productTemplate, store.shopItems);
+      validateTemplateStore(input.productTemplate, store.shopItemRecords);
     }
     const listing: SellerListingSnapshot = {
       ...existing,

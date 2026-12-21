@@ -9,6 +9,7 @@ import {
   type RecommerceEnvironment,
 } from "../src/app/routes/listings.js";
 import { coreRegistry } from "../src/registry/index.js";
+import { ensureShopItemDictionaryEntry } from "../src/app/shop-item-dictionary.js";
 import {
   acceptProduct,
   bindings,
@@ -75,6 +76,8 @@ function routeRequest(
 async function seedStore(tag: string, sellerId = `seller:${tag}`) {
   const market = `route-${tag}`;
   const storeId = `store:${tag}`;
+  const now = Date.now();
+  const entry = await ensureShopItemDictionaryEntry(coreRegistry(bindings), "Tomatoes", "test:dictionary", now);
   await coreRegistry(bindings).saveStore({
     id: storeId,
     market,
@@ -82,12 +85,22 @@ async function seedStore(tag: string, sellerId = `seller:${tag}`) {
     sellerParticipantId: sellerId,
     exchangePoint: EXCHANGE_POINT,
     shopItems: ["Tomatoes"],
-    joinedAt: Date.now(),
+    shopItemRecords: [{
+      id: `shop-item:${tag}`,
+      storeId,
+      dictionaryId: entry.id,
+      name: entry.name,
+      normalizedName: entry.normalizedName,
+      active: true,
+      createdAt: now,
+      updatedAt: now,
+    }],
+    joinedAt: now,
   });
-  return { market, storeId, sellerId };
+  return { market, storeId, sellerId, entry };
 }
 
-function listingBody(store: { market: string; storeId: string }, id?: string) {
+function listingBody(store: { market: string; storeId: string; entry: { id: string } }, id?: string) {
   return {
     ...(id ? { id } : {}),
     storeId: store.storeId,
@@ -98,7 +111,7 @@ function listingBody(store: { market: string; storeId: string }, id?: string) {
     bagCategoryVersion: 2,
     content: { description: "Persistent Listing content" },
     media: [{ ref: "listings/route/cover" }],
-    productTemplate: { shopItem: "Tomatoes", quantity: 2, unit: "kg" },
+    productTemplate: { shopItem: "Tomatoes", shopItemDictionaryId: store.entry.id, quantity: 2, unit: "kg" },
   };
 }
 
@@ -139,6 +152,7 @@ async function seedListedProduct(tag: string, withPackaging = false) {
     storeId: store.storeId,
     sellerParticipantId: store.sellerId,
     shopItem: "Tomatoes",
+    shopItemDictionaryId: store.entry.id,
     quantity: 2,
     unit: "kg",
     priceKobo: 165_000,
@@ -170,14 +184,14 @@ describe("Seller Listing Participant routes", () => {
       sellerId: store.sellerId,
       content: { description: "Persistent Listing content" },
       media: [{ ref: "listings/route/cover" }],
-      productTemplate: { shopItem: "Tomatoes", quantity: 2, unit: "kg" },
+      productTemplate: { shopItem: "Tomatoes", shopItemDictionaryId: store.entry.id, quantity: 2, unit: "kg" },
     });
     expect((await app.fetch(routeRequest("/fulfillment/seller/listings/listing:crud", "GET", undefined, participantHeaders("seller:other", "seller")), bindings)).status).toBe(403);
 
     const updated = await app.fetch(routeRequest("/fulfillment/seller/listings/listing:crud", "PUT", {
       content: { description: "Corrected durable content" },
       media: [{ ref: "listings/route/corrected" }],
-      productTemplate: { shopItem: "Tomatoes", quantity: 3, unit: "kg" },
+      productTemplate: { shopItem: "Tomatoes", shopItemDictionaryId: store.entry.id, quantity: 3, unit: "kg" },
     }, headers), bindings);
     expect(updated.status).toBe(200);
     expect((await readJson(updated)).listing).toMatchObject({

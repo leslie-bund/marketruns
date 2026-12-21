@@ -238,8 +238,6 @@ export const stores = pgTable(
     pickupLatitude: doublePrecision("pickup_latitude"),
     pickupLongitude: doublePrecision("pickup_longitude"),
     pickupInstructions: text("pickup_instructions"),
-    /** Legacy read/backfill projection; shop_items rows are canonical for new writes. */
-    shopItems: jsonb("shop_items").$type<string[]>().notNull().default(sql`'[]'::jsonb`),
     joinedAt: timestamp("joined_at", { withTimezone: true }).notNull().defaultNow(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
@@ -284,6 +282,22 @@ export const sellerPresence = pgTable(
   ],
 );
 
+export const shopItemDictionary = pgTable("shop_item_dictionary", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  normalizedName: text("normalized_name").notNull().unique(),
+  active: boolean("active").notNull().default(true),
+  mergedIntoId: text("merged_into_id"),
+  createdBy: text("created_by").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  reviewedBy: text("reviewed_by"),
+  reviewedAt: timestamp("reviewed_at", { withTimezone: true }),
+}, (table) => [
+  index("shop_item_dictionary_active_name_idx").on(table.active, table.normalizedName),
+  index("shop_item_dictionary_review_idx").on(table.reviewedAt, table.createdAt),
+]);
+
 export const shopItems = pgTable(
   "shop_items",
   {
@@ -291,10 +305,9 @@ export const shopItems = pgTable(
     storeId: text("store_id")
       .notNull()
       .references(() => stores.id),
+    dictionaryId: text("dictionary_id").references(() => shopItemDictionary.id),
     name: text("name").notNull(),
     normalizedName: text("normalized_name").notNull().default(""),
-    /** Structured catalog attributes used to match intents (per-market vocab, ADR-0006). */
-    attributes: jsonb("attributes").notNull().default(sql`'{}'::jsonb`),
     active: boolean("active").notNull().default(true),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
@@ -303,6 +316,7 @@ export const shopItems = pgTable(
     index("shop_items_store_id_idx").on(table.storeId),
     uniqueIndex("shop_items_store_normalized_unique").on(table.storeId, table.normalizedName),
     index("shop_items_normalized_name_idx").on(table.normalizedName),
+    index("shop_items_dictionary_id_idx").on(table.dictionaryId),
   ],
 );
 

@@ -1,9 +1,12 @@
 import { SELF } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
+import { ensureShopItemDictionaryEntry } from "../src/app/shop-item-dictionary.js";
+import { bindings, ensureTestDictionaryStore } from "./helpers.js";
+import { coreRegistry } from "../src/registry/index.js";
 
 /**
- * Topic-filtered broadcast (the doctrine: buyers only ask for what they typed,
- * sellers only get intents for items they've listed — item filtering is the
+ * Topic-filtered broadcast (the doctrine: buyers select Shop Item dictionary
+ * entries, sellers only get intents for entries they've linked — filtering is the
  * /discovery read's job; topics classify events). A socket only receives
  * events whose topics intersect its subscribed topics; sockets that never
  * subscribe are legacy full-subscribe and keep receiving everything.
@@ -55,6 +58,7 @@ async function expectSilent(socket: TestSocket, type: string, quietMs = 400): Pr
 }
 
 async function postIntent(intentId: string, market: string): Promise<void> {
+  const entry = await ensureTestDictionaryStore(market);
   const response = await SELF.fetch(
     new Request("http://edge/command", {
       method: "POST",
@@ -62,7 +66,7 @@ async function postIntent(intentId: string, market: string): Promise<void> {
       body: JSON.stringify({
         type: "intent.posted",
         intentId,
-        shopItem: "Tomatoes",
+        shopItemDictionaryId: entry.id,
         quantity: 2,
         unit: "kg",
         priceBand: { minKobo: 120_000, maxKobo: 180_000 },
@@ -75,6 +79,7 @@ async function postIntent(intentId: string, market: string): Promise<void> {
 }
 
 async function registerStore(storeId: string, market: string): Promise<void> {
+  const entry = await ensureShopItemDictionaryEntry(coreRegistry(bindings), "Tomatoes", "test:dictionary", Date.now());
   const response = await SELF.fetch(
     new Request("http://edge/command", {
       method: "POST",
@@ -85,7 +90,7 @@ async function registerStore(storeId: string, market: string): Promise<void> {
         market,
         name: "Topic Test Store",
         exchangePoint: "Topic Market, Stall T1",
-        shopItems: ["Tomatoes"],
+        shopItemDictionaryIds: [entry.id],
       }),
     }),
   );

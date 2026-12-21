@@ -2,7 +2,7 @@
 
 **Status: accepted**
 
-Seller participation remains open after universal identity verification and acceptance of the Seller role commitments. The current code implements this owner-confirmed governance for Stores, Shop Items, and Reserved Goods; this ADR does not claim deployment or live staging verification. Open activation is balanced by operator control over consequential profile changes, market vocabulary curation, and restricted-goods eligibility.
+Seller participation remains open after universal identity verification and acceptance of the Seller role commitments. The current code implements this owner-confirmed governance for Stores, Shop Items, and Reserved Goods; this ADR does not claim deployment or live staging verification. Open activation is balanced by operator control over consequential profile changes, global dictionary curation, and restricted-goods eligibility.
 
 ## Seller and Store activation
 
@@ -14,13 +14,15 @@ Later changes to the Store name, Pickup Location, or collection instructions req
 
 ## Shop Items and market vocabulary
 
-Sellers add and deactivate their own Shop Items. Custom names publish immediately, preserving the seller-grown, per-Market vocabulary established by ADR-0006, while Ops owns audited Market-wide renaming, merging, and deactivation. A Shop Item carries only a normalized name for matching: variants and prices belong to the ephemeral Product, and both buyer and Seller quantity declarations are optional.
+Sellers add and deactivate their own Shop Items by selecting global dictionary entries. If quick search finds no suitable entry, the Seller's Shop Item flow creates it immediately in the global dictionary and alerts Ops. Ops owns audited global renaming, merging, deactivation, and review of seller-created entries. A Shop Item links a stable dictionary-entry id to a Store; variants and prices belong to the ephemeral Product, and both buyer and Seller quantity declarations are optional.
+
+Buyer Intents are selection-only. Buyers quick-search the active, clearance-eligible entries linked by Stores in their Market, and the server rejects an Intent whose selected dictionary id is unavailable or ineligible. Buyer free text cannot create dictionary entries or bypass that selection check.
 
 A Store with no active Shop Items persists and retains its Market membership, but receives no Intents and cannot create Products. Removing the last active item therefore stops new work without deleting the Store or its history.
 
 ## Reserved Goods and clearance
 
-Ops manages universal Reserved Goods classes across Markets, including mappings from Shop Item names and aliases to those classes. These governance classes are not a central product catalog and do not replace per-Market vocabulary growth. Every mapped class requires seller-scoped, class-specific clearance; no mapped class is exempt. Clearance applies across the Seller's Stores while current.
+Ops manages universal Reserved Goods classes across Markets, including mappings from Shop Item names and aliases to those classes. These governance classes sit above the global Shop Item dictionary and preserve their existing clearance behavior. Every mapped class requires seller-scoped, class-specific clearance; no mapped class is exempt. Clearance applies across the Seller's Stores while current. Dictionary rename and merge operations preserve applicable mappings and cannot bypass clearance.
 
 A Seller must hold current clearance before a mapped Shop Item can receive Intents or be used to create Products. Mapping an existing Shop Item applies the same restriction immediately. Ops manages evidence requirements, clearance statuses, revalidation deadlines, expiry alerts, and the audit trail. Clearance expiry or revocation blocks new Intent delivery and Product creation, but does not rewrite historical activity or in-flight Runs.
 
@@ -35,4 +37,4 @@ Seller suspension applies to the Seller role across the participant's Stores, no
 - Immediate initial activation favors open supply, while the 120-hour profile-change delay and Reserved Goods controls place friction at points of higher operational risk.
 - Ops must maintain auditable vocabulary and Reserved Goods mappings, clearance evidence and revalidation queues, timely alerts, profile approvals, and explicit handling for suspended Sellers' outstanding obligations.
 - Matching and Product creation must enforce current clearance, including when an existing Shop Item becomes mapped, without retroactively changing accepted work or in-flight Runs.
-- Market-local item growth and universal Reserved Goods governance coexist: the former determines how demand is expressed and matched; the latter determines who may respond.
+- Global dictionary growth and universal Reserved Goods governance coexist: the dictionary supplies stable identities and searchable names, Market-local Store links bound availability, and clearance determines who may respond.

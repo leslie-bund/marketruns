@@ -200,6 +200,7 @@ export class ProductDO extends DurableObject<Env> {
     const eligibility = await checkProductStoreEligibility(this.env, {
       market: data.market,
       shopItem: lookup.intent.shopItem,
+      shopItemDictionaryId: lookup.intent.shopItemDictionaryId,
       storeId: listingData.storeId,
       sellerParticipantId: listingData.sellerParticipantId,
     }, now);
@@ -234,6 +235,7 @@ export class ProductDO extends DurableObject<Env> {
       id: offerData.productId,
       intentId: offerData.intentId,
       shopItem: lookup.intent.shopItem,
+      shopItemDictionaryId: lookup.intent.shopItemDictionaryId,
       quantity: offerData.quantity,
       unit: offerData.unit,
       priceKobo: offerData.priceKobo,

@@ -3,7 +3,7 @@ import { z } from "zod";
 import { TelemetryReporter } from "./telemetry.js";
 import { INTENT_TTL_MS, PRESENCE_HEARTBEAT_TTL_MS, marketCloseGateOk, runnerNewWorkEligibility, validateLocationWithinFence } from "@market-runs/domain";
 import type { DiscoveryResponse, Intent, IntentPosted, MarketJoined, Product, RunRecipientSnapshot, RunnerOperationalStatus, RunnerTelemetry, ServerEvent, Store, StoreRegistered } from "@market-runs/proto";
-import { ProductOfferedSchema, normalizeShopItemName } from "@market-runs/proto";
+import { ProductOfferedSchema, ShopItemRecordSchema } from "@market-runs/proto";
 import type { Env } from "../config/env.js";
 import {
   acceptHibernatedWebSocket,
@@ -27,19 +27,17 @@ import { STATE_KEY } from "./state.js";
 import { coreRegistry, headerAuthAllowed } from "../registry/index.js";
 import { validateCaptureMedia } from "../media.js";
 import { approvedInternalRunnerPool } from "../app/runner-work.js";
+import { resolveShopItemDictionaryEntry } from "../app/shop-item-dictionary.js";
 import {
   IntentProductRequestSchema,
   MARKET_OPEN_WINDOW_MS,
   MarketConfigSchema,
-  ModerateVocabularyRequestSchema,
   defaultMarketConfig,
   type CloseGateResponse,
   type IntentLookupResponse,
   type IntentProductRequest,
   type IntentProductsResponse,
   type MarketConfig,
-  type ModerateVocabularyRequest,
-  type ModerateVocabularyResponse,
   RunnerTelemetryRequestSchema,
   RunnerAssignmentRequestSchema,
   RunnerReleaseRequestSchema,
@@ -89,6 +87,8 @@ interface MarketState {
   runnerCompletedRuns?: Record<string, number>;
   /** Persistent 24/72-hour collection clocks survive RunDO deletion. */
   musterFollowUps?: Record<string, MusterFollowUp>;
+  /** Global dictionary merges preserve matching for existing Intents. */
+  shopItemDictionaryRedirects?: Record<string, string>;
   /** Durable fresh-Product commands awaiting the explicit rematch consumer. */
   rematchOutbox?: Record<string, RematchListingCommand>;
   /** Deterministic-time seam: epoch offset added to Date.now(). 0 in production. */
@@ -101,10 +101,6 @@ interface MarketMember {
   joinedAt: number;
 }
 
-function sameShopItem(left: string, right: string): boolean {
-  return normalizeShopItemName(left) === normalizeShopItemName(right);
-}
-
 function emptyMarketState(): MarketState {
   return {
     intents: [],
@@ -112,6 +108,7 @@ function emptyMarketState(): MarketState {
     stores: [],
     members: [],
     runnerTelemetry: {},
+    shopItemDictionaryRedirects: {},
     activeRunnerRuns: {},
     runnerCompletedRuns: {},
     musterFollowUps: {},
@@ -144,6 +141,7 @@ export class MarketDO extends DurableObject<Env> {
     this.state.stores ??= []; // storage written before the store registry existed
     this.state.members ??= []; // storage written before membership existed
     this.state.runnerTelemetry ??= {};
+    this.state.shopItemDictionaryRedirects ??= {};
     this.state.activeRunnerRuns ??= {};
     this.state.runnerCompletedRuns ??= {};
     this.state.musterFollowUps ??= {};
@@ -245,7 +243,13 @@ export class MarketDO extends DurableObject<Env> {
     }
 
     if (request.method === "POST" && path === "/ops/store") {
-      const schema = z.object({ store: z.object({ id: z.string(), market: z.string(), name: z.string(), sellerParticipantId: z.string(), exchangePoint: z.string(), shopItems: z.array(z.string()).max(500) }) });
+      const schema = z.object({
+        store: z.object({
+          id: z.string(), market: z.string(), name: z.string(), sellerParticipantId: z.string(), exchangePoint: z.string(),
+          shopItems: z.array(z.string()).max(500),
+          shopItemRecords: z.array(ShopItemRecordSchema).max(500),
+        }),
+      });
       const parsed = await parseInternal(request, schema); if (!parsed.ok) return parsed.response;
       const value = parsed.data.store;
       const existing = this.state.stores.find((store) => store.id === value.id);
@@ -265,6 +269,15 @@ export class MarketDO extends DurableObject<Env> {
       this.state.stores = this.state.stores.filter((store) => store.id !== parsed.data.storeId);
       await this.ctx.storage.put(STATE_KEY, this.state);
       return jsonResponse({ deleted: true });
+    }
+
+    if (request.method === "POST" && path === "/ops/dictionary-merge") {
+      const parsed = await parseInternal(request, z.object({ sourceId: z.string().min(1), targetId: z.string().min(1) }).strict());
+      if (!parsed.ok) return parsed.response;
+      if (parsed.data.sourceId === parsed.data.targetId) return conflict("dictionary merge source and target must differ");
+      this.state.shopItemDictionaryRedirects![parsed.data.sourceId] = parsed.data.targetId;
+      await this.ctx.storage.put(STATE_KEY, this.state);
+      return jsonResponse({ merged: true });
     }
 
     if (request.method === "POST" && path === "/intent") {
@@ -292,12 +305,10 @@ export class MarketDO extends DurableObject<Env> {
       return jsonResponse({ stores: this.state.stores });
     }
     if (request.method === "GET" && path === "/vocabulary") {
-      return jsonResponse({ shopItems: this.vocabulary() });
+      return jsonResponse({ items: this.vocabulary() });
     }
     if (request.method === "GET" && path === "/intents") {
-      // Scoped read: ?shopItems=Tomatoes,Peppers returns only intents whose
-      // shop item a store supplies — the vocabulary is the room (ADR-0006).
-      const scoped = url.searchParams.get("shopItems");
+      const scoped = url.searchParams.get("shopItemDictionaryIds");
       return this.listOpenIntents(scoped ? scoped.split(",").map((item) => item.trim()).filter(Boolean) : null);
     }
     if (request.method === "GET" && path === "/discovery") {
@@ -317,12 +328,6 @@ export class MarketDO extends DurableObject<Env> {
       const parsed = await parseInternal(request, IntentProductRequestSchema);
       if (!parsed.ok) return parsed.response;
       return internalErrorGuard(() => this.indexIntentProduct(parsed.data));
-    }
-    if (request.method === "POST" && path === "/moderate-vocabulary") {
-      // Ops-only vocabulary curation (reached via the /ops/api guard).
-      const parsed = await parseInternal(request, ModerateVocabularyRequestSchema);
-      if (!parsed.ok) return parsed.response;
-      return internalErrorGuard(() => this.moderateVocabulary(parsed.data));
     }
     if (request.method === "GET" && path.startsWith("/intent-media/")) {
       return this.getIntentMedia(
@@ -381,7 +386,7 @@ export class MarketDO extends DurableObject<Env> {
     const now = this.now();
     const intent = this.state.intents
       .filter((stored) => stored.expiresAt > now && stored.intent.id !== command.previousIntentId &&
-        sameShopItem(stored.intent.shopItem, command.product.shopItem))
+        this.canonicalDictionaryId(stored.intent.shopItemDictionaryId) === this.canonicalDictionaryId(command.product.shopItemDictionaryId))
       .sort((left, right) => left.intent.createdAt - right.intent.createdAt)[0]?.intent;
     if (!intent) {
       return {
@@ -399,6 +404,7 @@ export class MarketDO extends DurableObject<Env> {
       intentId: intent.id,
       market: command.market,
       shopItem: previous.shopItem,
+      shopItemDictionaryId: previous.shopItemDictionaryId,
       quantity: previous.quantity,
       unit: previous.unit,
       priceKobo: previous.priceKobo,
@@ -446,6 +452,17 @@ export class MarketDO extends DurableObject<Env> {
     };
   }
 
+  private canonicalDictionaryId(id: string): string {
+    let current = id;
+    const visited = new Set<string>();
+    while (!visited.has(current)) {
+      visited.add(current);
+      current = this.state.shopItemDictionaryRedirects?.[current] ?? current;
+      if (!this.state.shopItemDictionaryRedirects?.[current]) break;
+    }
+    return current;
+  }
+
   /** Buyer posts an intent. `intentId` is the client idempotency key. */
   private async postIntent(command: IntentPosted): Promise<Response> {
     const now = this.now();
@@ -456,6 +473,11 @@ export class MarketDO extends DurableObject<Env> {
       // Idempotent replay of an already-posted intent.
       return jsonResponse({ type: "intent.recorded", intent: existing.intent } satisfies ServerEvent);
     }
+
+    const shopItemDictionaryId = this.canonicalDictionaryId(command.shopItemDictionaryId);
+    const shopItem = this.state.stores.flatMap((store) => store.shopItemRecords)
+      .find((item) => item.active && item.dictionaryId === shopItemDictionaryId);
+    if (!shopItem) return errorResponse(409, "shop-item-unavailable", "Selected Shop Item is not active and clearance-eligible in this Market");
 
     if ((command.photoCaptureRef || command.videoCaptureRef) && !command.buyerId) {
       return errorResponse(401, "unauthorized", "intent media requires an identified buyer");
@@ -469,7 +491,8 @@ export class MarketDO extends DurableObject<Env> {
 
     const intent: Intent = {
       id: command.intentId,
-      shopItem: command.shopItem,
+      shopItem: shopItem.name,
+      shopItemDictionaryId,
       quantity: command.quantity,
       unit: command.unit,
       priceBand: command.priceBand,
@@ -500,13 +523,25 @@ export class MarketDO extends DurableObject<Env> {
       return jsonResponse({ type: "store.recorded", store: existing } satisfies ServerEvent);
     }
 
+    const registry = coreRegistry(this.env);
+    const dictionaryEntries = await Promise.all(command.shopItemDictionaryIds.map((id) => resolveShopItemDictionaryEntry(registry, id)));
     const store: Store = {
       id: command.storeId,
       market: command.market,
       name: command.name,
       sellerParticipantId: command.sellerParticipantId ?? "seller:legacy",
       exchangePoint: command.exchangePoint,
-      shopItems: command.shopItems,
+      shopItems: dictionaryEntries.map((entry) => entry.name),
+      shopItemRecords: dictionaryEntries.map((entry) => ({
+        id: `shop-item:${command.storeId}:${entry.id}`,
+        storeId: command.storeId,
+        dictionaryId: entry.id,
+        name: entry.name,
+        normalizedName: entry.normalizedName,
+        active: true,
+        createdAt: this.now(),
+        updatedAt: this.now(),
+      })),
       joinedAt: this.now(),
     };
     this.state.stores.push(store);
@@ -548,99 +583,52 @@ export class MarketDO extends DurableObject<Env> {
     if (!exists) await registry.upsertMarket({ id: market, name: market, opensAt: "08:00", closesAt: "18:00" });
   }
 
-  /** The market's item vocabulary: the union of every store's shop items (ADR-0006 — grown, not governed). */
-  private vocabulary(): string[] {
-    const items = new Set<string>();
+  /** Active, clearance-eligible global dictionary entries linked in this Market. */
+  private vocabulary(): Array<{ id: string; name: string }> {
+    const items = new Map<string, { id: string; name: string }>();
     for (const store of this.state.stores) {
-      for (const item of store.shopItems) items.add(item);
-    }
-    return [...items].sort((a, b) => a.localeCompare(b));
-  }
-
-  /**
-   * Ops vocabulary moderation (ADR-0006: the platform curates normalization
-   * and synonyms, not a canon). `remove` deletes the item from every store's
-   * shop items; `rename` rewrites it in place, deduping when the target is
-   * already listed by the same store. Matching uses the shared Shop Item
-   * normalization, like the /intents scope filter. A store that loses its last shop
-   * item stays registered; it simply stops matching intents.
-   *
-   * No broadcast: the proto ServerEvent union has no vocabulary/store-update
-   * event and proto is not edited here — readers re-fetch /vocabulary.
-   */
-  private async moderateVocabulary(data: ModerateVocabularyRequest): Promise<Response> {
-    const needle = normalizeShopItemName(data.action === "remove" ? data.item : data.from);
-    const affectedStores: ModerateVocabularyResponse["affectedStores"] = [];
-    for (const store of this.state.stores) {
-      const next: string[] = [];
-      let changed = false;
-      for (let i = 0; i < store.shopItems.length; i += 1) {
-        const item = store.shopItems[i]!;
-        if (normalizeShopItemName(item) !== needle) {
-          next.push(item);
-          continue;
-        }
-        if (data.action === "remove") {
-          changed = true;
-          continue;
-        }
-        const replacement = data.to;
-        if (replacement === item) {
-          next.push(item); // already canonical here — nothing to rewrite
-          continue;
-        }
-        changed = true;
-        // Dedupe: drop the rewrite when the store already lists the target
-        // (earlier in the rebuilt list or later in the original one).
-        const listed =
-          next.some((kept) => sameShopItem(kept, replacement)) ||
-          store.shopItems.some((other, j) => j > i && sameShopItem(other, replacement));
-        if (!listed) next.push(replacement);
+      for (const item of store.shopItemRecords) {
+        if (item.active) items.set(item.dictionaryId, { id: item.dictionaryId, name: item.name });
       }
-      if (!changed) continue;
-      store.shopItems = next;
-      affectedStores.push({ id: store.id, name: store.name });
     }
-    if (affectedStores.length > 0) await this.ctx.storage.put(STATE_KEY, this.state);
-    const body: ModerateVocabularyResponse = { vocabulary: this.vocabulary(), affectedStores };
-    return jsonResponse(body);
+    return [...items.values()].sort((left, right) => left.name.localeCompare(right.name));
   }
 
-  /** Open, unexpired intents — optionally scoped to the shop items a store supplies. */
-  private listOpenIntents(shopItems: string[] | null): Response {
+  /** Open, unexpired intents — optionally scoped to dictionary entries a store supplies. */
+  private listOpenIntents(shopItemDictionaryIds: string[] | null): Response {
     const now = this.now();
-    const scope = shopItems === null ? null : new Set(shopItems.map(normalizeShopItemName));
+    const scope = shopItemDictionaryIds === null ? null : new Set(shopItemDictionaryIds.map((id) => this.canonicalDictionaryId(id)));
     const intents = this.state.intents
       .filter((stored) => stored.expiresAt > now)
       .map((stored) => stored.intent)
-      .filter((intent) => scope === null || scope.has(normalizeShopItemName(intent.shopItem)));
+      .filter((intent) => scope === null || scope.has(this.canonicalDictionaryId(intent.shopItemDictionaryId)));
     return jsonResponse({ intents });
   }
 
   /**
    * The filtered discovery read (proto/discovery.ts): open intents scoped to
-   * the caller — `?shopItems=` is the seller scope (the store's items, the
-   * same vocabulary match as /intents — ADR-0006) and `?buyerId=` is the
+   * the caller — `?shopItemDictionaryIds=` is the seller scope (the Store's
+   * dictionary links, matching /intents — ADR-0006) and `?buyerId=` is the
    * buyer scope, falling back to the forwarded participant identity header
    * (ADR-0015). Both filters apply when both are given. Each intent carries
    * its live products inline, so clients never fan out per intent. A
    * scope-less call returns nothing: discovery is the filtered pathway.
    */
   private async discover(url: URL, headerBuyerId: string | null): Promise<Response> {
-    const scoped = url.searchParams.get("shopItems");
-    const shopItems = scoped === null ? null : scoped.split(",").map((item) => item.trim()).filter(Boolean);
+    const scoped = url.searchParams.get("shopItemDictionaryIds");
+    const shopItemDictionaryIds = scoped === null ? null : scoped.split(",").map((item) => item.trim()).filter(Boolean);
     const buyerId = url.searchParams.get("buyerId") || headerBuyerId;
-    if ((shopItems === null || shopItems.length === 0) && !buyerId) {
+    if ((shopItemDictionaryIds === null || shopItemDictionaryIds.length === 0) && !buyerId) {
       return jsonResponse({ intents: [] } satisfies DiscoveryResponse);
     }
     const now = this.now();
-    const scope = shopItems === null ? null : new Set(shopItems.map(normalizeShopItemName));
+    const scope = shopItemDictionaryIds === null ? null : new Set(shopItemDictionaryIds.map((id) => this.canonicalDictionaryId(id)));
     const intents = this.state.intents
       .filter((stored) => stored.expiresAt > now)
       .map((stored) => stored.intent)
       .filter(
         (intent) =>
-          (scope === null || scope.has(normalizeShopItemName(intent.shopItem))) &&
+          (scope === null || scope.has(this.canonicalDictionaryId(intent.shopItemDictionaryId))) &&
           (buyerId === null || intent.buyerId === buyerId),
       );
     const entries = await Promise.all(
@@ -675,7 +663,8 @@ export class MarketDO extends DurableObject<Env> {
     const allowed = role === "buyer"
       ? intent.buyerId === participantId
       : role === "seller" && this.state.stores.some((store) =>
-        store.sellerParticipantId === participantId && store.shopItems.some((item) => sameShopItem(item, intent.shopItem)));
+        store.sellerParticipantId === participantId && store.shopItemRecords.some((item) =>
+          item.active && this.canonicalDictionaryId(item.dictionaryId) === this.canonicalDictionaryId(intent.shopItemDictionaryId)));
     if (!allowed) return errorResponse(403, "forbidden", "intent media is visible only to its buyer and matching sellers");
     return jsonResponse({ intent });
   }
@@ -914,6 +903,7 @@ export class MarketDO extends DurableObject<Env> {
   private async assignRunner(data: { runnerId: string; runId: string; destination: "buyer-location" | "muster-point" }): Promise<Response> {
     this.state = (await this.ctx.storage.get<MarketState>(STATE_KEY)) ?? emptyMarketState();
     this.state.runnerTelemetry ??= {};
+    this.state.shopItemDictionaryRedirects ??= {};
     this.state.activeRunnerRuns ??= {};
     this.state.runnerCompletedRuns ??= {};
     this.state.musterFollowUps ??= {};
@@ -979,6 +969,7 @@ export class MarketDO extends DurableObject<Env> {
     this.state.stores ??= [];
     this.state.members ??= [];
     this.state.runnerTelemetry ??= {};
+    this.state.shopItemDictionaryRedirects ??= {};
     this.state.activeRunnerRuns ??= {};
     this.state.runnerCompletedRuns ??= {};
     this.state.musterFollowUps ??= {};

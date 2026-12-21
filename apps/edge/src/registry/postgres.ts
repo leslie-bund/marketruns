@@ -29,6 +29,7 @@ import {
   ScaleCalibrationRecordSchema,
   SellerReferralAttributionSchema,
   SellerListingSnapshotSchema,
+  ShopItemDictionaryEntrySchema,
   ShopItemRecordSchema,
   StoreRevisionSchema,
   TransportVerificationPolicySchema,
@@ -71,6 +72,7 @@ import type {
   ScaleCalibrationRecord,
   SellerReferralAttribution,
   SellerListingSnapshot,
+  ShopItemDictionaryEntry,
   ShopItemRecord,
   Store,
   StoreRevision,
@@ -188,8 +190,20 @@ const revisionFromRow = (row: Row) => StoreRevisionSchema.parse({
   reviewNote: row.review_note,
 });
 const shopItemFromRow = (row: Row) => ShopItemRecordSchema.parse({
-  id: row.id, storeId: row.store_id, name: row.name, normalizedName: row.normalized_name,
+  id: row.id, storeId: row.store_id, dictionaryId: optional(row.dictionary_id), name: row.name, normalizedName: row.normalized_name,
   active: row.active, createdAt: millis(row.created_at), updatedAt: millis(row.updated_at),
+});
+const shopItemDictionaryEntryFromRow = (row: Row) => ShopItemDictionaryEntrySchema.parse({
+  id: row.id,
+  name: row.name,
+  normalizedName: row.normalized_name,
+  active: row.active,
+  mergedIntoId: row.merged_into_id,
+  createdBy: row.created_by,
+  createdAt: millis(row.created_at),
+  updatedAt: millis(row.updated_at),
+  reviewedBy: row.reviewed_by,
+  reviewedAt: row.reviewed_at ? millis(row.reviewed_at) : null,
 });
 const sellerListingFromRow = (row: Row) => SellerListingSnapshotSchema.parse({
   id: row.id,
@@ -461,8 +475,8 @@ export class PostgresCoreRegistry implements CoreRegistry {
       sellerParticipantId: row.seller_id,
       exchangePoint: row.exchange_point,
       ...(pickupLocation ? { pickupLocation } : {}),
-      shopItems: items.length > 0 ? items.filter((item) => item.active).map((item) => item.name) : row.shop_items,
-      ...(items.length > 0 ? { shopItemRecords: items } : {}),
+      shopItems: items.filter((item) => item.active).map((item) => item.name),
+      shopItemRecords: items,
       ...(revisionRows[0] ? { pendingRevision: revisionFromRow(revisionRows[0]) } : {}),
       joinedAt: millis(row.joined_at),
     } as Store;
@@ -482,50 +496,46 @@ export class PostgresCoreRegistry implements CoreRegistry {
     });
   }
 
+  async listStores(marketId?: string): Promise<Store[]> {
+    return this.withSql(async (sql) => {
+      const rows = await sql`SELECT * FROM stores ${marketId ? sql`WHERE market_id = ${marketId}` : sql``} ORDER BY joined_at, id`;
+      const result: Store[] = [];
+      for (const row of rows) result.push(await this.readStore(sql, row));
+      return result;
+    });
+  }
+
   private async writeShopItem(sql: QuerySql, item: ShopItemRecord): Promise<void> {
     const value = ShopItemRecordSchema.parse(item);
     if (value.normalizedName !== normalizeShopItemName(value.name)) throw new Error("Shop Item normalizedName does not match its name");
+    const dictionary = await sql`SELECT id FROM shop_item_dictionary WHERE id = ${value.dictionaryId}`;
+    if (dictionary.length === 0) throw new Error("Shop Item requires a global dictionary entry");
     await sql`
-      INSERT INTO shop_items (id, store_id, name, normalized_name, active, created_at, updated_at)
-      VALUES (${value.id}, ${value.storeId}, ${value.name}, ${value.normalizedName}, ${value.active}, ${date(value.createdAt)}, ${date(value.updatedAt)})
-      ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, normalized_name = EXCLUDED.normalized_name,
+      INSERT INTO shop_items (id, store_id, dictionary_id, name, normalized_name, active, created_at, updated_at)
+      VALUES (${value.id}, ${value.storeId}, ${value.dictionaryId ?? null}, ${value.name}, ${value.normalizedName}, ${value.active}, ${date(value.createdAt)}, ${date(value.updatedAt)})
+      ON CONFLICT (id) DO UPDATE SET dictionary_id = EXCLUDED.dictionary_id, name = EXCLUDED.name, normalized_name = EXCLUDED.normalized_name,
         active = EXCLUDED.active, updated_at = EXCLUDED.updated_at`;
-    await sql`
-      UPDATE stores SET shop_items = COALESCE((
-        SELECT jsonb_agg(name ORDER BY name) FROM shop_items WHERE store_id = ${value.storeId} AND active = true
-      ), '[]'::jsonb), updated_at = now() WHERE id = ${value.storeId}`;
+    await sql`UPDATE stores SET updated_at = now() WHERE id = ${value.storeId}`;
   }
 
   async saveStore(store: Store) {
     if (!store.sellerParticipantId) throw new Error("store sellerParticipantId is required");
     return this.withSql(async (sql) => sql.begin(async (tx) => {
       await tx`
-        INSERT INTO stores (id, seller_id, market_id, name, exchange_point, pickup_address, pickup_latitude, pickup_longitude, pickup_instructions, shop_items, joined_at)
+        INSERT INTO stores (id, seller_id, market_id, name, exchange_point, pickup_address, pickup_latitude, pickup_longitude, pickup_instructions, joined_at)
         VALUES (${store.id}, ${store.sellerParticipantId}, ${store.market}, ${store.name}, ${store.exchangePoint},
           ${store.pickupLocation?.address ?? null}, ${store.pickupLocation?.location.latitude ?? null},
           ${store.pickupLocation?.location.longitude ?? null}, ${store.pickupLocation?.instructions ?? null},
-          ${tx.json(store.shopItems)}, ${new Date(store.joinedAt)})
+          ${new Date(store.joinedAt)})
         ON CONFLICT (id) DO UPDATE SET seller_id = EXCLUDED.seller_id,
           market_id = EXCLUDED.market_id, name = EXCLUDED.name, exchange_point = EXCLUDED.exchange_point,
           pickup_address = EXCLUDED.pickup_address, pickup_latitude = EXCLUDED.pickup_latitude,
           pickup_longitude = EXCLUDED.pickup_longitude, pickup_instructions = EXCLUDED.pickup_instructions,
-          shop_items = EXCLUDED.shop_items, updated_at = now()`;
-      const desired = new Map<string, ShopItemRecord>();
-      for (const item of store.shopItemRecords ?? []) desired.set(item.normalizedName, item);
+          updated_at = now()`;
+      const desired = new Map(store.shopItemRecords.map((item) => [item.id, item]));
       const existingRows = await tx`SELECT * FROM shop_items WHERE store_id = ${store.id}`;
-      for (const name of store.shopItems) {
-        const normalizedName = normalizeShopItemName(name);
-        if (desired.has(normalizedName)) continue;
-        const existing = existingRows.find((row) => row.normalized_name === normalizedName);
-        desired.set(normalizedName, {
-          id: existing?.id ?? `shop-item:${store.id}:${normalizedName}`,
-          storeId: store.id, name, normalizedName, active: true,
-          createdAt: existing ? millis(existing.created_at) : store.joinedAt,
-          updatedAt: store.joinedAt,
-        });
-      }
       for (const row of existingRows) {
-        if (!desired.has(row.normalized_name)) await this.writeShopItem(tx, { ...shopItemFromRow(row), active: false });
+        if (!desired.has(String(row.id))) await this.writeShopItem(tx, { ...shopItemFromRow(row), active: false });
       }
       for (const item of desired.values()) await this.writeShopItem(tx, item);
     }));
@@ -843,6 +853,44 @@ export class PostgresCoreRegistry implements CoreRegistry {
   async shopItem(id: string) { return this.withSql(async (sql) => { const rows = await sql`SELECT * FROM shop_items WHERE id = ${id}`; return rows[0] ? shopItemFromRow(rows[0]) : null; }); }
   async listShopItems(storeId: string, includeInactive = false) {
     return this.withSql(async (sql) => (await sql`SELECT * FROM shop_items WHERE store_id = ${storeId} ${includeInactive ? sql`` : sql`AND active = true`} ORDER BY created_at, id`).map(shopItemFromRow));
+  }
+  async listMarketShopItems(marketId?: string) {
+    return this.withSql(async (sql) => (await sql`
+      SELECT item.* FROM shop_items item JOIN stores store ON store.id = item.store_id
+      ${marketId ? sql`WHERE store.market_id = ${marketId}` : sql``}
+      ORDER BY item.created_at, item.id
+    `).map(shopItemFromRow));
+  }
+  async saveShopItemDictionaryEntry(entry: ShopItemDictionaryEntry) {
+    const value = ShopItemDictionaryEntrySchema.parse(entry);
+    if (value.normalizedName !== normalizeShopItemName(value.name)) throw new Error("Dictionary normalizedName does not match its name");
+    return this.withSql(async (sql) => {
+      await sql`
+        INSERT INTO shop_item_dictionary (
+          id, name, normalized_name, active, merged_into_id, created_by, created_at, updated_at, reviewed_by, reviewed_at
+        ) VALUES (
+          ${value.id}, ${value.name}, ${value.normalizedName}, ${value.active}, ${value.mergedIntoId ?? null},
+          ${value.createdBy}, ${date(value.createdAt)}, ${date(value.updatedAt)}, ${value.reviewedBy ?? null}, ${date(value.reviewedAt)}
+        )
+        ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, normalized_name = EXCLUDED.normalized_name, active = EXCLUDED.active,
+          merged_into_id = EXCLUDED.merged_into_id, updated_at = EXCLUDED.updated_at,
+          reviewed_by = EXCLUDED.reviewed_by, reviewed_at = EXCLUDED.reviewed_at`;
+    });
+  }
+  async shopItemDictionaryEntry(id: string) {
+    return this.withSql(async (sql) => {
+      const rows = await sql`SELECT * FROM shop_item_dictionary WHERE id = ${id}`;
+      return rows[0] ? shopItemDictionaryEntryFromRow(rows[0]) : null;
+    });
+  }
+  async shopItemDictionaryEntryByName(normalizedName: string) {
+    return this.withSql(async (sql) => {
+      const rows = await sql`SELECT * FROM shop_item_dictionary WHERE normalized_name = ${normalizedName}`;
+      return rows[0] ? shopItemDictionaryEntryFromRow(rows[0]) : null;
+    });
+  }
+  async listShopItemDictionary() {
+    return this.withSql(async (sql) => (await sql`SELECT * FROM shop_item_dictionary ORDER BY created_at, id`).map(shopItemDictionaryEntryFromRow));
   }
 
   async saveReservedGoods(goods: ReservedGoods) {

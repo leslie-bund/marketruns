@@ -19,7 +19,7 @@ Which shop items a seller cares about is **query-side**, expressed through the d
 
 `GET /markets/:market/discovery` scopes by caller:
 
-- **Seller scope** — `?shopItems=…`: only intents matching the store's items, with each intent's products inlined in the same call. The per-intent ProductDO fan-out (the N+1) is gone; products are inlined live from the ProductDOs, so retired products drop out by construction.
+- **Seller scope** — `?shopItemDictionaryIds=…`: only intents matching the Store's global dictionary links, with each intent's products inlined in the same call. The per-intent ProductDO fan-out (the N+1) is gone; products are inlined live from the ProductDOs, so retired products drop out by construction.
 - **Buyer scope** — `?buyerId=` or the identity header: only the caller's own intents.
 - **Both scopes intersect; scope-less returns empty.** There is no anonymous full-market read on this route.
 

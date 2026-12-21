@@ -8,6 +8,7 @@ import { createApp } from "../src/app/app.js";
 import { participant } from "../src/app/middleware/participant.js";
 import { requestId } from "../src/app/middleware/request-id.js";
 import { recordStoreRegistration, storeGovernanceRoutes, syncStoreToMarket } from "../src/app/routes/store-governance.js";
+import { ensureShopItemDictionaryEntry } from "../src/app/shop-item-dictionary.js";
 import { storeGovernanceAdminRoutes } from "../src/app/routes/store-governance-admin.js";
 import { opsParticipantCapabilityRoute } from "../src/app/routes/command.js";
 import { participantObjectName } from "../src/do/participant-do.js";
@@ -58,6 +59,9 @@ async function seedSeller(id: string, markets: string[] = ["Balogun"]): Promise<
 }
 
 async function seedStore(id: string, sellerParticipantId: string, market = "Balogun", shopItems = ["Tomatoes"], name = "Current Store"): Promise<Store> {
+  const registry = coreRegistry(bindings);
+  const now = Date.now();
+  const dictionaryEntries = await Promise.all(shopItems.map((item) => ensureShopItemDictionaryEntry(registry, item, "test:dictionary", now));
   const store: Store = {
     id,
     market,
@@ -65,8 +69,18 @@ async function seedStore(id: string, sellerParticipantId: string, market = "Balo
     sellerParticipantId,
     exchangePoint: PICKUP.address,
     pickupLocation: PICKUP,
-    shopItems,
-    joinedAt: Date.now(),
+    shopItems: dictionaryEntries.map((entry) => entry.name),
+    shopItemRecords: dictionaryEntries.map((entry) => ({
+      id: `shop-item:${id}:${entry.id}`,
+      storeId: id,
+      dictionaryId: entry.id,
+      name: entry.name,
+      normalizedName: entry.normalizedName,
+      active: true,
+      createdAt: now,
+      updatedAt: now,
+    })),
+    joinedAt: now,
   };
   await coreRegistry(bindings).saveStore(store);
   const failed = await syncStoreToMarket(bindings, coreRegistry(bindings), id);
@@ -80,6 +94,7 @@ async function offer(productId: string, intentId: string, market: string, store:
     intentId,
     market,
     shopItem: "client field is not authoritative",
+    shopItemDictionaryId: store.shopItemRecords[0]!.dictionaryId,
     quantity: 1,
     unit: "kg",
     priceKobo: 100_000,
@@ -128,6 +143,7 @@ describe("canonical Shop Items and current Reserved Goods clearance", () => {
       type: "intent.posted",
       intentId,
       shopItem,
+      shopItemDictionaryId: store.shopItemRecords[0]!.dictionaryId,
       quantity: 1,
       unit: "kg",
       priceBand: { minKobo: 50_000, maxKobo: 150_000 },
@@ -176,7 +192,7 @@ describe("canonical Shop Items and current Reserved Goods clearance", () => {
     const clearedStores = await readJson(await marketStub(store.market).fetch(new Request("http://do/stores")));
     expect((clearedStores.stores as Store[]).find((entry) => entry.id === store.id)?.shopItems).toEqual([shopItem]);
     const clearedDiscovery = await readJson(await marketStub(store.market).fetch(new Request(
-      `http://do/discovery?shopItems=${encodeURIComponent(shopItem)}`,
+      `http://do/discovery?shopItemDictionaryIds=${encodeURIComponent(store.shopItemRecords[0]!.dictionaryId)}`,
     )));
     expect((clearedDiscovery.intents as Array<{ intent: { id: string; shopItem: string } }>).map((entry) => entry.intent)).toMatchObject([
       { id: intentId, shopItem },
@@ -231,6 +247,7 @@ describe("canonical Shop Items and current Reserved Goods clearance", () => {
         intentId,
         market,
         shopItem: "  ＴＯＭＡＴＯＥＳ  ",
+        shopItemDictionaryId: store.shopItemRecords[0]!.dictionaryId,
         quantity: 1,
         unit: "kg",
         priceKobo: 100_000,
@@ -249,10 +266,11 @@ describe("canonical Shop Items and current Reserved Goods clearance", () => {
     await seedSeller(sellerId);
     const store = await seedStore(`store:${suffix}`, sellerId);
     const app = sellerApi();
+    const dictionaryEntry = await ensureShopItemDictionaryEntry(coreRegistry(bindings), "  Fresh   Rice ", "test:dictionary", Date.now());
     const added = await app.fetch(new Request("http://edge/markets/Balogun/store/items", {
       method: "POST",
       headers: { "content-type": "application/json", ...identity(sellerId) },
-      body: JSON.stringify({ name: "  Fresh   Rice " }),
+      body: JSON.stringify({ dictionaryId: dictionaryEntry.id }),
     }), bindings);
     expect(added.status).toBe(201);
     const item = (await readJson(added)).item as { id: string; normalizedName: string };

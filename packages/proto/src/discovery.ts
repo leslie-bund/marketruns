@@ -8,8 +8,8 @@ import { ProductSchema } from "./negotiation.js";
  * same response — one round trip, no per-intent fan-out.
  *
  * Two scopes, combinable (both filters apply when both are given):
- * - `?shopItems=a,b` — the seller scope: intents whose shop item the caller's
- *   store supplies (the market vocabulary is the room, ADR-0006).
+ * - `?shopItemDictionaryIds=a,b` — the seller scope: intents whose selected
+ *   global dictionary entry the caller's Store supplies (ADR-0006).
  * - `?buyerId=` / the forwarded participant identity header — the buyer scope:
  *   only the caller's own intents.
  *

@@ -14,6 +14,7 @@ import type { FulfillmentCheckoutFinalization } from "../src/logistics/checkout-
 import { FULFILLMENT_TOMBSTONE_KEY, type FulfillmentCartTombstone } from "../src/do/cart-do.js";
 import { TelemetryReporter } from "../src/do/telemetry.js";
 import { coreRegistry } from "../src/registry/index.js";
+import { ensureShopItemDictionaryEntry } from "../src/app/shop-item-dictionary.js";
 import {
   acceptProduct,
   bindings,
@@ -70,6 +71,7 @@ async function seedCart(tag: string) {
   const cartId = `cart:${market}:${buyerId}`;
   const now = Date.now();
   const registry = coreRegistry(bindings);
+  const entry = await ensureShopItemDictionaryEntry(registry, "Tomatoes", "test:dictionary", now);
   await registry.saveStore({
     id: storeId,
     market,
@@ -77,6 +79,16 @@ async function seedCart(tag: string) {
     sellerParticipantId: sellerId,
     exchangePoint: EXCHANGE_POINT,
     shopItems: ["Tomatoes"],
+    shopItemRecords: [{
+      id: `shop-item:${tag}`,
+      storeId,
+      dictionaryId: entry.id,
+      name: entry.name,
+      normalizedName: entry.normalizedName,
+      active: true,
+      createdAt: now,
+      updatedAt: now,
+    }],
     joinedAt: now,
   });
   const listing: SellerListingSnapshot = {
@@ -92,7 +104,7 @@ async function seedCart(tag: string) {
     activeProductId: null,
     content: { description: "Finalization Listing archive" },
     media: [{ ref: `listings/${tag}/cover` }],
-    productTemplate: { shopItem: "Tomatoes", quantity: 2, unit: "kg" },
+    productTemplate: { shopItem: "Tomatoes", shopItemDictionaryId: entry.id, quantity: 2, unit: "kg" },
     createdAt: now,
     updatedAt: now,
   };
@@ -106,6 +118,7 @@ async function seedCart(tag: string) {
     storeId,
     sellerParticipantId: sellerId,
     shopItem: "Tomatoes",
+    shopItemDictionaryId: entry.id,
     quantity: 2,
     unit: "kg",
     priceKobo: 165_000,

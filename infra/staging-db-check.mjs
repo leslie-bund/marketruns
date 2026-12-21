@@ -7,7 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 
-const REQUIRED_MIGRATIONS = ["0024_loose_gauntlet", "0025_adr_foundation", "0029_expired_settlement_mode", "0030_runner_referral_codes", "0031_identity_submission_integrity", "0032_biometric_diagnostic_sessions"];
+const REQUIRED_MIGRATIONS = ["0024_loose_gauntlet", "0025_adr_foundation", "0029_expired_settlement_mode", "0030_runner_referral_codes", "0031_identity_submission_integrity", "0032_biometric_diagnostic_sessions", "0034_shop_item_dictionary"];
 export const REQUIRED_TABLES = [
   { migration: "0018", name: "payment_refund_resolutions" },
   { migration: "0019", name: "archive_queue_messages" },
@@ -26,6 +26,7 @@ export const REQUIRED_TABLES = [
   { migration: "0030", name: "runner_referral_codes" },
   { migration: "0031", name: "face_auth_jobs" },
   { migration: "0032", name: "biometric_diagnostic_sessions" },
+  { migration: "0034", name: "shop_item_dictionary" },
 ];
 export const REQUIRED_COLUMNS = [
   { migration: "0020", table: "archived_products", name: "seller_participant_id" },
@@ -46,6 +47,8 @@ export const REQUIRED_COLUMNS = [
   { migration: "0027", table: "muster_assignments", name: "market_id" },
   ...["code", "runner_id", "issued_at"].map((name) => ({ migration: "0030", table: "runner_referral_codes", name })),
   { migration: "0031", table: "face_auth_jobs", name: "provider_user_id" },
+  { migration: "0034", table: "shop_item_dictionary", name: "normalized_name" },
+  { migration: "0034", table: "shop_items", name: "dictionary_id" },
 ];
 export const REQUIRED_CONSTRAINTS = [
   { migration: "0024", table: "identity_participants", name: "identity_participants_kyc_status_valid" },
@@ -107,6 +110,7 @@ export const REQUIRED_UNIQUE_INDEXES = [
   { migration: "0030", table: "runner_referral_codes", name: "runner_referral_codes_pkey", columns: ["code"] },
   { migration: "0030", table: "runner_referral_codes", name: "runner_referral_code_runner_unique", columns: ["runner_id"] },
   { migration: "0031", table: "face_auth_jobs", name: "face_auth_jobs_one_pending_participant", columns: ["participant_id"], predicateIncludes: "status = 'pending'" },
+  { migration: "0034", table: "shop_item_dictionary", name: "shop_item_dictionary_normalized_name_unique", columns: ["normalized_name"] },
 ];
 
 export function loadExpectedMigrations(root) {

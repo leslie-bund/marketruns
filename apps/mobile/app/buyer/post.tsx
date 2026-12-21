@@ -3,11 +3,11 @@ import { router } from "expo-router";
 import { Alert, Pressable, Text, View } from "react-native";
 import { listVocabulary, postIntent, useActiveMarket, usePoll } from "../../src/api";
 import { CaptureMediaInput, type CaptureMediaValue } from "../../src/features/capture-media";
-import { Button, ComboBox, Field, KeyValue, Label, Page, Section, colors } from "../../src/ui";
+import { Button, ComboBox, Field, KeyValue, Label, Page, Section, colors, s } from "../../src/ui";
 
 interface IntentDraft {
   key: string;
-  item: string;
+  dictionaryId: string;
   qty: string;
   unit: string;
   min: string;
@@ -19,7 +19,7 @@ interface IntentDraft {
 let draftSequence = 0;
 function emptyDraft(): IntentDraft {
   draftSequence += 1;
-  return { key: `draft-${draftSequence}`, item: "", qty: "1", unit: "items", min: "", max: "", note: "", media: { photo: null, video: null } };
+  return { key: `draft-${draftSequence}`, dictionaryId: "", qty: "1", unit: "items", min: "", max: "", note: "", media: { photo: null, video: null } };
 }
 
 export default function PostIntent() {
@@ -38,7 +38,7 @@ export default function PostIntent() {
       const quantity = Number(draft.qty);
       const min = Number(draft.min);
       const max = Number(draft.max);
-      return draft.item.trim() && Number.isFinite(quantity) && quantity > 0 && Number.isFinite(min) && min >= 0 && Number.isFinite(max) && max >= min;
+      return draft.dictionaryId && Number.isFinite(quantity) && quantity > 0 && Number.isFinite(min) && min >= 0 && Number.isFinite(max) && max >= min;
     });
     if (!valid || drafts.length === 0) {
       Alert.alert("Check your shopping list", "Every item needs a name, positive quantity, and valid price band.");
@@ -47,7 +47,7 @@ export default function PostIntent() {
     setBusy(true);
     try {
       const results = await Promise.allSettled(drafts.map((draft) => postIntent({
-        shopItem: draft.item.trim(),
+        shopItemDictionaryId: draft.dictionaryId,
         quantity: Number(draft.qty),
         unit: draft.unit.trim() || "items",
         priceBand: { minKobo: Math.round(Number(draft.min) * 100), maxKobo: Math.round(Number(draft.max) * 100) },
@@ -80,12 +80,14 @@ export default function PostIntent() {
       <KeyValue label="Market" value={market} />
       <KeyValue label="Expiry" value="30 minutes after posting" />
       {drafts.map((draft, index) => <Section key={draft.key} title={`Item ${index + 1}`} action={drafts.length > 1 ? <Pressable onPress={() => setDrafts((current) => current.filter((entry) => entry.key !== draft.key))}><Text style={{ color: colors.orange, fontWeight: "700" }}>Remove</Text></Pressable> : undefined}>
-        {vocabulary.data && vocabulary.data.length > 0 ? <>
-          <Label>Shop Item</Label>
-          <ComboBox value={draft.item} options={vocabulary.data.map((item) => ({ value: item, label: item }))} placeholder="Choose a Shop Item" onChange={(item) => update(draft.key, { item })} />
-        </> : null}
-        <Label>{vocabulary.data && vocabulary.data.length > 0 ? "Custom Shop Item" : "Shop Item"}</Label>
-        <Field value={draft.item} onChangeText={(item) => update(draft.key, { item })} placeholder="Item name" />
+        <Label>Shop Item</Label>
+        <ComboBox
+          value={draft.dictionaryId}
+          options={(vocabulary.data ?? []).map((entry) => ({ value: entry.id, label: entry.name }))}
+          placeholder="Search and select a Shop Item"
+          onChange={(dictionaryId) => update(draft.key, { dictionaryId })}
+        />
+        {vocabulary.data?.length === 0 ? <Text style={s.muted}>No clearance-eligible Shop Items are available in this Market.</Text> : null}
         <View style={{ flexDirection: "row", gap: 10 }}>
           <View style={{ flex: 1 }}><Label>Quantity</Label><Field value={draft.qty} onChangeText={(qty) => update(draft.key, { qty })} keyboardType="number-pad" /></View>
           <View style={{ flex: 1 }}><Label>Unit</Label><Field value={draft.unit} onChangeText={(unit) => update(draft.key, { unit })} placeholder="items" /></View>

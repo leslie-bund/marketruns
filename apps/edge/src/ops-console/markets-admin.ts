@@ -1,11 +1,10 @@
 import { z } from "zod";
 import { Hono } from "hono";
 import type { Context } from "hono";
-import { StoreSchema } from "@market-runs/proto";
 import type { Env } from "../config/env.js";
 import { addMarketToIndex, isKnownMarket, listMarketIds, syncMarketGeofence } from "../config/markets.js";
 import { errorResponse, jsonResponse } from "../do/runtime/index.js";
-import { MarketConfigSchema, ModerateVocabularyRequestSchema, ModerateVocabularyResponseSchema } from "../do/schemas.js";
+import { MarketConfigSchema } from "../do/schemas.js";
 import { internalPost } from "../do/transport.js";
 import { correlationHeaders } from "../app/middleware/request-id.js";
 
@@ -89,68 +88,6 @@ export function marketsAdminRoutes(): Hono<{ Bindings: Env }> {
     return jsonResponse({ market: { id: market }, config: written });
   });
 
-  /**
-   * Vocabulary moderation (ADR-0006 — the platform curates normalization and
-   * synonyms, not a canon). GET gives the per-store breakdown moderation
-   * needs (which store lists which items); POST forwards a validated
-   * remove/rename to the MarketDO's own write path.
-   */
-  app.get("/markets/:market/vocabulary", async (c) => {
-    const market = decodeURIComponent(c.req.param("market"));
-    const ids = await listMarketIds(c.env);
-    const known = isKnownMarket(ids, market);
-    const stub = c.env.MARKET_DO.get(c.env.MARKET_DO.idFromName(market));
-    const response = await stub.fetch(new Request("http://do/stores", { headers: correlationHeaders(c) }));
-    if (!response.ok) {
-      return errorResponse(502, "market-stores-unreadable", `MarketDO refused the stores read (${response.status})`);
-    }
-    const parsed = z.object({ stores: z.array(StoreSchema) }).safeParse(await response.json());
-    if (!parsed.success) {
-      return errorResponse(502, "bad-internal-response", "MarketDO stores read returned an unexpected shape", {
-        issues: parsed.error.issues,
-      });
-    }
-    if (!known && parsed.data.stores.length === 0) {
-      return errorResponse(404, "unknown-market", `market ${market} is not a known zone`);
-    }
-    const stores = parsed.data.stores.map((store) => ({ id: store.id, name: store.name, shopItems: store.shopItems }));
-    const vocabulary = [...new Set(stores.flatMap((store) => store.shopItems))].sort((a, b) => a.localeCompare(b));
-    return jsonResponse({ market, vocabulary, stores });
-  });
-
-  app.post("/markets/:market/vocabulary", async (c) => {
-    const market = decodeURIComponent(c.req.param("market"));
-    let raw: unknown;
-    try {
-      raw = await c.req.json();
-    } catch {
-      return errorResponse(400, "invalid-body", "request body is not valid JSON");
-    }
-    const parsed = ModerateVocabularyRequestSchema.safeParse(raw);
-    if (!parsed.success) {
-      return errorResponse(400, "invalid-body", "request body failed vocabulary-moderation validation", {
-        issues: parsed.error.issues,
-      });
-    }
-    const ids = await listMarketIds(c.env);
-    if (!isKnownMarket(ids, market)) {
-      return errorResponse(404, "unknown-market", `market ${market} is not a known zone`);
-    }
-    const stub = c.env.MARKET_DO.get(c.env.MARKET_DO.idFromName(market));
-    const response = await stub.fetch(internalPost("/moderate-vocabulary", parsed.data, correlationHeaders(c)));
-    if (!response.ok) {
-      return errorResponse(502, "market-moderation-rejected", `MarketDO refused the moderation write (${response.status})`, {
-        detail: await response.text(),
-      });
-    }
-    const moderated = ModerateVocabularyResponseSchema.safeParse(await response.json());
-    if (!moderated.success) {
-      return errorResponse(502, "bad-internal-response", "MarketDO moderation write returned an unexpected shape", {
-        issues: moderated.error.issues,
-      });
-    }
-    return jsonResponse({ market, ...moderated.data });
-  });
 
   return app;
 }

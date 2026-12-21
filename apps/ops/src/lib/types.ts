@@ -389,9 +389,23 @@ export interface RecoveryItem {
   actions: RecoveryAction[];
 }
 
+export interface ShopItemDictionaryEntry {
+  id: string;
+  name: string;
+  normalizedName: string;
+  active: boolean;
+  mergedIntoId?: string | null;
+  createdBy: string;
+  createdAt: number;
+  updatedAt: number;
+  reviewedBy?: string | null;
+  reviewedAt?: number | null;
+}
+
 export interface ShopItem {
   id: string;
   storeId: string;
+  dictionaryId: string;
   name: string;
   normalizedName?: string;
   attributes?: Record<string, unknown>;

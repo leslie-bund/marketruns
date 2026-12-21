@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { HANDOFF_AUTO_CONFIRM_MS, INTENT_TTL_MS } from "@market-runs/domain";
 import { DeliveryCodeSchema, IntentExpiredSchema } from "@market-runs/proto";
 import { STATE_KEY } from "../src/do/state.js";
-import { bindings, internalPost, marketStub, productStub, readJson, runStub, shiftTime } from "./helpers.js";
+import { bindings, ensureTestDictionaryStore, internalPost, marketStub, productStub, readJson, runStub, shiftTime } from "./helpers.js";
 import {
   BASE,
   RUNNER,
@@ -83,12 +83,13 @@ describe("product and ops evidence reads", () => {
     const intentId = "intent-product-evidence";
     const bytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 9, 8, 7]);
     const uploaded = await upload(bytes, identity(SELLER, "seller"));
+    const entry = await ensureTestDictionaryStore(market);
     expect((await postJson("/command", {
-      type: "intent.posted", intentId, shopItem: "Tomatoes", quantity: 2, unit: "kg",
+      type: "intent.posted", intentId, shopItemDictionaryId: entry.id, quantity: 2, unit: "kg",
       priceBand: { minKobo: 120_000, maxKobo: 180_000 }, market,
     }, identity(buyerId, "buyer"))).status).toBe(200);
     expect((await postJson(`/markets/${market}/offers`, {
-      productId, intentId, market, shopItem: "Tomatoes", quantity: 2, unit: "kg",
+      productId, intentId, market, shopItem: "Tomatoes", shopItemDictionaryId: entry.id, quantity: 2, unit: "kg",
       priceKobo: 165_000, sellerName: "Amina's Fresh Store", sellerParticipantId: SELLER,
       exchangePoint: `${market} Market, Stall B14`, photoCaptureRef: uploaded.ref,
     })).status).toBe(200);
@@ -135,12 +136,13 @@ describe("product and ops evidence reads", () => {
     }));
     expect(tooLong.status).toBe(400);
 
+    const entry = await ensureTestDictionaryStore(market);
     expect((await postJson("/command", {
-      type: "intent.posted", intentId, shopItem: "Tomatoes", quantity: 1, unit: "kg",
+      type: "intent.posted", intentId, shopItemDictionaryId: entry.id, quantity: 1, unit: "kg",
       priceBand: { minKobo: 100_000, maxKobo: 200_000 }, market,
     }, identity(buyerId, "buyer"))).status).toBe(200);
     expect((await postJson(`/markets/${market}/offers`, {
-      productId, intentId, market, shopItem: "Tomatoes", quantity: 1, unit: "kg",
+      productId, intentId, market, shopItem: "Tomatoes", shopItemDictionaryId: entry.id, quantity: 1, unit: "kg",
       priceKobo: 150_000, sellerName: "Amina's Fresh Store", sellerParticipantId: SELLER,
       exchangePoint: `${market} Market, Stall B14`, photoCaptureRef: photo.ref, videoCaptureRef: video.ref,
     })).status).toBe(200);
@@ -159,13 +161,14 @@ describe("buyer intent media", () => {
     const intentId = "intent-intent-media";
     const bytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 4, 5, 6]);
     const uploaded = await upload(bytes, identity(buyerId, "buyer"), undefined, "intent");
+    const entry = await ensureTestDictionaryStore(market);
     expect(String(uploaded.ref)).toContain("r2://archive/intents/captures/");
     expect((await postJson("/command", {
       type: "store.registered", storeId: "store:intent-media", market, name: "Intent Media Store",
-      sellerParticipantId: SELLER, exchangePoint: `${market} Market, Stall B14`, shopItems: ["Tomatoes"],
+      sellerParticipantId: SELLER, exchangePoint: `${market} Market, Stall B14`, shopItemDictionaryIds: [entry.id],
     }, identity(SELLER, "seller"))).status).toBe(200);
     expect((await postJson("/command", {
-      type: "intent.posted", intentId, shopItem: "Tomatoes", quantity: 2, unit: "kg",
+      type: "intent.posted", intentId, shopItemDictionaryId: entry.id, quantity: 2, unit: "kg",
       priceBand: { minKobo: 120_000, maxKobo: 180_000 }, market, photoCaptureRef: uploaded.ref,
     }, identity(buyerId, "buyer"))).status).toBe(200);
 

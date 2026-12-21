@@ -5,9 +5,11 @@ import type { LocationFix, PickupLocation } from "@market-runs/proto";
 import {
   addShopItem,
   deactivateShopItem,
+  ensureShopItemDictionaryEntry,
   getDeviceLocationFix,
   getOwnedStore,
   listReservedGoodsClearances,
+  listShopItemDictionary,
   listShopItems,
   listStoreRevisions,
   locationFromFix,
@@ -19,12 +21,13 @@ import {
   usePoll,
 } from "../../src/api";
 import { GovernanceEvidenceInput } from "../../src/features/seller/governance-evidence";
-import { Button, Card, Field, KeyValue, Label, Page, Pill, Section, colors, s } from "../../src/ui";
+import { Button, Card, ComboBox, Field, KeyValue, Label, Page, Pill, Section, colors, s } from "../../src/ui";
 
 export default function StoreManager() {
   const market = useActiveMarket();
   const { store } = useActiveStore();
   const [itemName, setItemName] = useState("");
+  const [dictionaryId, setDictionaryId] = useState("");
   const [name, setName] = useState(store?.name ?? "");
   const [address, setAddress] = useState(store?.pickupLocation?.address ?? store?.exchangePoint ?? "");
   const [instructions, setInstructions] = useState(store?.pickupLocation?.instructions ?? "");
@@ -41,10 +44,10 @@ export default function StoreManager() {
 
   const data = usePoll(async () => {
     if (!store) return null;
-    const [items, revisions, clearances] = await Promise.all([
-      listShopItems(market), listStoreRevisions(market), listReservedGoodsClearances(market),
+    const [items, revisions, clearances, dictionary] = await Promise.all([
+      listShopItems(market), listStoreRevisions(market), listReservedGoodsClearances(market), listShopItemDictionary(market),
     ]);
-    return { items, revisions, clearances };
+    return { items, revisions, clearances, dictionary };
   }, 15000);
 
   if (!store) return <Page title="Store"><Card><Text style={s.body}>Create a Store before managing its profile.</Text></Card><Button title="Create Store" onPress={() => router.replace("/seller/join")} /></Page>;
@@ -85,17 +88,30 @@ export default function StoreManager() {
   }, "Revision not submitted");
 
   const pending = data.data?.revisions.find((revision) => revision.status === "pending") ?? store.pendingRevision;
-  const records = data.data?.items ?? store.shopItemRecords ?? store.shopItems.map((item, index) => ({
-    id: `legacy:${index}`, storeId: store.id, name: item, normalizedName: item.toLowerCase(), active: true, createdAt: store.joinedAt, updatedAt: store.joinedAt,
-  }));
+  const records = data.data?.items ?? store.shopItemRecords;
+  const dictionaryOptions = (data.data?.dictionary ?? []).filter((entry) =>
+    !records.some((item) => item.dictionaryId === entry.id && item.active));
 
   return (
     <Page title="Manage Store">
       <Section title="Shop Items">
+        <ComboBox
+          value={dictionaryId}
+          options={dictionaryOptions.map((entry) => ({ value: entry.id, label: entry.name }))}
+          placeholder="Search the global Shop Item dictionary"
+          onChange={setDictionaryId}
+        />
+        <Button title={busy ? "Saving…" : "Add selected"} disabled={busy || !dictionaryId} onPress={() => void run(async () => {
+          await addShopItem(market, dictionaryId);
+          setDictionaryId("");
+          await refreshStore();
+        }, "Shop Item not saved")} />
+        <Label>New global Shop Item name</Label>
         <View style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
-          <View style={{ flex: 1 }}><Field value={itemName} onChangeText={setItemName} placeholder="Shop Item name" /></View>
-          <Button title={busy ? "Saving…" : "Add"} disabled={busy || !itemName.trim()} onPress={() => void run(async () => {
-            await addShopItem(market, itemName.trim());
+          <View style={{ flex: 1 }}><Field value={itemName} onChangeText={setItemName} placeholder="Create a dictionary entry" /></View>
+          <Button title={busy ? "Saving…" : "Create & add"} disabled={busy || !itemName.trim()} onPress={() => void run(async () => {
+            const entry = await ensureShopItemDictionaryEntry(market, itemName.trim());
+            await addShopItem(market, entry.id);
             setItemName("");
             await refreshStore();
           }, "Shop Item not saved")} />
@@ -106,12 +122,8 @@ export default function StoreManager() {
             <Pill active={item.active}>{item.active ? "ACTIVE" : "INACTIVE"}</Pill>
           </View>
           {item.active ? <Button title="Deactivate" secondary danger disabled={busy} onPress={() => {
-            if (item.id.startsWith("legacy:")) {
-              Alert.alert("Store refresh required", "Reopen Store management after the item registry loads.");
-              return;
-            }
             void run(async () => { await deactivateShopItem(market, item.id); await refreshStore(); }, "Shop Item not deactivated");
-          }} /> : <Button title="Reactivate" secondary disabled={busy} onPress={() => void run(async () => { await addShopItem(market, item.name); await refreshStore(); }, "Shop Item not reactivated")} />}
+          }} /> : <Button title="Reactivate" secondary disabled={busy} onPress={() => void run(async () => { await addShopItem(market, item.dictionaryId); await refreshStore(); }, "Shop Item not reactivated")} />}
         </Card>)}
         {records.length === 0 ? <Text style={s.muted}>No Shop Items. The Store remains registered but receives no Intents.</Text> : null}
       </Section>

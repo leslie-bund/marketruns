@@ -9,7 +9,7 @@ import { STATE_KEY } from "../src/do/state.js";
 import { internalPost } from "../src/do/transport.js";
 import { PostgresCoreRegistry } from "../src/registry/postgres.js";
 import { canTransact, preverifiedTransactionsAllowed } from "../src/registry/index.js";
-import { bindings, marketStub, readJson } from "./helpers.js";
+import { bindings, ensureTestDictionaryStore, marketStub, readJson } from "./helpers.js";
 
 const BASE = "http://edge";
 const SESSION_SECRET = "deployed-identity-session-secret-at-least-32-chars";
@@ -135,11 +135,12 @@ describe("deployed staging preverified transactions", () => {
     expect(preverifiedTransactionsAllowed({ EDGE_ENV: "staging", ALLOW_HEADER_AUTH: "false" })).toBe(true);
 
     const token = await bearer(participantId);
+    const entry = await ensureTestDictionaryStore("Balogun");
     const intent = await postJson("/command", {
       type: "intent.posted",
       intentId: "intent-staging-preverified",
       market: "Balogun",
-      shopItem: "Tomatoes",
+      shopItemDictionaryId: entry.id,
       quantity: 2,
       unit: "kg",
       priceBand: { minKobo: 120_000, maxKobo: 180_000 },
@@ -204,8 +205,9 @@ describe("deployed staging preverified transactions", () => {
     const members = await readJson(await marketStub("Balogun").fetch(new Request("http://do/members")));
     expect((members.members as Array<{ participantId: string }>).some((member) => member.participantId === participantId)).toBe(false);
 
+    const entry = await ensureTestDictionaryStore("Balogun");
     const intent = await postJson("/command", {
-      type: "intent.posted", intentId: "intent-production-pending", market: "Balogun", shopItem: "Tomatoes",
+      type: "intent.posted", intentId: "intent-production-pending", market: "Balogun", shopItemDictionaryId: entry.id,
       quantity: 1, unit: "kg", priceBand: { minKobo: 100_000, maxKobo: 150_000 },
     }, deployedEnv({ EDGE_ENV: "production" }), { authorization: `Bearer ${await bearer(participantId)}` });
     expect(intent.status).toBe(403);

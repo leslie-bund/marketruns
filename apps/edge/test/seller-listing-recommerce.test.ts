@@ -2,6 +2,7 @@ import { runDurableObjectAlarm } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ProductOfferedSchema, ProductRetiredSchema, type PackagingSnapshot, type SellerListingSnapshot } from "@market-runs/proto";
 import { coreRegistry } from "../src/registry/index.js";
+import { ensureShopItemDictionaryEntry } from "../src/app/shop-item-dictionary.js";
 import {
   acceptProduct,
   bindings,
@@ -40,6 +41,7 @@ async function seedListing(tag: string, fulfillment: "runner-pickup" | "seller-s
   const sellerListingId = `listing:${tag}`;
   const intentId = `intent-${tag}-original`;
   const now = Date.now();
+  const entry = await ensureShopItemDictionaryEntry(coreRegistry(bindings), "Tomatoes", "test:dictionary", now);
   const listing: SellerListingSnapshot = {
     id: sellerListingId,
     sellerId: `seller:${tag}`,
@@ -52,14 +54,14 @@ async function seedListing(tag: string, fulfillment: "runner-pickup" | "seller-s
     state: "active",
     content: { description: "One indivisible two-kilogram sale unit" },
     media: [{ ref: `listings/${tag}/cover` }],
-    productTemplate: { shopItem: "Tomatoes", quantity: 2, unit: "kg" },
+    productTemplate: { shopItem: "Tomatoes", shopItemDictionaryId: entry.id, quantity: 2, unit: "kg" },
     createdAt: now,
     updatedAt: now,
   };
   await coreRegistry(bindings).saveSellerListing(listing);
   expect((await setMarketConfig(market, { closeAt: now + 8 * 60 * 60 * 1000 })).status).toBe(200);
   expect((await postIntent(intentId, market, buyerId)).status).toBe(200);
-  return { market, buyerId, sellerListingId, intentId, listing };
+  return { market, buyerId, sellerListingId, intentId, listing, entry };
 }
 
 async function offerListed(
@@ -74,6 +76,7 @@ async function offerListed(
     market: fixture.market,
     sellerListingId: fixture.sellerListingId,
     shopItem: "Tomatoes",
+    shopItemDictionaryId: fixture.entry.id,
     quantity: 2,
     unit: "kg",
     priceKobo: 165_000,

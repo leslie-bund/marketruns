@@ -42,9 +42,24 @@ export const StoreRevisionSchema = z.object({
 });
 export type StoreRevision = z.infer<typeof StoreRevisionSchema>;
 
+export const ShopItemDictionaryEntrySchema = z.object({
+  id: z.string().min(1),
+  name: z.string().trim().min(1).max(200),
+  normalizedName: z.string().trim().min(1).max(200),
+  active: z.boolean(),
+  mergedIntoId: z.string().min(1).nullable().optional(),
+  createdBy: z.string().min(1),
+  createdAt: TimestampSchema,
+  updatedAt: TimestampSchema,
+  reviewedBy: z.string().min(1).nullable().optional(),
+  reviewedAt: TimestampSchema.nullable().optional(),
+});
+export type ShopItemDictionaryEntry = z.infer<typeof ShopItemDictionaryEntrySchema>;
+
 export const ShopItemRecordSchema = z.object({
   id: z.string().min(1),
   storeId: z.string().min(1),
+  dictionaryId: z.string().min(1),
   name: z.string().trim().min(1).max(200),
   normalizedName: z.string().trim().min(1).max(200),
   active: z.boolean(),

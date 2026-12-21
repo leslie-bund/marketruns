@@ -50,7 +50,7 @@ export function useSellerProducts(storeName: string | undefined, intervalMs = 40
   refresh: () => void;
 } {
   const { store } = useActiveStore();
-  const shopItems = store?.shopItems ?? null;
+  const shopItems = store?.shopItemRecords.filter((item) => item.active).map((item) => item.dictionaryId) ?? null;
   const { data, refresh, error } = usePoll(async () => {
     if (!storeName || !shopItems || shopItems.length === 0) return [] as Product[];
     const entries = await discoverIntentsForItems(shopItems, store?.id);
@@ -89,7 +89,7 @@ export function sellerTripBadge(run: Run | null, store: Store | null): number {
 }
 
 export function useSellerBadges(store: Store | null): { demand: number; threads: number; trip: number } {
-  const intents = useOpenIntents(store?.shopItems ?? null, store?.id);
+  const intents = useOpenIntents(store?.shopItemRecords.filter((item) => item.active).map((item) => item.dictionaryId) ?? null, store?.id);
   const mine = useSellerProducts(store?.name);
   const run = useSellerRun(store);
 

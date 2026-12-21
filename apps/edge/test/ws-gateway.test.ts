@@ -1,5 +1,6 @@
 import { SELF } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
+import { ensureTestDictionaryStore } from "./helpers.js";
 
 /**
  * The WebSocket gateway rides the same Hono routes as everything else: an
@@ -23,13 +24,14 @@ describe("WebSocket gateway through the Hono app", () => {
 
     // A client command through the same app reaches the socket attached to
     // the market scope.
+    const entry = await ensureTestDictionaryStore("wsg");
     const posted = await SELF.fetch(new Request("http://edge/command", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
         type: "intent.posted",
         intentId: "wsg-intent-1",
-        shopItem: "Tomatoes",
+        shopItemDictionaryId: entry.id,
         quantity: 2,
         unit: "kg",
         priceBand: { minKobo: 120_000, maxKobo: 180_000 },
