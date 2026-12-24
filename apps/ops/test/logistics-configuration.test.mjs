@@ -115,7 +115,7 @@ test("Seller Penalty review posts exact evidence and parses the separate ledger"
 test("configuration forms expose leg-specific fields and disable non-authorized roles", async () => {
   const panel = (await server.ssrLoadModule("/src/components/logistics/OperationalConfigurationPanel.tsx")).default;
   const html = renderToStaticMarkup(createElement(panel, {
-    markets: [], facilities: [], canManage: false, canFinance: false, busy: false,
+    markets: [], facilities: [], discrepancies: [], canManage: false, canFinance: false, busy: false,
     categoryCount: 0, contractCount: 0, penaltyCount: 0,
     onSaveBagCategory: async () => {}, onSaveRunnerContract: async () => {}, onSavePoint: async () => {},
     onSaveRoute: async () => {}, onReviewSellerPenalty: async () => {},
@@ -125,8 +125,17 @@ test("configuration forms expose leg-specific fields and disable non-authorized 
   assert.match(html, /Save Runner Contract/);
   assert.match(html, /Record Seller Penalty/);
   assert.match(html, /never deducts Settlement/);
+  assert.match(html, /Runner Participant<select/);
+  assert.match(html, /Seller Participant<select/);
+  assert.match(html, /Market<select/);
+  assert.match(html, /Packaging discrepancy \(optional\)<select/);
+  assert.doesNotMatch(html, /Bag Category id|Contract id|Runner Participant id|Point id|Directed Route id|Review id|Seller Participant id|Market id/);
   assert.equal((html.match(/<button[^>]*disabled=""/g) ?? []).length, 5);
-  const source = await readFile(new URL("../src/pages/LogisticsPage.tsx", import.meta.url), "utf8");
+  const [source, styles] = await Promise.all([
+    readFile(new URL("../src/pages/LogisticsPage.tsx", import.meta.url), "utf8"),
+    readFile(new URL("../src/pages/LogisticsPage.css", import.meta.url), "utf8"),
+  ]);
+  assert.match(styles, /\.record-panel > \.form-stack \{ padding: 18px; \}/);
   assert.match(source, /id: "configuration"/);
   assert.match(source, /canManage=\{user\.role === "admin"\}/);
   assert.match(source, /await saveBagCategoryConfiguration\(value\)/);

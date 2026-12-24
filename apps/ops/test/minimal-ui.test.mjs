@@ -103,7 +103,7 @@ test("login omits the staff-only tagline and secondary access prose", () => {
   assert.doesNotMatch(html, /Staff access only|login-access/);
 });
 
-test("the dedicated dictionary page includes global curation and Reserved Goods", () => {
+test("the dedicated dictionary page includes global curation and Reserved Goods", async () => {
   const html = renderToStaticMarkup(createElement(
     MemoryRouter,
     null,
@@ -116,6 +116,16 @@ test("the dedicated dictionary page includes global curation and Reserved Goods"
   assert.match(html, /Global Shop Item dictionary/);
   assert.match(html, /Reserved Goods/);
   assert.match(html, /new seller entries awaiting review/);
+  const [vocabulary, reservedGoods] = await Promise.all([
+    readFile(new URL("../src/components/VocabularyPanel.tsx", import.meta.url), "utf8"),
+    readFile(new URL("../src/components/ReservedGoodsPanel.tsx", import.meta.url), "utf8"),
+  ]);
+  assert.match(vocabulary, /<SearchField/);
+  assert.match(vocabulary, /<Pager/);
+  assert.match(vocabulary, /includesQuery\(\[entry\.id, entry\.name, entry\.normalizedName\], query\)/);
+  assert.match(reservedGoods, /Global Shop Item<select/);
+  assert.match(reservedGoods, /createReservedGoodsMapping\(\{ reservedGoodsId, dictionaryId \}\)/);
+  assert.doesNotMatch(reservedGoods, /Shop Item name or alias/);
 });
 
 test("biometric diagnostics requires a manual participant id and explicit consent", () => {
@@ -324,6 +334,7 @@ test("dictionary and Store item APIs use stable ids and exact review payloads", 
     await opsApi.createShopItemDictionaryEntry("Rice");
     await opsApi.updateShopItemDictionaryEntry("dictionary:rice", { reviewed: true });
     await opsApi.createShopItem("store:one", { dictionaryId: "dictionary:rice", active: true });
+    await opsApi.createReservedGoodsMapping({ reservedGoodsId: "reserved:one", dictionaryId: "dictionary:rice" });
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -331,6 +342,7 @@ test("dictionary and Store item APIs use stable ids and exact review payloads", 
     { path: "/ops/api/admin/shop-item-dictionary", body: { name: "Rice" } },
     { path: "/ops/api/admin/shop-item-dictionary/dictionary%3Arice", body: { reviewed: true } },
     { path: "/ops/api/stores/store%3Aone/items", body: { dictionaryId: "dictionary:rice", active: true } },
+    { path: "/ops/api/admin/reserved-goods-mappings", body: { reservedGoodsId: "reserved:one", dictionaryId: "dictionary:rice" } },
   ]);
 });
 

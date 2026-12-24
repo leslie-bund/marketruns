@@ -18,7 +18,8 @@ export default function DirectedRouteConfigurationForm({ facilities, disabled, o
   disabled: boolean;
   onSubmit: (value: DirectedRouteConfiguration) => Promise<void>;
 }) {
-  const { value, update } = useConfigurationForm({ id: "", version: 1, originPointId: "", destinationPointId: "", distanceMeters: 0, durationMs: 0, geometry: "" });
+  const { value, update } = useConfigurationForm({ version: 1, originPointId: "", destinationPointId: "", distanceMeters: 0, durationMs: 0, geometry: "" });
+  const [id] = useState(() => `route:${crypto.randomUUID()}`);
   const [error, setError] = useState("");
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -38,12 +39,12 @@ export default function DirectedRouteConfigurationForm({ facilities, disabled, o
         throw new Error("OSRM geometry must start at the origin and end at the destination coordinates.");
       }
       await onSubmit({
-        id: value.id.trim(), version: value.version, leg: "second-mile",
+        id, version: value.version, leg: "second-mile",
         originPointId: origin.id, destinationPointId: destination.id, geometry,
         distanceMeters: value.distanceMeters, durationMs: value.durationMs,
         stops: [
-          { id: `stop:${value.id.trim()}:1`, sequence: 1, kind: origin.kind, pointId: origin.id, location: origin.location },
-          { id: `stop:${value.id.trim()}:2`, sequence: 2, kind: destination.kind, pointId: destination.id, location: destination.location },
+          { id: `stop:${id}:1`, sequence: 1, kind: origin.kind, pointId: origin.id, location: origin.location },
+          { id: `stop:${id}:2`, sequence: 2, kind: destination.kind, pointId: destination.id, location: destination.location },
         ],
         active: true, marketIds,
       });
@@ -53,10 +54,7 @@ export default function DirectedRouteConfigurationForm({ facilities, disabled, o
   };
   return <form className="form-stack" onSubmit={(event) => void submit(event)}>
     <p className="muted-copy">Use the geometry, distance, and duration returned by your local OSRM service. This form never creates straight-line quote geometry.</p>
-    <div className="form-grid two">
-      <ConfigurationField label="Directed Route id" required value={value.id} onChange={(event) => update("id", event.target.value)} />
-      <ConfigurationField label="Route version" required type="number" min={1} step={1} value={value.version} onChange={(event) => update("version", Number(event.target.value))} />
-    </div>
+    <ConfigurationField label="Route version" required type="number" min={1} step={1} value={value.version} onChange={(event) => update("version", Number(event.target.value))} />
     <div className="form-grid two">
       <label>Origin Point<select required value={value.originPointId} onChange={(event) => update("originPointId", event.target.value)}><option value="">Choose origin</option>{facilities.map((facility) => <option key={facility.id} value={facility.id}>{facility.name} · {facility.kind}</option>)}</select></label>
       <label>Destination Point<select required value={value.destinationPointId} onChange={(event) => update("destinationPointId", event.target.value)}><option value="">Choose destination</option>{facilities.map((facility) => <option key={facility.id} value={facility.id}>{facility.name} · {facility.kind}</option>)}</select></label>

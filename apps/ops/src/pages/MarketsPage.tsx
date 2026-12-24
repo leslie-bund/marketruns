@@ -1,9 +1,9 @@
 import { useState } from "react";
-import { Clock3, MapPin, Plus, Settings2 } from "lucide-react";
+import { Link } from "react-router";
+import { ArrowRight, Clock3, MapPin, Plus, Settings2 } from "lucide-react";
 import ConfirmDialog from "../components/ConfirmDialog";
 import MarketConfigDialog from "../components/MarketConfigDialog";
 import MarketOnboardingDialog from "../components/MarketOnboardingDialog";
-import MusterPointsPanel from "../components/MusterPointsPanel";
 import TransportPolicyPanel from "../components/TransportPolicyPanel";
 import { ActionNotice, CopyValue, DetailGrid, DetailRow, EmptyState, ErrorState, LoadingState, PageHeader, RefreshButton, SearchField, SelectField, StatusBadge } from "../components/ops";
 import { dateTime, distance, duration, includesQuery, money } from "../lib/format";
@@ -38,7 +38,13 @@ export default function MarketsPage() {
         <TransportPolicyPanel market={selected} canManage={user.role !== "viewer"} />
       </div>}</aside>
     </div>
-    {selected && <MusterPointsPanel market={selected} canManage={user.role !== "viewer"} isAdmin={user.role === "admin"} />}
+    <section className="record-panel">
+      <div className="panel-heading"><div><h2>Network Points</h2><span>Logistics point configuration lives in Logistics</span></div></div>
+      <div className="detail-section">
+        <p className="muted-copy">Sortation and Consolidation Points are mapped, verified, and maintained in one place. Open Logistics and choose <strong>Configuration → Network Points</strong>.</p>
+        <div className="detail-link-list"><Link to="/logistics?tab=configuration">Open Network Points<ArrowRight size={14} /></Link></div>
+      </div>
+    </section>
     {onboarding && <MarketOnboardingDialog onClose={() => setOnboarding(false)} onCreated={(name) => { setOnboarding(false); setSelectedId(name); setNotice(`${name} was onboarded with launch rates and its mapped geofence.`); resource.refresh(); }} />}
     {configuring && selected?.config && <MarketConfigDialog market={selected as OpsMarket & { config: MarketConfig }} onClose={() => setConfiguring(false)} onSaved={() => { setConfiguring(false); setNotice(`${selected.name} configuration was saved and audited.`); resource.refresh(); }} />}
     {toggleActive && selected && <ConfirmDialog destructive={selected.active} title={`${selected.active ? "Deactivate" : "Reactivate"} ${selected.name}?`} description={selected.active ? "The market becomes unavailable for participant activity. Its stores, runs, disputes, settlements, and history are retained." : "The market returns to the active registry using its existing configuration."} confirmLabel={selected.active ? "Deactivate market" : "Reactivate market"} onClose={() => setToggleActive(false)} onConfirm={async () => { await updateMarket(selected.id, { active: !selected.active }); setToggleActive(false); setNotice(`${selected.name} was ${selected.active ? "deactivated" : "reactivated"}.`); resource.refresh(); }} />}
@@ -47,5 +53,5 @@ export default function MarketsPage() {
 
 function MarketConfigSummary({ market }: { market: OpsMarket & { config: MarketConfig } }) {
   const config = market.config;
-  return <section className="detail-section"><div className="detail-section-heading"><h3>Operational configuration</h3>{config.opsConfigured && <StatusBadge status="configured" />}</div><DetailGrid><DetailRow label="Next close">{dateTime(config.closeAt)}</DetailRow><DetailRow label="Checkout gate">{duration(config.estTripMs)} + {duration(config.bufferMs)} buffer</DetailRow><DetailRow label="Center">{config.geo ? `${config.geo.center.latitude.toFixed(6)}, ${config.geo.center.longitude.toFixed(6)}` : "Not configured"}</DetailRow><DetailRow label="Geofence">{distance(config.geo?.radiusMeters)}</DetailRow><DetailRow label="Base floor rate">{money(config.floorRate.baseKobo)}</DetailRow><DetailRow label="Distance / time">{money(config.floorRate.perKilometerKobo)} /km · {money(config.floorRate.perMinuteKobo)} /min</DetailRow><DetailRow label="Floor-rate formula" wide><code>ceil(base + distanceKm × perKm + durationMin × perMinute)</code></DetailRow><DetailRow label="Goods commission">{(config.settlement.goodsCommissionBps / 100).toFixed(2)}%</DetailRow><DetailRow label="Runner delivery margin">{money(config.settlement.deliveryMarginKobo)}</DetailRow><DetailRow label="Exchange points">{config.geo?.exchangePoints.length ?? 0}</DetailRow><DetailRow label="Muster points">{config.geo?.musterPoints.length ?? 0}</DetailRow></DetailGrid></section>;
+  return <section className="detail-section"><div className="detail-section-heading"><h3>Operational configuration</h3>{config.opsConfigured && <StatusBadge status="configured" />}</div><DetailGrid><DetailRow label="Next close">{dateTime(config.closeAt)}</DetailRow><DetailRow label="Checkout gate">{duration(config.estTripMs)} + {duration(config.bufferMs)} buffer</DetailRow><DetailRow label="Center">{config.geo ? `${config.geo.center.latitude.toFixed(6)}, ${config.geo.center.longitude.toFixed(6)}` : "Not configured"}</DetailRow><DetailRow label="Geofence">{distance(config.geo?.radiusMeters)}</DetailRow><DetailRow label="Base floor rate">{money(config.floorRate.baseKobo)}</DetailRow><DetailRow label="Distance / time">{money(config.floorRate.perKilometerKobo)} /km · {money(config.floorRate.perMinuteKobo)} /min</DetailRow><DetailRow label="Floor-rate formula" wide><code>ceil(base + distanceKm × perKm + durationMin × perMinute)</code></DetailRow><DetailRow label="Goods commission">{(config.settlement.goodsCommissionBps / 100).toFixed(2)}%</DetailRow><DetailRow label="Runner delivery margin">{money(config.settlement.deliveryMarginKobo)}</DetailRow><DetailRow label="Exchange points">{config.geo?.exchangePoints.length ?? 0}</DetailRow></DetailGrid></section>;
 }

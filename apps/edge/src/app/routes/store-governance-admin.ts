@@ -428,44 +428,53 @@ export function storeGovernanceAdminRoutes(): Hono<{ Bindings: Env }> {
   });
 
   app.post("/admin/reserved-goods-mappings", async (c) => {
-    const input = await body(c, z.object({ reservedGoodsId: z.string().min(1), name: Name }).strict());
+    const input = await body(c, z.object({ reservedGoodsId: z.string().min(1), dictionaryId: z.string().min(1) }).strict());
     if (input instanceof Response) return input;
     const registry = coreRegistry(c.env);
     if (!(await registry.reservedGoods(input.reservedGoodsId))?.active) return errorResponse(404, "unknown-reserved-goods", "active Reserved Goods class is required");
-    const normalizedName = normalizeShopItemName(input.name);
-    const existing = (await registry.listReservedGoodsMappings(normalizedName)).find((mapping) => mapping.reservedGoodsId === input.reservedGoodsId);
-    if (existing) return jsonResponse({ mapping: existing });
-    const mapping = ReservedGoodsMappingSchema.parse({
-      id: `reserved-goods-mapping:${crypto.randomUUID()}`,
-      reservedGoodsId: input.reservedGoodsId,
-      normalizedName,
-      createdBy: c.get("opsIdentity").id,
-      createdAt: Date.now(),
-    });
-    await registry.saveReservedGoodsMapping(mapping);
-    const failed = await synchronizeStores(c);
-    if (failed) return failed;
-    await audit(c, "reserved-goods-mapping", mapping.id, "created", [], { normalizedName, reservedGoodsId: mapping.reservedGoodsId });
-    return jsonResponse({ mapping }, 201);
+    try {
+      const entry = await resolveShopItemDictionaryEntry(registry, input.dictionaryId);
+      const existing = (await registry.listReservedGoodsMappings(entry.normalizedName)).find((mapping) => mapping.reservedGoodsId === input.reservedGoodsId);
+      if (existing) return jsonResponse({ mapping: existing });
+      const mapping = ReservedGoodsMappingSchema.parse({
+        id: `reserved-goods-mapping:${crypto.randomUUID()}`,
+        reservedGoodsId: input.reservedGoodsId,
+        normalizedName: entry.normalizedName,
+        createdBy: c.get("opsIdentity").id,
+        createdAt: Date.now(),
+      });
+      await registry.saveReservedGoodsMapping(mapping);
+      const failed = await synchronizeStores(c);
+      if (failed) return failed;
+      await audit(c, "reserved-goods-mapping", mapping.id, "created", [], { dictionaryId: entry.id, normalizedName: entry.normalizedName, reservedGoodsId: mapping.reservedGoodsId });
+      return jsonResponse({ mapping }, 201);
+    } catch (error) {
+      return dictionaryFailure(error);
+    }
   });
 
   app.patch("/admin/reserved-goods-mappings/:mappingId", async (c) => {
-    const input = await body(c, z.object({ reservedGoodsId: z.string().min(1).optional(), name: Name.optional() }).strict().refine((value) => Object.keys(value).length > 0));
+    const input = await body(c, z.object({ reservedGoodsId: z.string().min(1).optional(), dictionaryId: z.string().min(1).optional() }).strict().refine((value) => Object.keys(value).length > 0));
     if (input instanceof Response) return input;
     const registry = coreRegistry(c.env);
     const mapping = (await registry.listReservedGoodsMappings()).find((entry) => entry.id === decodeURIComponent(c.req.param("mappingId")));
     if (!mapping) return errorResponse(404, "unknown-reserved-goods-mapping", "Reserved Goods mapping is unknown");
     const reservedGoodsId = input.reservedGoodsId ?? mapping.reservedGoodsId;
     if (!(await registry.reservedGoods(reservedGoodsId))?.active) return errorResponse(404, "unknown-reserved-goods", "active Reserved Goods class is required");
-    const normalizedName = input.name ? normalizeShopItemName(input.name) : mapping.normalizedName;
-    const duplicate = (await registry.listReservedGoodsMappings(normalizedName)).find((entry) => entry.id !== mapping.id && entry.reservedGoodsId === reservedGoodsId);
-    if (duplicate) return errorResponse(409, "reserved-goods-mapping-exists", "class and normalized alias mapping already exists");
-    const updated = { ...mapping, reservedGoodsId, normalizedName };
-    await registry.saveReservedGoodsMapping(updated);
-    const failed = await synchronizeStores(c);
-    if (failed) return failed;
-    await audit(c, "reserved-goods-mapping", mapping.id, "updated", [], { before: mapping, after: updated });
-    return jsonResponse({ mapping: updated });
+    try {
+      const entry = input.dictionaryId ? await resolveShopItemDictionaryEntry(registry, input.dictionaryId) : null;
+      const normalizedName = entry?.normalizedName ?? mapping.normalizedName;
+      const duplicate = (await registry.listReservedGoodsMappings(normalizedName)).find((candidate) => candidate.id !== mapping.id && candidate.reservedGoodsId === reservedGoodsId);
+      if (duplicate) return errorResponse(409, "reserved-goods-mapping-exists", "class and global Shop Item mapping already exists");
+      const updated = { ...mapping, reservedGoodsId, normalizedName };
+      await registry.saveReservedGoodsMapping(updated);
+      const failed = await synchronizeStores(c);
+      if (failed) return failed;
+      await audit(c, "reserved-goods-mapping", mapping.id, "updated", [], { before: mapping, after: updated });
+      return jsonResponse({ mapping: updated });
+    } catch (error) {
+      return dictionaryFailure(error);
+    }
   });
 
   app.delete("/admin/reserved-goods-mappings/:mappingId", async (c) => {

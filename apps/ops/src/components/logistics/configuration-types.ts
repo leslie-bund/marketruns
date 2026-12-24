@@ -1,5 +1,19 @@
 import type { LogisticsLegKind, RunnerChannel } from "./types";
 
+export interface SellerOption {
+  id: string;
+  storeId: string;
+  storeName: string;
+  marketId: string;
+}
+
+export interface RunnerOption {
+  id: string;
+  poolId: string;
+  poolName: string;
+  marketId: string;
+}
+
 export interface BagCategoryConfiguration {
   id: string;
   version: number;

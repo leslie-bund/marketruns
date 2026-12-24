@@ -390,13 +390,16 @@ started. Neither path limits statutory consumer rights or later lawful complaint
 
 ### S10 — Muster charge policy, custody, measurement, manual payable, and Gig switch
 
-Configure this in **Markets → Muster Points** before checkout: create an active point
-inside the Market geofence, scope the operator who will act as point staff, register
-an active calibrated scale with evidence and a future validity deadline, and select
-the **Platform** charge default or point override. Keep **Gig Muster eligible** off
-for launch. The normal custody commands are the authenticated point-scoped routes
-under `/ops/api/runs/:runId/muster`; the current minimal run UI is for observation,
-measurement, and global-admin exceptions, not a substitute normal Receipt button.
+Configure this through the legacy authenticated `/ops/api/admin/muster/*` endpoints
+before checkout (the Ops Markets page no longer renders a duplicate Muster Points
+manager; target logistics Points are managed in **Logistics → Configuration → Network
+Points**): create an active point inside the Market geofence, scope the operator who
+will act as point staff, register an active calibrated scale with evidence and a future
+validity deadline, and select the **Platform** charge default or point override. Keep
+**Gig Muster eligible** off for launch. The normal custody commands are the
+authenticated point-scoped routes under `/ops/api/runs/:runId/muster`; the current
+minimal run UI is for observation, measurement, and global-admin exceptions, not a
+substitute normal Receipt button.
 
 | Step | Actor/action | Expected result and evidence |
 |------|--------------|------------------------------|

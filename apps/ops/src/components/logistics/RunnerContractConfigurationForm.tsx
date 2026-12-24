@@ -1,9 +1,10 @@
-import { type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import useConfigurationForm from "./useConfigurationForm";
-import type { RunnerContractConfiguration } from "./configuration-types";
+import type { RunnerContractConfiguration, RunnerOption } from "./configuration-types";
 import ConfigurationField from "./ConfigurationField";
 
-export default function RunnerContractConfigurationForm({ disabled, onSubmit }: { disabled: boolean; onSubmit: (value: RunnerContractConfiguration) => Promise<void> }) {
+export default function RunnerContractConfigurationForm({ runners, disabled, onSubmit }: { runners: readonly RunnerOption[]; disabled: boolean; onSubmit: (value: RunnerContractConfiguration) => Promise<void> }) {
+  const [id] = useState(() => `runner-contract:${crypto.randomUUID()}`);
   const { value, update } = useConfigurationForm({
     id: "", runnerId: "", leg: "first-mile" as RunnerContractConfiguration["leg"], channel: "internal" as RunnerContractConfiguration["channel"],
     active: true, effectiveFrom: "", effectiveTo: "",
@@ -16,7 +17,7 @@ export default function RunnerContractConfigurationForm({ disabled, onSubmit }: 
     const effectiveFrom = Date.parse(value.effectiveFrom);
     const effectiveTo = value.effectiveTo ? Date.parse(value.effectiveTo) : null;
     await onSubmit({
-      id: value.id.trim(), runnerId: value.runnerId.trim(), leg: value.leg, channel: value.channel,
+      id, runnerId: value.runnerId, leg: value.leg, channel: value.channel,
       active: value.active, effectiveFrom, ...(effectiveTo !== null ? { effectiveTo } : {}),
       ...(value.leg === "first-mile" ? { fixedConsignmentFeeKobo: value.fixedConsignmentFeeKobo } : {}),
       ...(value.leg === "second-mile" ? { rate: {
@@ -30,10 +31,7 @@ export default function RunnerContractConfigurationForm({ disabled, onSubmit }: 
     });
   };
   return <form className="form-stack" onSubmit={(event) => void submit(event)}>
-    <div className="form-grid two">
-      <ConfigurationField label="Contract id" required value={value.id} onChange={(event) => update("id", event.target.value)} />
-      <ConfigurationField label="Runner Participant id" required value={value.runnerId} onChange={(event) => update("runnerId", event.target.value)} />
-    </div>
+    <label>Runner Participant<select required value={value.runnerId} onChange={(event) => update("runnerId", event.target.value)}><option value="">{runners.length === 0 ? "No active Runner Pool members available" : "Choose a runner"}</option>{runners.map((runner) => <option key={`${runner.poolId}:${runner.id}`} value={runner.id}>{runner.id} · {runner.poolName} · {runner.marketId}</option>)}</select></label>
     <div className="form-grid two">
       <label>Delivery Leg<select value={value.leg} onChange={(event) => update("leg", event.target.value as RunnerContractConfiguration["leg"])}><option value="first-mile">First Mile</option><option value="second-mile">Second Mile</option><option value="last-mile">Last Mile</option></select></label>
       <label>Runner channel<select value={value.channel} onChange={(event) => update("channel", event.target.value as RunnerContractConfiguration["channel"])}><option value="internal">Internal</option><option value="gig">Gig</option></select></label>
@@ -56,6 +54,6 @@ export default function RunnerContractConfigurationForm({ disabled, onSubmit }: 
     </div>}
     <ConfigurationField label="Bag capacity (optional)" type="number" min={1} step={1} value={value.bagCapacity} onChange={(event) => update("bagCapacity", event.target.value)} />
     <label className="checkbox-field"><input type="checkbox" checked={value.active} onChange={(event) => update("active", event.target.checked)} /><span>Active contract</span></label>
-    <button className="primary-button" disabled={disabled} type="submit">Save Runner Contract</button>
+    <button className="primary-button" disabled={disabled || runners.length === 0} type="submit">Save Runner Contract</button>
   </form>;
 }

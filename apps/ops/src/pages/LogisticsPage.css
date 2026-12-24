@@ -6,6 +6,8 @@
 .logistics-selection-bar .select-field { width: min(620px, 100%); }
 .logistics-selection-bar .select-field select { width: 100%; }
 .logistics-page > .logistics-map-panel, .logistics-page > .logistics-panel { width: 100%; }
+.logistics-page .record-panel > .form-stack { padding: 18px; }
+.logistics-page .record-panel > .error-state { margin: 18px; }
 
 @media (max-width: 560px) {
   .logistics-selection-bar .select-field { flex: 1 1 100%; }

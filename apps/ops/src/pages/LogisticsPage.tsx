@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { useSearchParams } from "react-router";
 import { MapPinned } from "lucide-react";
 import {
   LogisticsNetworkMap,
@@ -41,6 +42,8 @@ import { titleCase } from "../lib/format";
 import "./LogisticsPage.css";
 
 type Tab = "network" | "configuration" | "performance" | "discrepancies" | "finance" | "verification" | "rehearsal" | "operators";
+const validTabs: readonly Tab[] = ["network", "configuration", "performance", "discrepancies", "finance", "verification", "rehearsal", "operators"];
+const isTab = (value: string | null): value is Tab => value !== null && validTabs.includes(value as Tab);
 
 function useLogisticsResource<T>(loader: () => Promise<T>) {
   const [revision, setRevision] = useState(0);
@@ -61,6 +64,16 @@ function useLogisticsResource<T>(loader: () => Promise<T>) {
 
 export default function LogisticsPage() {
   const user = useOpsUser();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const requestedTab = searchParams.get("tab");
+  const tab: Tab = isTab(requestedTab) ? requestedTab : "network";
+  const setTab = (value: string) => {
+    if (!isTab(value)) return;
+    const next = new URLSearchParams(searchParams);
+    if (value === "network") next.delete("tab");
+    else next.set("tab", value);
+    setSearchParams(next, { replace: true });
+  };
   const canManage = user.role === "operator" || user.role === "admin";
   const canFinance = user.role === "finance" || user.role === "admin";
   const network = useLogisticsResource(getLogisticsNetwork);
@@ -71,7 +84,6 @@ export default function LogisticsPage() {
   const categories = useLogisticsResource(getBagCategoryConfigurations);
   const contracts = useLogisticsResource(getRunnerContractConfigurations);
   const penalties = useLogisticsResource(getSellerPenaltyRecords);
-  const [tab, setTab] = useState<Tab>("network");
   const [selectedRouteState, setSelectedRouteId] = useState("");
   const [selectedWorksheetState, setSelectedWorksheetId] = useState("");
   const [busy, setBusy] = useState("");
@@ -201,6 +213,7 @@ export default function LogisticsPage() {
       <OperationalConfigurationPanel
         markets={network.data?.markets ?? []}
         facilities={network.data?.facilities ?? []}
+        discrepancies={discrepancies.data ?? []}
         canManage={user.role === "admin"}
         canFinance={canFinance}
         busy={Boolean(busy)}

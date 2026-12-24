@@ -1,4 +1,4 @@
-import type { CalibratedScale, CapabilityKind, InternalRunnerApplication, MarketConfig, MarketMusterPolicy, MobilityVerification, OpsMarket, OpsStore, PickupLocation, PlatformDeliveryPayable, PoolAccountResolution, PoolSettlementAccount, RecoveryAction, RiderAssociation, RunnerPool, ShopItem, StoreRevision, TransportMode, TransportVerificationPolicy } from "./types";
+import type { CapabilityKind, InternalRunnerApplication, MarketConfig, MobilityVerification, OpsMarket, OpsStore, PickupLocation, PlatformDeliveryPayable, PoolAccountResolution, PoolSettlementAccount, RecoveryAction, RiderAssociation, RunnerPool, ShopItem, StoreRevision, TransportMode, TransportVerificationPolicy } from "./types";
 
 export type { OpsMarket, ShopItemDictionaryEntry } from "./types";
 
@@ -351,11 +351,11 @@ export async function updateReservedGoods(goodsId: string, input: Partial<Reserv
   await patch(`/ops/api/admin/reserved-goods/${id(goodsId)}`, input);
 }
 
-export async function createReservedGoodsMapping(input: { reservedGoodsId: string; name: string }): Promise<void> {
+export async function createReservedGoodsMapping(input: { reservedGoodsId: string; dictionaryId: string }): Promise<void> {
   await post("/ops/api/admin/reserved-goods-mappings", input);
 }
 
-export async function updateReservedGoodsMapping(mappingId: string, input: { reservedGoodsId?: string; name?: string }): Promise<void> {
+export async function updateReservedGoodsMapping(mappingId: string, input: { reservedGoodsId?: string; dictionaryId?: string }): Promise<void> {
   await patch(`/ops/api/admin/reserved-goods-mappings/${id(mappingId)}`, input);
 }
 
@@ -373,53 +373,6 @@ export async function revalidateReservedGoodsClearance(clearanceId: string, reva
 
 export async function revokeReservedGoodsClearance(clearanceId: string, reason: string): Promise<void> {
   await post(`/ops/api/admin/reserved-goods-clearances/${id(clearanceId)}/revoke`, { reason });
-}
-
-export async function updateMusterPolicy(marketId: string, input: Pick<MarketMusterPolicy, "defaultChargePolicy" | "gigRunnersEligible">): Promise<void> {
-  await put(`/ops/api/admin/muster/markets/${id(marketId)}/policy`, input);
-}
-
-export interface MusterPointInput {
-  marketId: string;
-  name: string;
-  location: { latitude: number; longitude: number };
-  partnerName: string;
-  partnerContactName: string;
-  partnerContactPhone: string;
-  partnerContactEmail?: string;
-  collectionInstructions: string;
-  chargePolicyOverride?: "buyer" | "platform" | null;
-}
-
-export async function createMusterPoint(input: MusterPointInput): Promise<void> {
-  await post("/ops/api/admin/muster/points", input);
-}
-
-export async function updateMusterPoint(pointId: string, input: Partial<Omit<MusterPointInput, "marketId"> & { active: boolean }>): Promise<void> {
-  await patch(`/ops/api/admin/muster/points/${id(pointId)}`, input);
-}
-
-export async function deactivateMusterPoint(pointId: string): Promise<void> {
-  await remove(`/ops/api/admin/muster/points/${id(pointId)}`);
-}
-
-export async function setMusterPointStaff(pointId: string, operatorId: string, active: boolean): Promise<void> {
-  const path = `/ops/api/admin/muster/points/${id(pointId)}/staff/${id(operatorId)}`;
-  if (active) await put(path);
-  else await remove(path);
-}
-
-export async function createCalibratedScale(pointId: string, input: { assetTag: string; evidenceRefs: string[]; validUntil: number }): Promise<void> {
-  await post(`/ops/api/admin/muster/points/${id(pointId)}/scales`, input);
-}
-
-export async function revalidateScale(scaleId: string, input: { evidenceRefs: string[]; validUntil: number }): Promise<void> {
-  await post(`/ops/api/admin/muster/scales/${id(scaleId)}/calibrations`, input);
-}
-
-export async function setScaleActive(scaleId: string, active: boolean): Promise<CalibratedScale> {
-  const data = await patch<{ scale: CalibratedScale }>(`/ops/api/admin/muster/scales/${id(scaleId)}`, { active });
-  return data.scale;
 }
 
 export interface MeasurementInput {

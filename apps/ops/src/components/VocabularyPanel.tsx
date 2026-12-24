@@ -1,10 +1,13 @@
 import { useState } from "react";
 import { Check, Merge, Pencil, Plus, Tags, Trash2 } from "lucide-react";
 import ConfirmDialog from "./ConfirmDialog";
-import { EmptyState, ErrorState, LoadingState, RefreshButton, StatusBadge } from "./ops";
+import { EmptyState, ErrorState, LoadingState, Pager, RefreshButton, SearchField, StatusBadge } from "./ops";
 import { createShopItemDictionaryEntry, mergeShopItemDictionaryEntries, updateShopItemDictionaryEntry } from "../lib/ops-api";
 import type { ShopItemDictionaryEntry } from "../lib/types";
+import { includesQuery } from "../lib/format";
 import { useResource } from "../hooks/use-resource";
+
+const PAGE_SIZE = 12;
 
 interface VocabularyData {
   items: ShopItemDictionaryEntry[];
@@ -20,6 +23,11 @@ export default function VocabularyPanel({ canManage }: { canManage: boolean }) {
   const [remove, setRemove] = useState<ShopItemDictionaryEntry | null>(null);
   const [to, setTo] = useState("");
   const [notice, setNotice] = useState("");
+  const [query, setQuery] = useState("");
+  const [requestedPage, setRequestedPage] = useState(0);
+  const filteredItems = (resource.data?.items ?? []).filter((entry) => includesQuery([entry.id, entry.name, entry.normalizedName], query));
+  const page = Math.min(requestedPage, Math.max(0, Math.ceil(filteredItems.length / PAGE_SIZE) - 1));
+  const items = filteredItems.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
 
   const done = (message: string) => {
     setCreating(false);
@@ -38,8 +46,10 @@ export default function VocabularyPanel({ canManage }: { canManage: boolean }) {
     {resource.loading && <LoadingState label="Loading global Shop Item dictionary…" />}
     {resource.error && <ErrorState title="Dictionary unavailable" error={resource.error} onRetry={resource.refresh} />}
     {resource.data && resource.data.alerts.length > 0 && <section className="detail-section"><div className="detail-section-heading"><h3>New seller entries</h3></div><div className="record-cards">{resource.data.alerts.map((entry) => <article key={entry.id}><div><strong>{entry.name}</strong><StatusBadge status="pending" label="Review alert" /></div><p className="record-memo">Created by {entry.createdBy}. Ordinary entries remain active during curation; Reserved Goods restrictions still apply.</p>{canManage && <button className="secondary-button compact-button" type="button" onClick={async () => { await updateShopItemDictionaryEntry(entry.id, { reviewed: true }); done(`Reviewed ${entry.name}.`); }}><Check size={14} />Mark reviewed</button>}</article>)}</div></section>}
-    {resource.data && resource.data.items.length === 0 && <EmptyState title="No dictionary entries" icon={<Tags size={24} />} />}
-    {resource.data && resource.data.items.length > 0 && <div className="record-cards">{resource.data.items.map((entry) => <article key={entry.id} className={!entry.active ? "inactive" : ""}><div><Tags size={15} /><strong>{entry.name}</strong><StatusBadge status={entry.active} /></div><code>{entry.id}</code><p className="record-memo">{entry.mergedIntoId ? `Merged into ${entry.mergedIntoId}` : entry.normalizedName}</p>{canManage && <div className="catalog-actions"><button className="icon-button" type="button" aria-label={`Rename ${entry.name}`} disabled={!entry.active} onClick={() => { setRename(entry); setTo(entry.name); }}><Pencil size={15} /></button><button className="icon-button" type="button" aria-label={`Merge ${entry.name}`} disabled={!entry.active} onClick={() => { setMerge(entry); setTo(""); }}><Merge size={15} /></button><button className="icon-button danger-icon" type="button" aria-label={`${entry.active ? "Deactivate" : "Reactivate"} ${entry.name}`} onClick={() => entry.active ? setRemove(entry) : void updateShopItemDictionaryEntry(entry.id, { active: true }).then(() => done(`Reactivated ${entry.name}.`))}><Trash2 size={15} /></button></div>}</article>)}</div>}
+    {resource.data && <div className="filter-bar"><SearchField label="Search Shop Item dictionary" value={query} onChange={(value) => { setQuery(value); setRequestedPage(0); }} placeholder="Search item name or dictionary ID" /></div>}
+    {resource.data && filteredItems.length === 0 && <EmptyState title={query ? "No dictionary entries match your search" : "No dictionary entries"} icon={<Tags size={24} />} />}
+    {items.length > 0 && <div className="record-cards">{items.map((entry) => <article key={entry.id} className={!entry.active ? "inactive" : ""}><div><Tags size={15} /><strong>{entry.name}</strong><StatusBadge status={entry.active} /></div><code>{entry.id}</code><p className="record-memo">{entry.mergedIntoId ? `Merged into ${entry.mergedIntoId}` : entry.normalizedName}</p>{canManage && <div className="catalog-actions"><button className="icon-button" type="button" aria-label={`Rename ${entry.name}`} disabled={!entry.active} onClick={() => { setRename(entry); setTo(entry.name); }}><Pencil size={15} /></button><button className="icon-button" type="button" aria-label={`Merge ${entry.name}`} disabled={!entry.active} onClick={() => { setMerge(entry); setTo(""); }}><Merge size={15} /></button><button className="icon-button danger-icon" type="button" aria-label={`${entry.active ? "Deactivate" : "Reactivate"} ${entry.name}`} onClick={() => entry.active ? setRemove(entry) : void updateShopItemDictionaryEntry(entry.id, { active: true }).then(() => done(`Reactivated ${entry.name}.`))}><Trash2 size={15} /></button></div>}</article>)}</div>}
+    <Pager data={resource.data ? { items, total: filteredItems.length } : null} page={page} setPage={setRequestedPage} pageSize={PAGE_SIZE} />
     {creating && <ConfirmDialog title="Seed a global Shop Item" confirmLabel="Create dictionary entry" onClose={() => setCreating(false)} onConfirm={async () => { if (!name.trim()) throw new Error("Enter a Shop Item name."); await createShopItemDictionaryEntry(name.trim()); done(`Created ${name.trim()}.`); }}><label className="dialog-field">Shop Item name<input autoFocus maxLength={200} value={name} onChange={(event) => setName(event.target.value)} /></label></ConfirmDialog>}
     {rename && <ConfirmDialog title={`Rename “${rename.name}”?`} description="Update the global display and normalized names without changing the dictionary ID or Reserved Goods restrictions." confirmLabel="Rename globally" onClose={() => setRename(null)} onConfirm={async () => { if (!to.trim()) throw new Error("Enter a replacement name."); await updateShopItemDictionaryEntry(rename.id, { name: to.trim() }); done(`Renamed ${rename.name} to ${to.trim()}.`); }}><label className="dialog-field">Global display name<input autoFocus maxLength={200} value={to} onChange={(event) => setTo(event.target.value)} /></label></ConfirmDialog>}
     {merge && <ConfirmDialog title={`Merge “${merge.name}”?`} description="Move Store links to another global entry and preserve matching for existing Intents and Reserved Goods mappings." confirmLabel="Merge entries" onClose={() => setMerge(null)} onConfirm={async () => { if (!to) throw new Error("Choose a target entry."); await mergeShopItemDictionaryEntries(merge.id, to); done(`Merged ${merge.name}.`); }}><label className="dialog-field">Target dictionary entry<select autoFocus required value={to} onChange={(event) => setTo(event.target.value)}><option value="">Choose an entry</option>{resource.data?.items.filter((entry) => entry.active && entry.id !== merge.id).map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}</select></label></ConfirmDialog>}

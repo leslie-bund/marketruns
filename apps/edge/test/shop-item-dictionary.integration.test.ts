@@ -156,13 +156,19 @@ describe("global Shop Item dictionary with Reserved Goods", () => {
       createdAt: Date.now(),
       updatedAt: Date.now(),
     });
-    await registry.saveReservedGoodsMapping({
-      id: `mapping:${prefix}`,
-      reservedGoodsId: goodsId,
-      normalizedName: source.normalizedName,
-      createdBy: `ops:${prefix}`,
-      createdAt: Date.now(),
-    });
+    const freeformMapping = await adminApi().fetch(new Request("http://edge/ops/api/admin/reserved-goods-mappings", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ reservedGoodsId: goodsId, name: "A name outside the global dictionary" }),
+    }), env);
+    expect(freeformMapping.status).toBe(400);
+    const createdMapping = await adminApi().fetch(new Request("http://edge/ops/api/admin/reserved-goods-mappings", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ reservedGoodsId: goodsId, dictionaryId: source.id }),
+    }), env);
+    expect(createdMapping.status, await createdMapping.clone().text()).toBe(201);
+    expect((await readJson(createdMapping)).mapping.normalizedName).toBe(source.normalizedName);
     expect(await syncStoreToMarket(env, registry, store.id)).toBeNull();
     expect((await readJson(await marketStub(market).fetch(new Request("http://do/vocabulary")))).items).toEqual([]);
     expect((await postIntent(`intent-blocked:${prefix}`, source.id)).status).toBe(409);

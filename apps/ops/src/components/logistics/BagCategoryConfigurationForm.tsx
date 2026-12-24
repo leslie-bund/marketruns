@@ -1,4 +1,4 @@
-import { type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import useConfigurationForm from "./useConfigurationForm";
 import type { BagCategoryConfiguration } from "./configuration-types";
 import ConfigurationField from "./ConfigurationField";
@@ -10,15 +10,13 @@ const initial: BagCategoryConfiguration = {
 
 export default function BagCategoryConfigurationForm({ disabled, onSubmit }: { disabled: boolean; onSubmit: (value: BagCategoryConfiguration) => Promise<void> }) {
   const { value, update } = useConfigurationForm(initial);
+  const [id] = useState(() => `bag-category:${crypto.randomUUID()}`);
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (!disabled) await onSubmit(value);
+    if (!disabled) await onSubmit({ ...value, id });
   };
   return <form className="form-stack" onSubmit={(event) => void submit(event)}>
-    <div className="form-grid two">
-      <ConfigurationField label="Bag Category id" required value={value.id} onChange={(event) => update("id", event.target.value)} />
-      <ConfigurationField label="Version" required type="number" min={1} step={1} value={value.version} onChange={(event) => update("version", Number(event.target.value))} />
-    </div>
+    <ConfigurationField label="Version" required type="number" min={1} step={1} value={value.version} onChange={(event) => update("version", Number(event.target.value))} />
     <ConfigurationField label="Display name" required value={value.name} onChange={(event) => update("name", event.target.value)} />
     <div className="form-grid three">
       <ConfigurationField label="Length (cm)" required type="number" min={0.01} step="any" value={value.lengthCm} onChange={(event) => update("lengthCm", Number(event.target.value))} />
