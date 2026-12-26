@@ -7,6 +7,7 @@ import { errorResponse, jsonResponse } from "../do/runtime/index.js";
 import { createLogisticsDatabase, type LogisticsDatabase } from "./db.js";
 import { operatorProxyAuth, operatorProxyIdentity } from "./operator-auth.js";
 import { planSecondMileLoadsAtPoint } from "./second-mile-planner.js";
+import { linkedCaptureEvidenceMatches } from "./linked-capture-evidence.js";
 import {
   afterLogisticsCommit,
   LogisticsError,
@@ -269,6 +270,9 @@ export async function measureSortationCart(
     if (input.evidence.some((item) => item.capturedAt < receivedAt || item.capturedAt > now || now - item.capturedAt > SEAL_EVIDENCE_FRESHNESS_MS)) {
       throw new LogisticsError(409, "stale-evidence", "Measurement evidence must be captured after Sortation receipt and within 15 minutes of the command");
     }
+    if (!(await linkedCaptureEvidenceMatches(tx, input.evidence, { subjectKind: "cart", subjectId: cartId, pointId, participantId: scope.participantId }))) {
+      throw new LogisticsError(409, "linked-camera-required", "Measurement evidence must come from this Cart's linked mobile capture session");
+    }
     const refs = input.evidence.map((item) => item.ref);
     const reused = await one(tx, sql`
       SELECT measurement.cart_id FROM sortation_cart_measurements measurement
@@ -319,20 +323,7 @@ export async function sealSecondMileLoad(
   let groupIds: string[] = [];
   let runnerIds: string[] = [];
   return afterLogisticsCommit(redis, () => db.transaction(async (tx) => {
-    if (scope.pointId !== pointId || !["owner", "manager", "receiver"].includes(scope.role)) {
-      throw new LogisticsError(403, "forbidden", "Owner, manager, or receiver scope at the load's Sortation Point is required");
-    }
-    const membership = await one(tx, sql`
-      SELECT member.role
-      FROM participant_auth_participant_link link
-      JOIN operator_member member ON member.user_id = link.user_id AND member.id = ${scope.memberId}
-      JOIN logistics_network_points point ON point.organization_id = member.organization_id
-      WHERE link.participant_id = ${scope.participantId} AND link.user_id = ${scope.userId}
-        AND member.organization_id = ${scope.organizationId} AND point.id = ${pointId}
-    `);
-    if (!membership || !["owner", "manager", "receiver"].includes(text(membership.role))) {
-      throw new LogisticsError(403, "forbidden", "A current owner, manager, or receiver Point Role is required");
-    }
+    await assertMeasurementScope(tx, scope, pointId);
 
     const load = required(await one(tx, sql`SELECT * FROM second_mile_loads WHERE id = ${loadId} FOR UPDATE`), "Second-Mile load not found");
     if (text(load.sortation_point_id) !== pointId) {
@@ -398,6 +389,9 @@ export async function sealSecondMileLoad(
     if (input.evidence.some((item) => item.capturedAt < createdAt || item.capturedAt < latestReceiptAt ||
         item.capturedAt > now || now - item.capturedAt > SEAL_EVIDENCE_FRESHNESS_MS)) {
       throw new LogisticsError(409, "stale-evidence", "Seal evidence must be captured after sortation receipt and within 15 minutes of the command");
+    }
+    if (!(await linkedCaptureEvidenceMatches(tx, input.evidence, { subjectKind: "load", subjectId: loadId, pointId, participantId: scope.participantId }))) {
+      throw new LogisticsError(409, "linked-camera-required", "Seal evidence must come from this load's linked mobile capture session");
     }
     const refs = input.evidence.map((item) => item.ref);
     const reused = await one(tx, sql`

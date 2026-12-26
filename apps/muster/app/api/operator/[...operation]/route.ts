@@ -9,6 +9,7 @@ import {
   DeliveryGroupLockInputSchema,
   DispatchOfferInputSchema,
   InventoryMovementInputSchema,
+  LinkedCaptureInputSchema,
   PackagingDiscrepancyInputSchema,
   SecondMileSealInputSchema,
   SortationCartMeasurementInputSchema,
@@ -25,6 +26,7 @@ const ScopeSchema = z.object({
 
 const MutationSchemas: Partial<Record<OperatorOperation, z.ZodTypeAny>> = {
   "inventory-movements": InventoryMovementInputSchema,
+  "linked-capture-create": LinkedCaptureInputSchema,
   "second-mile-load-seal": SecondMileSealInputSchema,
   "sortation-cart-measurement": SortationCartMeasurementInputSchema,
   "dispatch-offers": DispatchOfferInputSchema,
@@ -100,6 +102,11 @@ async function handle(request: Request, context: { params: Promise<{ operation: 
         body = JSON.stringify(BodyIdempotencyOperations.has(operation) ? { ...data, idempotencyKey } : data);
         contentType = "application/json";
       }
+    }
+    if (operation === "linked-capture-status") {
+      const captureId = new URL(request.url).searchParams.get("captureId");
+      if (!captureId) return invalid("captureId is required.");
+      pathParameters = { captureId };
     }
     return await proxyOperatorContract({
       contract,

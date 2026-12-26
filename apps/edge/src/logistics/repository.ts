@@ -22,6 +22,7 @@ import {
 } from "./provisioning.js";
 import type { LogisticsDatabase } from "./db.js";
 import { planSecondMileLoadsAtPoint } from "./second-mile-planner.js";
+import { linkedCaptureEvidenceMatches } from "./linked-capture-evidence.js";
 
 export class LogisticsError extends Error {
   constructor(
@@ -767,14 +768,9 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
     if (!origin || points.length !== pointIds.length) {
       throw new LogisticsError(409, "unknown-point", "Every Route endpoint must exist");
     }
-    let eligible = new Set(parseJson(origin.market_ids as string[]));
-    if (route.destinationPointId) {
-      const destination = points.find((point) => point.id === route.destinationPointId)!;
-      const destinationMarkets = new Set(parseJson(destination.market_ids as string[]));
-      eligible = new Set([...eligible].filter((marketId) => destinationMarkets.has(marketId)));
-    }
-    if (eligible.size !== marketIds.length || marketIds.some((marketId) => !eligible.has(marketId))) {
-      throw new LogisticsError(409, "route-market-mismatch", "Route Markets must exactly match the Markets shared by its endpoint Point mappings");
+    const eligible = new Set(parseJson(origin.market_ids as string[]));
+    if (marketIds.some((marketId) => !eligible.has(marketId))) {
+      throw new LogisticsError(409, "route-market-mismatch", "Route Markets must belong to the origin Point's explicit Market mappings");
     }
   }
 
@@ -953,20 +949,20 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
       await tx.execute(sql`
         INSERT INTO runner_contracts (
           id, runner_id, leg, channel, active, fixed_consignment_fee_kobo, rate_amount_kobo,
-          rate_weight_amount, rate_weight_unit_kg, rate_distance_km, bag_capacity, weight_capacity_kg, floor_rate,
+          rate_weight_amount, rate_weight_unit_kg, rate_distance_km, weight_capacity_kg, floor_rate,
           effective_from, effective_to, created_at
         ) VALUES (
           ${contract.id}, ${contract.runnerId}, ${contract.leg}, ${contract.channel}, ${contract.active},
           ${contract.fixedConsignmentFeeKobo ?? null}, ${contract.rate?.amountKobo ?? null},
           ${contract.rate?.weightAmount ?? null}, ${contract.rate?.weightUnitKg ?? null},
-          ${contract.rate?.distanceKm ?? null}, ${contract.bagCapacity ?? null}, ${contract.weightCapacityKg ?? null}, ${floorRate ? JSON.stringify(floorRate) : null}::jsonb,
+          ${contract.rate?.distanceKm ?? null}, ${contract.weightCapacityKg ?? null}, ${floorRate ? JSON.stringify(floorRate) : null}::jsonb,
           ${date(contract.effectiveFrom)}, ${date(contract.effectiveTo)}, ${date(now)}
         )
         ON CONFLICT (id) DO UPDATE SET
           runner_id = EXCLUDED.runner_id, leg = EXCLUDED.leg, channel = EXCLUDED.channel, active = EXCLUDED.active,
           fixed_consignment_fee_kobo = EXCLUDED.fixed_consignment_fee_kobo, rate_amount_kobo = EXCLUDED.rate_amount_kobo,
           rate_weight_amount = EXCLUDED.rate_weight_amount, rate_weight_unit_kg = EXCLUDED.rate_weight_unit_kg,
-          rate_distance_km = EXCLUDED.rate_distance_km, bag_capacity = EXCLUDED.bag_capacity, weight_capacity_kg = EXCLUDED.weight_capacity_kg, floor_rate = EXCLUDED.floor_rate,
+          rate_distance_km = EXCLUDED.rate_distance_km, weight_capacity_kg = EXCLUDED.weight_capacity_kg, floor_rate = EXCLUDED.floor_rate,
           effective_from = EXCLUDED.effective_from, effective_to = EXCLUDED.effective_to
       `);
       await appendOutbox(tx, {
@@ -1427,7 +1423,7 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
           (SELECT COUNT(*)::int FROM fulfillment_carts c WHERE c.delivery_group_id = g.id ${cartFilter}) AS cart_count,
           (SELECT COUNT(*)::int FROM fulfillment_carts c WHERE c.delivery_group_id = g.id ${cartFilter}
             AND (c.buyer_id <> g.buyer_id OR c.payment_status <> 'paid'
-              ${leg === "first-mile" ? sql`` : sql`OR c.preparation_status <> 'ready-for-collection'`})) AS unavailable_cart_count
+              ${leg === "last-mile" ? sql`OR c.preparation_status <> 'ready-for-collection'` : sql``})) AS unavailable_cart_count
         FROM fulfillment_plan_groups pg
         JOIN delivery_groups g ON g.id = pg.delivery_group_id
         WHERE pg.plan_id = ${text(row.plan_id)}
@@ -1440,7 +1436,7 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
     if (groups.length === 0 || stops.length < 2) throw new LogisticsError(503, "offer-incomplete", "Runner Offer requires Delivery Groups and complete stops");
     for (const group of groups) {
       if (numeric(group.cart_count) === 0 || numeric(group.unavailable_cart_count) > 0) return null;
-      if (leg !== "first-mile" && group.locked_at === null) return null;
+      if (leg === "last-mile" && group.locked_at === null) return null;
     }
 
     const snapshotRoute = (rawSnapshot.route ?? rawSnapshot) as unknown;
@@ -2386,6 +2382,11 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
       if (new Set(photoRefs).size !== photoRefs.length) {
         throw new LogisticsError(409, "photo-reused", "Each Custody Event requires distinct fresh photo references");
       }
+      if (actor.kind === "operator" && !(await linkedCaptureEvidenceMatches(tx, input.photos, {
+        subjectKind: "custody-challenge", subjectId: text(challenge.id), pointId: decoded.pointId ?? actor.pointId, participantId: actor.participantId,
+      }))) {
+        throw new LogisticsError(409, "linked-camera-required", "Muster custody evidence must come from this challenge's linked mobile capture session");
+      }
       const reusedPhoto = await one(tx, sql`
         SELECT id FROM custody_events
         WHERE photo_refs && ${textArray(photoRefs)}::text[] AND challenge_id <> ${text(challenge.id)}
@@ -2956,7 +2957,7 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
     tripId?: string,
     pointId?: string,
   ): Promise<void> {
-    await this.assertCustodySubjects(executor, subjects, tripId, pointId);
+    await this.assertCustodySubjects(executor, subjects, action, tripId, pointId);
     if (actor.kind === "operator") {
       if (!pointId || actor.pointId !== pointId) throw new LogisticsError(403, "point-scope-required", "Custody requires the matching Point Role");
       await this.assertOperatorScope(executor, actor, pointId, "custody");
@@ -3013,6 +3014,7 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
   private async assertCustodySubjects(
     executor: Executor,
     subjects: CustodySubjectsInput,
+    action: CustodyChallengeWrite["action"],
     tripId?: string,
     pointId?: string,
   ): Promise<void> {
@@ -3026,7 +3028,11 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
             SELECT 1 FROM fulfillment_plan_groups pg JOIN fulfillment_trips t ON t.plan_id = pg.plan_id
             WHERE pg.delivery_group_id = g.id AND t.id = ${tripId}
           )` : sql``}
-          ${pointId ? sql`AND (
+          ${pointId ? action === "sortation-receipt" && !tripId ? sql`
+            AND EXISTS (
+              SELECT 1 FROM fulfillment_cart_paths cp WHERE cp.cart_id = c.cart_id AND cp.point_ids[2] = ${pointId}
+            )
+          ` : sql`AND (
             g.consolidation_point_id = ${pointId} OR EXISTS (
               SELECT 1 FROM fulfillment_cart_paths cp WHERE cp.cart_id = c.cart_id AND ${pointId} = ANY(cp.point_ids)
             ) OR EXISTS (
@@ -3052,7 +3058,11 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
             SELECT 1 FROM fulfillment_plan_groups pg JOIN fulfillment_trips t ON t.plan_id = pg.plan_id
             WHERE pg.delivery_group_id = g.id AND t.id = ${tripId}
           )` : sql``}
-          ${pointId ? sql`AND (
+          ${pointId ? action === "sortation-receipt" && !tripId ? sql`
+            AND EXISTS (
+              SELECT 1 FROM fulfillment_cart_paths cp WHERE cp.cart_id = c.cart_id AND cp.point_ids[2] = ${pointId}
+            )
+          ` : sql`AND (
             g.consolidation_point_id = ${pointId} OR EXISTS (
               SELECT 1 FROM fulfillment_cart_paths cp WHERE cp.cart_id = c.cart_id AND ${pointId} = ANY(cp.point_ids)
             ) OR EXISTS (

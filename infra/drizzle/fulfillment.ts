@@ -303,6 +303,35 @@ export const sortationCartMeasurements = pgTable("sortation_cart_measurements", 
   check("sortation_cart_measurements_actual_positive", sql`${table.actualWeightKg} > 0 AND ${table.actualVolumeCm3} > 0`),
 ]);
 
+export const linkedCaptureSessions = pgTable("linked_capture_sessions", {
+  id: text("id").primaryKey(),
+  tokenDigest: text("token_digest").notNull(),
+  organizationId: text("organization_id").notNull(),
+  pointId: text("point_id").notNull().references(() => logisticsNetworkPoints.id),
+  subjectKind: text("subject_kind").notNull(),
+  subjectId: text("subject_id").notNull(),
+  createdByUserId: text("created_by_user_id").notNull(),
+  createdByParticipantId: text("created_by_participant_id").notNull(),
+  status: text("status").notNull().default("pending"),
+  captureRef: text("capture_ref"),
+  capturedByParticipantId: text("captured_by_participant_id"),
+  capturedAt: timestamp("captured_at", { withTimezone: true }),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  uniqueIndex("linked_capture_sessions_capture_ref_unique").on(table.captureRef),
+  index("linked_capture_sessions_subject_idx").on(table.subjectKind, table.subjectId),
+  index("linked_capture_sessions_point_status_idx").on(table.pointId, table.status),
+  index("linked_capture_sessions_expiry_idx").on(table.expiresAt),
+  check("linked_capture_sessions_subject_valid", sql`${table.subjectKind} IN ('cart', 'load', 'custody-challenge')`),
+  check("linked_capture_sessions_status_valid", sql`${table.status} IN ('pending', 'captured')`),
+  check("linked_capture_sessions_capture_valid", sql`(
+    ${table.status} = 'pending' AND ${table.captureRef} IS NULL AND ${table.capturedByParticipantId} IS NULL AND ${table.capturedAt} IS NULL
+  ) OR (
+    ${table.status} = 'captured' AND ${table.captureRef} IS NOT NULL AND ${table.capturedByParticipantId} IS NOT NULL AND ${table.capturedAt} IS NOT NULL
+  )`),
+]);
+
 export const fulfillmentTrips = pgTable("fulfillment_trips", {
   id: text("id").primaryKey(),
   planId: text("plan_id").notNull().references(() => fulfillmentPlans.id),
@@ -364,7 +393,6 @@ export const runnerContracts = pgTable("runner_contracts", {
   rateWeightAmount: doublePrecision("rate_weight_amount"),
   rateWeightUnitKg: doublePrecision("rate_weight_unit_kg"),
   rateDistanceKm: doublePrecision("rate_distance_km"),
-  bagCapacity: integer("bag_capacity"),
   weightCapacityKg: doublePrecision("weight_capacity_kg"),
   floorRate: jsonb("floor_rate"),
   effectiveFrom: timestamp("effective_from", { withTimezone: true }).notNull(),
@@ -375,7 +403,6 @@ export const runnerContracts = pgTable("runner_contracts", {
   index("runner_contracts_runner_idx").on(table.runnerId, table.active),
   check("runner_contracts_leg_valid", sql`${table.leg} IN ('first-mile', 'second-mile', 'last-mile')`),
   check("runner_contracts_channel_valid", sql`${table.channel} IN ('internal', 'gig')`),
-  check("runner_contracts_bag_capacity_positive", sql`${table.bagCapacity} IS NULL OR ${table.bagCapacity} > 0`),
   check("runner_contracts_weight_capacity_positive", sql`${table.weightCapacityKg} IS NULL OR ${table.weightCapacityKg} > 0`),
   check("runner_contracts_effective_range_valid", sql`${table.effectiveTo} IS NULL OR ${table.effectiveTo} > ${table.effectiveFrom}`),
   check("runner_contracts_first_mile_shape", sql`${table.leg} <> 'first-mile' OR (${table.fixedConsignmentFeeKobo} >= 0 AND ${table.rateAmountKobo} IS NULL AND ${table.floorRate} IS NULL)`),

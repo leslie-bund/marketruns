@@ -121,6 +121,8 @@ async function seedOffer(leg, { replacement = false, originalInvalid = false } =
     await client`UPDATE fulfillment_checkout_quotes SET snapshot = ${JSON.stringify({ firstMileRoute: route })}::jsonb WHERE cart_id = ${cart}`;
   }
   if (leg === "second-mile") {
+    await client`UPDATE fulfillment_carts SET preparation_status = 'being-prepared', ready_at = NULL WHERE cart_id = ${cart}`;
+    await client`UPDATE delivery_groups SET locked_at = NULL, buyer_status = 'being-prepared' WHERE id = ${group}`;
     await client`UPDATE fulfillment_checkout_quotes SET snapshot = ${JSON.stringify({ secondMileRoute: route })}::jsonb WHERE cart_id = ${cart}`;
     await client`INSERT INTO second_mile_loads (id,pallet_id,sortation_point_id,consolidation_point_id,status,weight_capacity_kg,declared_bag_count,actual_weight_kg,actual_volume_cm3,sortation_evidence_snapshot,sortation_verified_by,sortation_verified_at,created_at,sealed_at) VALUES ('runner-offer-it-load','runner-offer-it-pallet',${sortation},${consolidation},'sealed',20,2,8,1800,'{"evidence":[]}'::jsonb,'participant:operator',${iso(NOW-2500)},${iso(NOW-3000)},${iso(NOW-2500)})`;
     await client`INSERT INTO second_mile_load_carts (load_id,cart_id,sequence,added_at) VALUES ('runner-offer-it-load',${cart},1,${iso(NOW-3000)})`;

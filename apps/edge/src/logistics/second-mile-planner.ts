@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import type { LogisticsRoute } from "@market-runs/proto";
 import type { LogisticsDatabase } from "./db.js";
 import type { CheckoutCartPathSnapshot } from "./checkout-repository.js";
+import { LOGISTICS_ROUTE_CACHE_TTL_MS, proposedRouteCacheKey } from "./route-planner.js";
 import { parseSqlJson, readSqlRows, sqlMillis, sqlNumber, sqlText, type SqlRow } from "./sql-readers.js";
 
 type Transaction = Parameters<Parameters<LogisticsDatabase["transaction"]>[0]>[0];
@@ -101,9 +102,28 @@ async function runnerCapacities(tx: Transaction, now: number): Promise<RunnerCap
     FROM runner_contracts contract
     JOIN dispatch_policies policy ON policy.market_id IS NOT NULL AND policy.leg = 'second-mile' AND policy.active = true
       AND (contract.channel = 'internal' OR (contract.channel = 'gig' AND policy.gig_enabled = true))
+    JOIN participant_capabilities capability ON capability.participant_id = contract.runner_id
+      AND capability.capability = 'runner' AND capability.admission = 'admitted'
+      AND capability.runner_kind = contract.channel AND capability.suspended_at IS NULL
     WHERE contract.leg = 'second-mile' AND contract.active = true
       AND contract.effective_from <= ${date(now)} AND (contract.effective_to IS NULL OR contract.effective_to > ${date(now)})
       AND contract.weight_capacity_kg IS NOT NULL AND contract.weight_capacity_kg > 0
+      AND (
+        (contract.channel = 'internal' AND EXISTS (
+          SELECT 1 FROM runner_pool_memberships membership
+          JOIN runner_pools pool ON pool.id = membership.pool_id AND pool.market_id = policy.market_id
+            AND pool.active = true AND pool.approved_by IS NOT NULL AND pool.approved_at IS NOT NULL
+          JOIN rider_associations association ON association.id = pool.rider_association_id AND association.status = 'contracted'
+          JOIN internal_runner_applications application ON application.participant_id = contract.runner_id
+            AND application.rider_association_id = association.id AND application.market_id = policy.market_id AND application.status = 'approved'
+          JOIN pool_settlement_accounts account ON account.pool_id = pool.id AND account.revoked_at IS NULL
+          WHERE membership.runner_id = contract.runner_id AND membership.active = true AND membership.ended_at IS NULL
+        ))
+        OR (contract.channel = 'gig' AND EXISTS (
+          SELECT 1 FROM payout_accounts account
+          WHERE account.participant_id = contract.runner_id AND account.revoked_at IS NULL
+        ))
+      )
       AND NOT EXISTS (
         SELECT 1 FROM dispatch_assignments assignment
         JOIN fulfillment_trips trip ON trip.id = assignment.trip_id
@@ -143,12 +163,30 @@ async function reportUnavailable(tx: Transaction, carts: Candidate[], pointId: s
   }
 }
 
-async function assertCurrentRoute(tx: Transaction, cart: Candidate): Promise<boolean> {
-  const route = await one(tx, sql`
-    SELECT id FROM logistics_routes
-    WHERE id = ${cart.nextLeg.edgeId} AND version = ${cart.nextLeg.edgeVersion} AND active = true AND leg = 'second-mile'
+async function assertCurrentRoute(tx: Transaction, cart: Candidate, now: number): Promise<boolean> {
+  const route = cart.nextLeg.route;
+  const origin = route.stops.find((stop) => stop.pointId === route.originPointId);
+  const destination = route.stops.find((stop) => stop.pointId === route.destinationPointId);
+  if (!origin || !destination || route.stops.length !== 2) return false;
+  const cacheKey = proposedRouteCacheKey(
+    { id: route.originPointId, location: origin.location },
+    [{ id: route.destinationPointId!, location: destination.location }],
+  );
+  const current = await one(tx, sql`
+    SELECT cache.expires_at, cache.calculated_at, cache.distance_meters, cache.duration_ms, cache.geometry
+    FROM logistics_routes route
+    JOIN logistics_route_cache cache ON cache.cache_key = ${cacheKey}
+    WHERE route.id = ${cart.nextLeg.edgeId} AND route.version = ${cart.nextLeg.edgeVersion}
+      AND route.active = true AND route.leg = 'second-mile'
   `);
-  return route !== null;
+  if (!current) return false;
+  const calculatedAt = Date.parse(String(current.calculated_at));
+  const expiresAt = Date.parse(String(current.expires_at));
+  const geometry = parseSqlJson<Array<{ latitude: number; longitude: number }>>(current.geometry as Array<{ latitude: number; longitude: number }>);
+  const cachedCoordinates = geometry.map((point) => [point.longitude, point.latitude]);
+  return calculatedAt <= now && expiresAt > now && expiresAt - calculatedAt <= LOGISTICS_ROUTE_CACHE_TTL_MS &&
+    sqlNumber(current.distance_meters) === route.distanceMeters && sqlNumber(current.duration_ms) === route.durationMs &&
+    JSON.stringify(cachedCoordinates) === JSON.stringify(route.geometry.coordinates);
 }
 
 async function mergeIntoBuildingLoad(tx: Transaction, cart: Candidate, pointId: string, capacity: number, now: number): Promise<string | null> {
@@ -246,8 +284,8 @@ export async function planSecondMileLoadsAtPoint(tx: Transaction, pointId: strin
   }
   const created: string[] = [];
   for (const carts of groups.values()) {
-    if (!(await assertCurrentRoute(tx, carts[0]!))) {
-      await reportUnavailable(tx, carts, pointId, "route-version-unavailable", now);
+    if (!(await assertCurrentRoute(tx, carts[0]!, now))) {
+      await reportUnavailable(tx, carts, pointId, "route-version-or-cache-unavailable", now);
       continue;
     }
     const runnerCapacity = capacityFor(carts, contracts);

@@ -486,6 +486,34 @@ export async function uploadCapture(
   return { ref: String(body.ref), url: `${EDGE_URL}${String(body.url)}` };
 }
 
+export async function uploadLinkedCapture(
+  localUri: string,
+  input: { captureId: string; token: string },
+): Promise<{ ref: string; capturedAt: number }> {
+  assertAuthenticatedWrite("POST");
+  const blob = await (await fetch(localUri)).blob();
+  const authorization = sessionHeaders();
+  const response = await fetch(`${EDGE_URL}/captures/linked/${encodeURIComponent(input.captureId)}`, {
+    method: "POST",
+    headers: {
+      "content-type": blob.type || "image/jpeg",
+      "x-capture-token": input.token,
+      ...authorization,
+      ...participantHeaders(),
+    },
+    body: blob,
+  });
+  const body = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!response.ok) {
+    if (response.status === 401 && authorization.authorization) void clearSession();
+    throw new ApiError(response.status, String(body.error ?? "unknown"), String(body.message ?? "Linked capture upload failed"));
+  }
+  if (typeof body.ref !== "string" || typeof body.capturedAt !== "number" || !Number.isSafeInteger(body.capturedAt)) {
+    throw new ApiError(502, "invalid-fulfillment-response", "The linked capture response is invalid");
+  }
+  return { ref: body.ref, capturedAt: body.capturedAt };
+}
+
 /** Read-back URL for a stored capture reference (r2://archive/captures/x.jpg → edge URL). */
 export function captureUrl(ref: string): string {
   return `${EDGE_URL}/captures/${encodeURIComponent(ref.replace(/^r2:\/\/archive\//, ""))}`;

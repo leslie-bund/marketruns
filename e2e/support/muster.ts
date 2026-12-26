@@ -29,6 +29,8 @@ export function emptyOperation(operation: string): unknown {
       return { pointId: "point:a", incomingCarts: 0, storedCarts: 0, awaitingCollection: 0, activeRuns: 0, exceptions: [] };
     case "incoming-carts":
       return { items: [] };
+    case "points":
+      return { points: [{ id: "point:a", name: "E2E Sortation", kind: "sortation", operationalState: "active", marketIds: ["market:e2e"] }] };
     case "inventory":
       return { pointId: "point:a", incomingCarts: 0, capacity: { occupied: 0, total: 0, unit: "carts" }, locations: [], items: [] };
     case "runs":

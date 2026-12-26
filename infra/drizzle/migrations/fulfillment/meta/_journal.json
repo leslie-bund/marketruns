@@ -78,6 +78,13 @@
       "when": 1798221570106,
       "tag": "0010_measured_second_mile_weight",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1798290070401,
+      "tag": "0011_huge_radioactive_man",
+      "breakpoints": true
     }
   ]
 }

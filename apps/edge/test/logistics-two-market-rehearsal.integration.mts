@@ -11,6 +11,8 @@ import { FulfillmentCheckoutService } from "../src/logistics/checkout-service.js
 import { PostgresLogisticsRouteCache } from "../src/logistics/postgres-route-cache.js";
 import { runPostgresScheduledLogisticsAutomation } from "../src/logistics/automation.js";
 import { measureSortationCart, secondMileOperatorRoutes } from "../src/logistics/second-mile.js";
+import { cleanupEligibleInternalRunner, seedEligibleInternalRunner } from "./logistics-runner-eligibility.js";
+import { cleanupLinkedCaptures, seedLinkedCapture } from "./linked-capture-fixture.js";
 import {
   FINAL_ORDER_DISPUTE_WINDOW_MS,
   DrizzleFinalOrderStore,
@@ -115,6 +117,7 @@ async function cleanup() {
   await client`DELETE FROM second_mile_load_carts WHERE cart_id = ANY(${carts})`;
   await client`DELETE FROM second_mile_loads WHERE sortation_point_id = ${sortation}`;
   await client`DELETE FROM fulfillment_cart_paths WHERE cart_id = ANY(${carts})`;
+  await cleanupLinkedCaptures(client, PREFIX);
   await client`DELETE FROM sortation_cart_measurements WHERE cart_id = ANY(${carts})`;
   await client`DELETE FROM fulfillment_product_packaging WHERE cart_id = ANY(${carts})`;
   await client`DELETE FROM fulfillment_checkout_holds WHERE cart_id = ANY(${carts})`;
@@ -127,6 +130,7 @@ async function cleanup() {
   await client`DELETE FROM seller_listings WHERE id = ANY(${listings})`;
   await client`DELETE FROM stores WHERE id = ANY(${stores})`;
   await client`DELETE FROM runner_contracts WHERE id LIKE ${PREFIX + "-contract-%"}`;
+  await cleanupEligibleInternalRunner(client, `${PREFIX}-second-eligibility`, runners.second);
   await client`DELETE FROM dispatch_policies WHERE id LIKE ${PREFIX + "-policy-%"}`;
   await client`DELETE FROM fulfillment_payout_schedules WHERE market_id = ${emptyMarket}`;
   await client`DELETE FROM governance_audit WHERE actor_id = ${ops} OR entity_id LIKE ${like}`;
@@ -273,9 +277,14 @@ async function confirmCustody(actor, scope, input, key) {
     : await service.issueParticipantCustodyChallenge(actor, input.challenge);
   challenges.push(issued.challengeId);
   clock += 1_000;
+  const photo = { ref: `r2://archive/${PREFIX}-${key}.jpg`, capturedAt: clock };
+  if (scope) await seedLinkedCapture(resources.client, {
+    id: `${PREFIX}-capture-${key}`, subjectKind: "custody-challenge", subjectId: issued.challengeId, pointId: input.pointId,
+    userId: scope.userId, organizationId: scope.organizationId, participantId: scope.participantId, ...photo,
+  });
   const confirmation = {
     proof: { kind: "short-code", challengeId: issued.challengeId, code: issued.code },
-    photos: [{ ref: `r2://archive/${PREFIX}-${key}.jpg`, capturedAt: clock }],
+    photos: [photo],
     connectivity: "online",
     idempotencyKey: `${PREFIX}-${key}`,
   };
@@ -295,6 +304,11 @@ async function retryCustody(call) {
 }
 
 async function seal(loadId, suffix) {
+  const evidence = { ref: `r2://archive/${PREFIX}-seal-${suffix}.jpg`, capturedAt: clock };
+  await seedLinkedCapture(resources.client, {
+    id: `${PREFIX}-capture-seal-${suffix}`, subjectKind: "load", subjectId: loadId, pointId: sortation,
+    userId: user, organizationId: organization, participantId: operatorParticipant, ...evidence,
+  });
   const edge = new Hono();
   edge.route("/operator/logistics", secondMileOperatorRoutes({ musterInternalToken: TOKEN, now: () => clock }));
   const response = await edge.fetch(new Request(`http://edge/operator/logistics/points/${sortation}/loads/${loadId}/seal`, {
@@ -307,22 +321,13 @@ async function seal(loadId, suffix) {
       "x-muster-point-id": sortation,
     },
     body: JSON.stringify({
-      evidence: [{ ref: `r2://archive/${PREFIX}-seal-${suffix}.jpg`, capturedAt: clock }],
+      evidence: [evidence],
       discrepancies: [],
     }),
   }), { DATABASE_URL: databaseUrl });
   const body = await response.json();
   assert.equal(response.status, 200, JSON.stringify(body));
   return body;
-}
-
-async function seedSecondMileAssignment(cart, tripId, suffix) {
-  const client = resources.client;
-  const offer = `${PREFIX}-second-offer-${suffix}`;
-  const contract = `${PREFIX}-contract-second`;
-  await client`INSERT INTO dispatch_offers (id,trip_id,runner_id,runner_channel,channel_preference,route_snapshot,status,offered_at,expires_at) VALUES (${offer},${tripId},${runners.second},'internal','any','{}'::jsonb,'accepted',${iso(clock-1000)},${iso(clock+600000)})`;
-  await client`INSERT INTO dispatch_assignments (id,trip_id,offer_id,contract_id,runner_id,runner_channel,runner_payable_kobo,accepted_at) VALUES (${PREFIX + "-second-assignment-" + suffix},${tripId},${offer},${contract},${runners.second},'internal',3000,${iso(clock)})`;
-  await client`UPDATE fulfillment_trips SET status = 'assigned' WHERE id = ${tripId}`;
 }
 
 before(async () => {
@@ -371,6 +376,7 @@ before(async () => {
       await service.saveDispatchPolicy(ops, { id: `${PREFIX}-policy-${market}-${leg}`, marketId: market, leg, preferredChannel: "internal", gigEnabled: false });
     }
   }
+  await seedEligibleInternalRunner(client, { prefix: `${PREFIX}-second-eligibility`, runnerId: runners.second, marketIds: markets, now: NOW - 20_000 });
   await service.saveRunnerContract(ops, { id: `${PREFIX}-contract-first`, runnerId: runners.first, leg: "first-mile", channel: "internal", fixedConsignmentFeeKobo: 1_000, effectiveFrom: NOW - 20_000 });
   await service.saveRunnerContract(ops, { id: `${PREFIX}-contract-second`, runnerId: runners.second, leg: "second-mile", channel: "internal", rate: { amountKobo: 100, weightAmount: 2, weightUnitKg: 1, distanceKm: 2 }, weightCapacityKg: 20, effectiveFrom: NOW - 20_000 });
   await service.saveRunnerContract(ops, { id: `${PREFIX}-contract-last`, runnerId: runners.last, leg: "last-mile", channel: "internal", floorRate: { baseKobo: 1_000, perKilometerKobo: 100, perMinuteKobo: 10 }, bagCapacity: 10, effectiveFrom: NOW - 20_000 });
@@ -474,10 +480,15 @@ test("connected two-Market replacement rehearsal", { timeout: TEST_TIMEOUT_MS },
     }
     assert.equal((await rows(sql`SELECT id FROM second_mile_loads WHERE sortation_point_id = ${sortation}`)).length, 0);
     for (let index = 0; index < carts.length; index += 1) {
+      const evidence = { ref: `r2://archive/${PREFIX}-measurement-${index}.jpg`, capturedAt: clock };
+      await seedLinkedCapture(resources.client, {
+        id: `${PREFIX}-capture-measurement-${index}`, subjectKind: "cart", subjectId: carts[index], pointId: sortation,
+        userId: user, organizationId: organization, participantId: operatorParticipant, ...evidence,
+      });
       const measurement = await measureSortationCart(resources.db, sortationScope, sortation, carts[index], {
         actualWeightKg: index === 0 ? 8 : 4.5,
         actualVolumeCm3: index === 0 ? 1500 : 1000,
-        evidence: [{ ref: `r2://archive/${PREFIX}-measurement-${index}.jpg`, capturedAt: clock }],
+        evidence: [evidence],
       }, clock);
       assert.equal(measurement.idempotent, false);
     }
@@ -489,14 +500,18 @@ test("connected two-Market replacement rehearsal", { timeout: TEST_TIMEOUT_MS },
     const assignedTrips = await rows(sql`SELECT id FROM fulfillment_trips WHERE second_mile_load_id = ${loads[0]}`);
     assert.equal(assignedTrips.length, 1);
     secondTrips.push(...assignedTrips.map((trip) => trip.id));
-    await seedSecondMileAssignment(carts[0], secondTrips[0], "shared");
     const sealed = await seal(loads[0], "shared");
     assert.equal(sealed.status, "sealed");
     assert.equal(sealed.actualWeightKg, 12.5);
     assert.equal(sealed.actualVolumeCm3, 2500);
     const retry = await seal(loads[0], "shared");
     assert.equal(retry.idempotent, true);
+    await automate();
     const runnerActor = participant(runners.second, "runner");
+    const secondOffers = await service.runnerOffers(runnerActor, "second-mile");
+    assert.equal(secondOffers.length, 1);
+    assert.deepEqual(secondOffers[0].capacity, { used: 12.5, limit: 20, unit: "kg" });
+    await service.acceptRunnerOffer(runnerActor, secondOffers[0].id);
     await confirmCustody(runnerActor, null, { challenge: { action: "load", subjects: { palletIds: [pallets[0]] }, tripId: secondTrips[0] } }, "second-load-shared");
     const consolidationScope = await service.operatorScope(user, organization, consolidation);
     await confirmCustody(null, consolidationScope, { pointId: consolidation, challenge: { action: "consolidation-receipt", subjects: { palletIds: [pallets[0]] }, tripId: secondTrips[0] } }, "second-receipt-shared");

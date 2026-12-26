@@ -64,6 +64,16 @@ describe("operator BFF request handling", () => {
     expect(await response.json()).toMatchObject({ error: "identity-unavailable" });
   });
 
+  it("accepts linked capture creation without client evidence fields", async () => {
+    vi.stubEnv("IDENTITY_URL", "http://127.0.0.1:1");
+    const response = await POST(new Request("http://muster.test/api/operator/linked-capture-create", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ organizationId: "org-1", pointId: "point-1", subjectKind: "cart", subjectId: "cart-1" }),
+    }), { params: Promise.resolve({ operation: ["linked-capture-create"] }) });
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({ error: "identity-unavailable" });
+  });
+
   it("rejects a missing operating scope before making identity or edge calls", async () => {
     const response = await POST(new Request("http://muster.test/api/operator/dispatch-offers", {
       method: "POST",

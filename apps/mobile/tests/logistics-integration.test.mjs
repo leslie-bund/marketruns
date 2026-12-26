@@ -304,3 +304,17 @@ test("role screens mount real fulfillment routes and checkout no longer sets up 
   assert.match(checkout, /Final Handoff is to you, the Buyer/);
   assert.doesNotMatch(read("src/api/client.ts"), /quoteCart|getCartDeliveryOptions|checkout\.requested|recordRunId|kind: "designated"/);
 });
+
+
+test("linked Muster capture uses a fresh camera photo and the authenticated one-time edge upload", () => {
+  const screen = read("app/muster-capture.tsx");
+  const client = read("src/api/client.ts");
+  assert.match(screen, /useActiveParticipant/);
+  assert.match(screen, /takePictureAsync/);
+  assert.match(screen, /uploadLinkedCapture\(picture\.uri, \{ captureId, token \}\)/);
+  assert.doesNotMatch(screen, /launchImageLibrary|MediaLibrary|requestMediaLibraryPermissions/);
+  assert.match(client, /\/captures\/linked\/\$\{encodeURIComponent\(input\.captureId\)\}/);
+  assert.match(client, /"x-capture-token": input\.token/);
+  assert.match(client, /const authorization = sessionHeaders\(\)/);
+  assert.match(client, /\.\.\.authorization,/);
+});

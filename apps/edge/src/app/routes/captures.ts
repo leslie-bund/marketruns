@@ -10,6 +10,7 @@ import { captureObjectKey } from "../../media.js";
 import { correlationHeaders } from "../middleware/request-id.js";
 import { requireOpsRole, withOpsAuth } from "../../ops-console/auth.js";
 import type { Participant } from "../middleware/participant.js";
+import { completeLinkedCapture } from "../../logistics/linked-captures.js";
 
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 const MAX_VIDEO_BYTES = 50 * 1024 * 1024;
@@ -213,6 +214,7 @@ export function capturesRoute(): Hono<{ Bindings: Env }> {
   const app = new Hono<{ Bindings: Env }>();
 
   app.post("/muster", withOpsAuth(), requireOpsRole("operator"), musterUpload);
+  app.post("/linked/:captureId", (c) => completeLinkedCapture(c));
 
   app.post("/", async (c) => {
     const who = c.get("participant");

@@ -151,6 +151,10 @@ test("long option lists render a searchable five-item page with navigation", asy
   assert.match(html, /Item 1/);
   assert.doesNotMatch(html, /Item 6/);
   assert.match(html, /aria-label="Next page"/);
+  assert.ok(html.indexOf("<svg") < html.indexOf('type="search"'));
+  const styles = await readFile(new URL("../src/index.css", import.meta.url), "utf8");
+  assert.match(styles, /label\.search-field \{ flex-direction: row; align-items: center;/);
+  assert.match(styles, /\.search-field > svg \{ flex: none; align-self: center;/);
 });
 
 test("interactive map selections normalize coordinates to four decimals", async () => {

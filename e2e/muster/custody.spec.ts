@@ -7,7 +7,16 @@ const challenge = {
   code: "ABCD1234", qrPayload: "marketruns-custody-challenge-1",
 };
 const verification = { ...challenge, consumedAt: null, valid: true };
-const photo = { name: "handoff.png", mimeType: "image/png", buffer: Buffer.from("synthetic-e2e-image") };
+const capture = {
+  captureId: "capture:1", subjectKind: "custody-challenge", subjectId: "challenge:1", status: "pending",
+  captureUrl: "marketruns://muster-capture?captureId=capture%3A1&token=synthetic-one-time-token-for-e2e",
+  captureRef: null, capturedAt: null, expiresAt: Date.now() + 300000,
+};
+
+async function createLinkedCapture(page: Page) {
+  await page.getByRole("button", { name: "Create mobile capture link" }).click();
+  await expect(page.getByText("Linked mobile evidence ready")).toBeVisible();
+}
 
 async function prepareCustody(page: Page, confirmStatus = 200) {
   await mockMuster(page, { role: "receiver" });
@@ -18,7 +27,16 @@ async function prepareCustody(page: Page, confirmStatus = 200) {
     return json(route, challenge, 201);
   });
   await page.route("**/api/operator/custody-verify", (route) => json(route, verification));
-  await page.route("**/api/operator/captures", (route) => json(route, { ref: "r2://archive/custody/1", capturedAt: fixtures.now }, 201));
+  await page.route("**/api/operator/linked-capture-create", async (route) => {
+    expect(route.request().postDataJSON()).toEqual({
+      subjectKind: "custody-challenge", subjectId: "challenge:1", organizationId: "org:e2e", pointId: "point:a",
+    });
+    return json(route, capture, 201);
+  });
+  await page.route("**/api/operator/linked-capture-status*", (route) => json(route, {
+    ...capture, status: "captured", captureUrl: null,
+    captureRef: "r2://archive/custody/1", capturedAt: fixtures.now,
+  }));
   await page.route("**/api/operator/custody-confirm", (route) => confirmStatus === 200 ? json(route, {
     id: "event:1", eventId: "event:1", actorId: "participant:e2e", action: "sortation-receipt", connectivity: "online",
     state: "confirmed", status: "confirmed", photoRefs: ["r2://archive/custody/1"], occurredAt: fixtures.now,
@@ -33,16 +51,16 @@ async function prepareCustody(page: Page, confirmStatus = 200) {
   await page.getByLabel("Cart IDs").fill("cart:1");
   await page.getByRole("button", { name: "Issue custody challenge" }).click();
   await expect(page.getByText("ABCD1234", { exact: true })).toBeVisible();
+  await expect(page.locator('input[type="file"]')).toHaveCount(0);
 }
 
-test("complete QR plus fresh photo confirms custody only after edge acceptance", async ({ page }) => {
+test("complete QR plus linked mobile photo confirms custody only after edge acceptance", async ({ page }) => {
   await prepareCustody(page);
   await expect(page.getByRole("button", { name: "Confirm custody with photo" })).toBeDisabled();
   await page.getByRole("button", { name: "Verify proof" }).click();
   await expect(page.getByText("Proof valid; custody is not confirmed")).toBeVisible();
   await expect(page.getByRole("button", { name: "Confirm custody with photo" })).toBeDisabled();
-  await page.getByLabel("Fresh handoff photo").setInputFiles(photo);
-  await expect(page.getByText("Private evidence upload complete")).toBeVisible();
+  await createLinkedCapture(page);
   await page.getByRole("button", { name: "Confirm custody with photo" }).click();
   await expect(page.getByText("Edge confirmation accepted")).toBeVisible();
   await expect(page.getByText("event:1", { exact: true })).toBeVisible();
@@ -54,8 +72,7 @@ test("short-code proof follows the same evidence gate and offline returns pendin
   await expect(page.getByLabel("Challenge ID")).toHaveValue("challenge:1");
   await expect(page.getByLabel("One-time short code")).toHaveValue("ABCD1234");
   await page.getByRole("button", { name: "Verify proof" }).click();
-  await page.getByLabel("Fresh handoff photo").setInputFiles(photo);
-  await expect(page.getByText("Private evidence upload complete")).toBeVisible();
+  await createLinkedCapture(page);
   await page.getByLabel("Connectivity").selectOption("offline");
   await page.getByRole("button", { name: "Record pending custody" }).click();
   await expect(page.getByText("Pending sync only — not confirmed")).toBeVisible();
@@ -65,29 +82,28 @@ test("short-code proof follows the same evidence gate and offline returns pendin
 test("reused or rejected evidence leaves no local confirmed custody state", async ({ page }) => {
   await prepareCustody(page, 409);
   await page.getByRole("button", { name: "Verify proof" }).click();
-  await page.getByLabel("Fresh handoff photo").setInputFiles(photo);
-  await expect(page.getByText("Private evidence upload complete")).toBeVisible();
+  await createLinkedCapture(page);
   await page.getByRole("button", { name: "Confirm custody with photo" }).click();
   await expect(page.locator('[role="alert"]:not(#__next-route-announcer__)')).toContainText("No local custody state was changed");
   await expect(page.locator('[role="alert"]:not(#__next-route-announcer__)')).toContainText("Custody challenge was already used");
   await expect(page.getByText("Edge confirmation accepted")).toHaveCount(0);
 });
 
-test("failed private upload disables confirmation and can be retried", async ({ page }) => {
-  let upload = 0;
+test("failed linked capture creation disables confirmation and can be retried", async ({ page }) => {
+  let creation = 0;
   await prepareCustody(page);
-  await page.unroute("**/api/operator/captures");
-  await page.route("**/api/operator/captures", (route) => {
-    upload += 1;
-    return upload === 1
+  await page.unroute("**/api/operator/linked-capture-create");
+  await page.route("**/api/operator/linked-capture-create", (route) => {
+    creation += 1;
+    return creation === 1
       ? json(route, { error: "storage-unavailable", message: "Private storage unavailable" }, 503)
-      : json(route, { ref: "r2://archive/custody/retry", capturedAt: fixtures.now }, 201);
+      : json(route, capture, 201);
   });
   await page.getByRole("button", { name: "Verify proof" }).click();
-  await page.getByLabel("Fresh handoff photo").setInputFiles(photo);
-  await expect(page.getByText("Evidence upload failed; confirmation is disabled")).toBeVisible();
+  await page.getByRole("button", { name: "Create mobile capture link" }).click();
+  await expect(page.getByText("Private storage unavailable", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Confirm custody with photo" })).toBeDisabled();
-  await page.getByLabel("Fresh handoff photo").setInputFiles(photo);
-  await expect(page.getByText("Private evidence upload complete")).toBeVisible();
+  await page.getByRole("button", { name: "Create mobile capture link" }).click();
+  await expect(page.getByText("Linked mobile evidence ready")).toBeVisible();
   await expect(page.getByRole("button", { name: "Confirm custody with photo" })).toBeEnabled();
 });

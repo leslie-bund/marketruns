@@ -1,8 +1,9 @@
 "use client";
 
-import { useRef, useState, type ChangeEvent, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { useOperator } from "../../../components/operator-context";
-import { operatorCapture, operatorPost } from "../../../src/lib/operator-api";
+import LinkedCaptureField from "../../../components/linked-capture";
+import { operatorPost } from "../../../src/lib/operator-api";
 import { canConfirmCustody, type CustodyCapture } from "../../../src/lib/custody-workflow";
 import {
   CustodyEventSchema,
@@ -36,8 +37,6 @@ export default function CustodyPage() {
   const [capture, setCapture] = useState<CustodyCapture | null>(null);
   const [connectivity, setConnectivity] = useState<"online" | "offline">("online");
   const confirmationKey = useRef<string | null>(null);
-  const captureVersion = useRef(0);
-  const photoInput = useRef<HTMLInputElement>(null);
   const allowed = can("custody:confirm");
 
   function currentProof(): CustodyProof {
@@ -51,9 +50,7 @@ export default function CustodyPage() {
   }
 
   function clearCapture() {
-    captureVersion.current += 1;
     setCapture(null); confirmationKey.current = null;
-    if (photoInput.current) photoInput.current.value = "";
   }
 
   async function issue(event: FormEvent<HTMLFormElement>) {
@@ -90,31 +87,6 @@ export default function CustodyPage() {
     finally { setPending(""); }
   }
 
-  async function captureChanged(event: ChangeEvent<HTMLInputElement>) {
-    const file = event.target.files?.[0];
-    const version = ++captureVersion.current;
-    confirmationKey.current = null;
-    setConfirmation(null); setError("");
-    if (!file || !scope) {
-      setCapture(null);
-      return;
-    }
-    setCapture({ name: file.name, status: "uploading" });
-    try {
-      const uploaded = await operatorCapture(scope, file);
-      if (captureVersion.current !== version) return;
-      setCapture({ name: file.name, status: "ready", ref: uploaded.ref, capturedAt: uploaded.capturedAt });
-      confirmationKey.current = crypto.randomUUID();
-    } catch (cause) {
-      if (captureVersion.current !== version) return;
-      setCapture({
-        name: file.name,
-        status: "failed",
-        error: cause instanceof Error ? cause.message : "Private evidence upload failed.",
-      });
-    }
-  }
-
   async function confirm(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!scope || !verification || capture?.status !== "ready") return;
@@ -141,10 +113,7 @@ export default function CustodyPage() {
         <section className="panel">
           <span className="eyebrow">03 · PHOTO-BACKED CONFIRMATION</span><h2>Confirm or record pending</h2>
           <form className="stack-form" onSubmit={confirm}>
-            <label className="file-capture"><span>Fresh handoff photo</span><input ref={photoInput} type="file" accept="image/jpeg,image/png,image/webp" capture="environment" required disabled={!allowed || pending === "confirm"} onChange={(event) => void captureChanged(event)} /><small>The selected image is uploaded to private edge storage. Only the edge-issued reference and server timestamp are used for custody.</small></label>
-            {capture?.status === "uploading" && <p className="form-message" role="status">Uploading {capture.name} to private edge storage… Confirmation is disabled.</p>}
-            {capture?.status === "ready" && <div className="form-result success" role="status"><strong>Private evidence upload complete</strong><p>{capture.name} · server captured {formatDate(capture.capturedAt)}</p><code className="mono">{capture.ref}</code></div>}
-            {capture?.status === "failed" && <div className="form-result error" role="alert"><strong>Evidence upload failed; confirmation is disabled</strong><p>{capture.error}</p><p>Select the image again to retry. No custody event was recorded.</p></div>}
+            {challenge && scope ? <LinkedCaptureField key={challenge.challengeId} scope={scope} subjectKind="custody-challenge" subjectId={challenge.challengeId} label="Fresh handoff photo" disabled={!allowed || pending === "confirm"} value={capture} onChange={(next) => { setCapture(next); setConfirmation(null); confirmationKey.current = next?.status === "ready" ? crypto.randomUUID() : null; }} onError={setError} /> : <p className="form-message">Issue a challenge before creating its linked mobile capture.</p>}
             <label>Connectivity<select value={connectivity} onChange={(event) => { setConnectivity(event.target.value as "online" | "offline"); setConfirmation(null); }}><option value="online">Online — confirm custody</option><option value="offline">Offline — pending sync only</option></select></label>
             <p className="form-message">Offline submission uses the pending endpoint and never displays confirmed custody. Photo upload and pending submission both require a reachable BFF; no local queue is created.</p>
             <button className="button" disabled={!canConfirmCustody({ allowed, verified: Boolean(verification), capture, pending: pending !== "", confirmed: confirmation?.state === "confirmed" })}>{pending === "confirm" ? "Submitting evidence…" : capture?.status === "uploading" ? "Uploading photo…" : connectivity === "offline" ? "Record pending custody" : "Confirm custody with photo"}</button>

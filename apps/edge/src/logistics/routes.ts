@@ -232,9 +232,8 @@ export function opsLogisticsRoutes(options: LogisticsRouteOptions = {}): Hono<Lo
     if (!origin.candidateForNewRoutes || !destination.candidateForNewRoutes) {
       throw new LogisticsError(409, "point-not-operational", "Route previews require operational, verified Points");
     }
-    const destinationMarkets = new Set(destination.marketIds);
-    const marketIds = origin.marketIds.filter((marketId) => destinationMarkets.has(marketId));
-    if (marketIds.length === 0) throw new LogisticsError(409, "route-market-mismatch", "The endpoints need an explicitly shared Market mapping");
+    const marketIds = origin.marketIds;
+    if (marketIds.length === 0) throw new LogisticsError(409, "route-market-mismatch", "The origin Point needs an explicit Market mapping");
     const cache = options.routeCache ?? (resources ? new PostgresLogisticsRouteCache(resources.db) : undefined);
     if (!cache) throw new LogisticsError(503, "route-cache-unconfigured", "A Postgres logistics route cache is required");
     const now = options.now?.() ?? Date.now();

@@ -1,5 +1,4 @@
 import { z, type ZodType } from "zod";
-import { OperatorCaptureSchema, type OperatorCapture } from "./logistics";
 import {
   PremisesEvidenceUploadSchema,
   VerificationDocumentUploadSchema,
@@ -43,7 +42,8 @@ function scopeQuery(scope: OperatorScope): string {
 }
 
 export async function operatorGet<T>(operation: string, scope: OperatorScope, schema: ZodType<T>): Promise<T> {
-  const response = await fetch(`/api/operator/${operation}${scopeQuery(scope)}`, { credentials: "same-origin", cache: "no-store" });
+  const separator = operation.includes("?") ? "&" : "?";
+  const response = await fetch(`/api/operator/${operation}${separator}${scopeQuery(scope).slice(1)}`, { credentials: "same-origin", cache: "no-store" });
   return responseJson(response, schema);
 }
 
@@ -61,19 +61,6 @@ export async function operatorPost<T>(
     body: JSON.stringify({ ...input, ...scope }),
   });
   return responseJson(response, schema);
-}
-
-export async function operatorCapture(scope: OperatorScope, photo: File): Promise<OperatorCapture> {
-  const form = new FormData();
-  form.set("organizationId", scope.organizationId);
-  form.set("pointId", scope.pointId);
-  form.set("photo", photo);
-  const response = await fetch("/api/operator/captures", {
-    method: "POST",
-    credentials: "same-origin",
-    body: form,
-  });
-  return responseJson(response, OperatorCaptureSchema);
 }
 
 export async function operatorVerificationDocumentUpload(

@@ -1,8 +1,9 @@
 "use client";
 
-import { useRef, useState, type ChangeEvent, type Dispatch, type FormEvent, type SetStateAction } from "react";
+import { useState, type FormEvent } from "react";
 import { useOperator } from "../../../components/operator-context";
-import { operatorCapture, operatorPost } from "../../../src/lib/operator-api";
+import LinkedCaptureField from "../../../components/linked-capture";
+import { operatorPost } from "../../../src/lib/operator-api";
 import type { CustodyCapture } from "../../../src/lib/custody-workflow";
 import {
   RoutesSchema,
@@ -29,8 +30,6 @@ export default function LoadsPage() {
   const [measurementError, setMeasurementError] = useState("");
   const [sealResult, setSealResult] = useState<SecondMileSeal | null>(null);
   const [measurementResult, setMeasurementResult] = useState<SortationCartMeasurement | null>(null);
-  const sealPhotoInput = useRef<HTMLInputElement>(null);
-  const measurementPhotoInput = useRef<HTMLInputElement>(null);
   const allowed = can("inventory:manage");
   const loads = Array.from(new Map((routes.data?.routes ?? []).flatMap((route) => route.pallets).map((load) => [load.loadId, load])).values());
   const selected = loads.find((load) => load.loadId === selectedLoadId) ?? loads.find((load) => load.status === "building") ?? loads[0] ?? null;
@@ -48,7 +47,6 @@ export default function LoadsPage() {
     setSealCapture(null);
     setSealResult(null);
     setSealError("");
-    if (sealPhotoInput.current) sealPhotoInput.current.value = "";
   }
 
   function selectCart(cartId: string) {
@@ -56,24 +54,6 @@ export default function LoadsPage() {
     setMeasurementCapture(null);
     setMeasurementResult(null);
     setMeasurementError("");
-    if (measurementPhotoInput.current) measurementPhotoInput.current.value = "";
-  }
-
-  async function captureChanged(
-    event: ChangeEvent<HTMLInputElement>,
-    setCapture: Dispatch<SetStateAction<CustodyCapture | null>>,
-    setError: Dispatch<SetStateAction<string>>,
-  ) {
-    const file = event.target.files?.[0];
-    setError("");
-    if (!file || !scope) { setCapture(null); return; }
-    setCapture({ name: file.name, status: "uploading" });
-    try {
-      const uploaded = await operatorCapture(scope, file);
-      setCapture({ name: file.name, status: "ready", ref: uploaded.ref, capturedAt: uploaded.capturedAt });
-    } catch (cause) {
-      setCapture({ name: file.name, status: "failed", error: cause instanceof Error ? cause.message : "Private evidence upload failed." });
-    }
   }
 
   async function measure(event: FormEvent<HTMLFormElement>) {
@@ -94,8 +74,7 @@ export default function LoadsPage() {
       setMeasurementResult(measured);
       setSelectedCartId("");
       setMeasurementCapture(null);
-      if (measurementPhotoInput.current) measurementPhotoInput.current.value = "";
-      form.reset();
+        form.reset();
       refresh();
     } catch (cause) {
       setMeasurementError(cause instanceof Error ? cause.message : "Cart measurement failed.");
@@ -146,10 +125,7 @@ export default function LoadsPage() {
               <label>Actual weight (kg)<input name="actualWeightKg" type="number" min="0.001" step="any" required disabled={!allowed || measurementPending || !selectedCart} /></label>
               <label>Actual volume (cm³)<input name="actualVolumeCm3" type="number" min="1" step="any" required disabled={!allowed || measurementPending || !selectedCart} /></label>
             </div>
-            <label className="file-capture"><span>Fresh measurement evidence photo</span><input ref={measurementPhotoInput} type="file" accept="image/jpeg,image/png,image/webp" capture="environment" required disabled={!allowed || measurementPending || !selectedCart} onChange={(event) => { setMeasurementResult(null); void captureChanged(event, setMeasurementCapture, setMeasurementError); }} /><small>The edge verifies the capture is fresh, follows confirmed Sortation receipt, and stores the evidence privately.</small></label>
-            {measurementCapture?.status === "uploading" ? <p className="form-message" role="status">Uploading {measurementCapture.name} to private edge storage…</p> : null}
-            {measurementCapture?.status === "ready" ? <div className="form-result success" role="status"><strong>Fresh evidence ready</strong><p>{measurementCapture.name} · {formatDate(measurementCapture.capturedAt)}</p></div> : null}
-            {measurementCapture?.status === "failed" ? <div className="form-result error" role="alert"><strong>Evidence upload failed</strong><p>{measurementCapture.error}</p></div> : null}
+            {selectedCart ? <LinkedCaptureField key={selectedCart.cartId} scope={scope} subjectKind="cart" subjectId={selectedCart.cartId} label="Fresh measurement evidence" disabled={!allowed || measurementPending} value={measurementCapture} onChange={(capture) => { setMeasurementResult(null); setMeasurementCapture(capture); }} onError={setMeasurementError} /> : null}
             {!allowed ? <p className="form-message error">A receiver, manager, or owner Point Role is required.</p> : null}
             {measurementError ? <div className="form-result error" role="alert">{measurementError}</div> : null}
             {measurementResult ? <div className="form-result success" role="status"><strong>Cart {measurementResult.cartId} measured</strong><p>{measurementResult.actualWeightKg} kg · {measurementResult.actualVolumeCm3} cm³</p><p>{measurementResult.plannedLoadIds.length > 0 ? `Pallet planning updated: ${measurementResult.plannedLoadIds.join(", ")}` : "Measurement saved. The Cart is waiting for a compatible Directed Route and Second-Mile Runner weight capacity."}</p></div> : null}
@@ -174,10 +150,7 @@ export default function LoadsPage() {
           <form className="stack-form" onSubmit={seal}>
             <label>Second-Mile load<select aria-label="Second-Mile load" value={selected?.loadId ?? ""} onChange={(event) => selectLoad(event.target.value)} required><option value="" disabled>Select a load</option>{loads.map((load) => <option key={load.loadId} value={load.loadId}>{load.loadId} · {load.status}</option>)}</select></label>
             {selected ? <p className="form-message">{selected.cartIds.length} whole Carts · {selected.declaredBagCount} declared Bags · {selected.weightCapacityKg ?? "—"} kg Runner limit. The edge derives actual totals from the member Cart measurements.</p> : null}
-            <label className="file-capture"><span>Fresh seal evidence photo</span><input ref={sealPhotoInput} type="file" accept="image/jpeg,image/png,image/webp" capture="environment" required disabled={!allowed || sealPending || selected?.status !== "building"} onChange={(event) => { setSealResult(null); void captureChanged(event, setSealCapture, setSealError); }} /><small>The edge stores the image privately and supplies the capture timestamp used by the seal command.</small></label>
-            {sealCapture?.status === "uploading" ? <p className="form-message" role="status">Uploading {sealCapture.name} to private edge storage…</p> : null}
-            {sealCapture?.status === "ready" ? <div className="form-result success" role="status"><strong>Fresh evidence ready</strong><p>{sealCapture.name} · {formatDate(sealCapture.capturedAt)}</p><code className="mono">{sealCapture.ref}</code></div> : null}
-            {sealCapture?.status === "failed" ? <div className="form-result error" role="alert"><strong>Evidence upload failed</strong><p>{sealCapture.error}</p></div> : null}
+            {selected ? <LinkedCaptureField key={selected.loadId} scope={scope} subjectKind="load" subjectId={selected.loadId} label="Fresh seal evidence" disabled={!allowed || sealPending || selected.status !== "building"} value={sealCapture} onChange={(capture) => { setSealResult(null); setSealCapture(capture); }} onError={setSealError} /> : null}
             {!allowed ? <p className="form-message error">A receiver, manager, or owner Point Role is required.</p> : null}
             {sealError ? <div className="form-result error" role="alert">{sealError}</div> : null}
             {sealResult ? <div className="form-result success" role="status"><strong>Load {sealResult.loadId} sealed by the edge</strong><p>{sealResult.actualWeightKg} kg · {sealResult.actualVolumeCm3} cm³ · sealed by {sealResult.measuredBy}</p><p>After confirmed delivery, Ops → Logistics → Manual finance reviews the actual weight, distance, and Runner Contract weekly. No automatic Dispatch or buyer reprice is created.</p></div> : null}

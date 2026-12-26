@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   CustodyConfirmInputSchema,
   IncomingCartsSchema,
+  LinkedCaptureInputSchema,
+  LinkedCaptureSchema,
   OperatorDashboardSchema,
   RunsSchema,
   SecondMileSealInputSchema,
@@ -25,6 +27,16 @@ describe("operator logistics DTO validation", () => {
       }],
     }).items[0]?.cartId).toBe("cart-1");
     expect(IncomingCartsSchema.safeParse({ carts: [] }).success).toBe(false);
+  });
+
+  it("validates one-time linked capture sessions and their edge-owned evidence", () => {
+    const input = LinkedCaptureInputSchema.parse({ subjectKind: "cart", subjectId: "cart-1" });
+    expect(input.subjectKind).toBe("cart");
+    expect(LinkedCaptureInputSchema.safeParse({ ...input, ref: "client-forged" }).success).toBe(false);
+    expect(LinkedCaptureSchema.parse({
+      captureId: "capture-1", subjectKind: "cart", subjectId: "cart-1", status: "captured", captureUrl: null,
+      captureRef: "r2://archive/evidence/linked-captures/capture-1/photo.jpg", capturedAt: 1000, expiresAt: 2000,
+    })).toMatchObject({ status: "captured", captureUrl: null });
   });
 
   it("maps only edge-returned Trip geometry and assignment fields", () => {

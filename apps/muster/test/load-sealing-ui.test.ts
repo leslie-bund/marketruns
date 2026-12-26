@@ -12,8 +12,15 @@ describe("Second-Mile load sealing UI", () => {
     expect(page).toContain('selected?.status !== "building"');
     expect(page).toContain('name="actualWeightKg"');
     expect(page).toContain('name="actualVolumeCm3"');
-    expect(page).toContain('capture="environment"');
-    expect(page).toContain("operatorCapture(scope, file)");
+    expect(page).toContain('subjectKind="cart"');
+    expect(page).toContain('subjectKind="load"');
+    expect(page).toContain("LinkedCaptureField");
+    expect(page).not.toContain('type="file"');
+    const capture = read("components/linked-capture.tsx");
+    expect(capture).toContain('operatorPost("linked-capture-create"');
+    expect(capture).toContain("linked-capture-status?captureId=");
+    expect(capture).toContain("Desktop uploads are not accepted");
+    expect(capture).not.toContain('type="file"');
     expect(page).toContain("measurementCapture?.status !== \"ready\"");
     expect(page).toContain("sealCapture?.status !== \"ready\"");
     expect(page).toContain("The edge derives actual totals from the member Cart measurements");

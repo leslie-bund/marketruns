@@ -9,6 +9,7 @@ export interface OperatorPathParameters {
   deliveryGroupId?: string;
   loadId?: string;
   cartId?: string;
+  captureId?: string;
 }
 
 export interface OperatorContract {
@@ -25,6 +26,15 @@ export const operatorContracts = {
   "incoming-carts": { method: "GET", permission: null, path: (scope) => pointPath(scope, "/carts/incoming") },
   inventory: { method: "GET", permission: null, path: (scope) => pointPath(scope, "/inventory") },
   "inventory-movements": { method: "POST", permission: "inventory:manage", path: (scope) => pointPath(scope, "/inventory/movements") },
+  "linked-capture-create": { method: "POST", permission: "inventory:manage", path: (scope) => pointPath(scope, "/capture-links") },
+  "linked-capture-status": {
+    method: "GET",
+    permission: null,
+    path: (scope, parameters) => {
+      if (!parameters?.captureId) throw new Error("captureId is required for linked capture status");
+      return pointPath(scope, `/capture-links/${encodeURIComponent(parameters.captureId)}`);
+    },
+  },
   "second-mile-carts": { method: "GET", permission: null, path: (scope) => pointPath(scope, "/second-mile-carts") },
   "sortation-cart-measurement": {
     method: "POST",

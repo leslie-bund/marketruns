@@ -16,6 +16,23 @@ export const OperatorCaptureSchema = z.object({
 }).strict();
 export type OperatorCapture = z.infer<typeof OperatorCaptureSchema>;
 
+export const LinkedCaptureSubjectKindSchema = z.enum(["cart", "load", "custody-challenge"]);
+export const LinkedCaptureInputSchema = z.object({
+  subjectKind: LinkedCaptureSubjectKindSchema,
+  subjectId: IdSchema,
+}).strict();
+export const LinkedCaptureSchema = z.object({
+  captureId: IdSchema,
+  subjectKind: LinkedCaptureSubjectKindSchema,
+  subjectId: IdSchema,
+  status: z.enum(["pending", "captured"]),
+  captureUrl: z.string().min(1).nullable(),
+  captureRef: z.string().min(1).nullable(),
+  capturedAt: TimestampSchema.nullable(),
+  expiresAt: TimestampSchema,
+}).strict();
+export type LinkedCapture = z.infer<typeof LinkedCaptureSchema>;
+
 export const OperatorDashboardSchema = z.object({
   pointId: IdSchema,
   incomingCarts: NonnegativeSchema,

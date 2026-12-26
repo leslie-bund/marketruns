@@ -132,7 +132,7 @@ describe("Ops logistics routes", () => {
     expect(await response.json()).toMatchObject({
       originPointId: "point:origin",
       destinationPointId: "point:destination",
-      marketIds: ["market:shared"],
+      marketIds: ["market:a", "market:shared"],
       geometry: { type: "LineString", coordinates: [[3.39, 6.45], [3.395, 6.455], [3.4, 6.46]] },
       distanceMeters: 1250,
       durationMs: 95200,

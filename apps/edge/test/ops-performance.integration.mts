@@ -25,6 +25,8 @@ const plan = `${PREFIX}-plan`;
 const cart = `${PREFIX}-cart`;
 const product = `${PREFIX}-product`;
 const load = `${PREFIX}-load`;
+const incompleteLoad = `${PREFIX}-incomplete-load`;
+const incompleteTrip = `${PREFIX}-incomplete-trip`;
 const pallet = `${PREFIX}-pallet`;
 const secondTrip = `${PREFIX}-second-trip`;
 const successiveTrip = `${PREFIX}-successive-trip`;
@@ -43,20 +45,20 @@ function geometry(a, b) {
 async function cleanupOperations(client) {
   await client`DELETE FROM manual_payout_approvals WHERE worksheet_id IN (${secondWorksheet}, ${consolidationWorksheet})`;
   await client`DELETE FROM manual_payout_worksheets WHERE id IN (${secondWorksheet}, ${consolidationWorksheet})`;
-  await client`DELETE FROM fulfillment_leg_settlements WHERE trip_id IN (${secondTrip}, ${successiveTrip}, ${lastTrip})`;
-  await client`DELETE FROM dispatch_assignments WHERE trip_id IN (${secondTrip}, ${successiveTrip}, ${lastTrip})`;
-  await client`DELETE FROM dispatch_offers WHERE trip_id IN (${secondTrip}, ${successiveTrip}, ${lastTrip})`;
-  await client`DELETE FROM fulfillment_route_revisions WHERE trip_id IN (${secondTrip}, ${successiveTrip}, ${lastTrip})`;
+  await client`DELETE FROM fulfillment_leg_settlements WHERE trip_id IN (${secondTrip}, ${successiveTrip}, ${lastTrip}, ${incompleteTrip})`;
+  await client`DELETE FROM dispatch_assignments WHERE trip_id IN (${secondTrip}, ${successiveTrip}, ${lastTrip}, ${incompleteTrip})`;
+  await client`DELETE FROM dispatch_offers WHERE trip_id IN (${secondTrip}, ${successiveTrip}, ${lastTrip}, ${incompleteTrip})`;
+  await client`DELETE FROM fulfillment_route_revisions WHERE trip_id IN (${secondTrip}, ${successiveTrip}, ${lastTrip}, ${incompleteTrip})`;
   await client`DELETE FROM fulfillment_outbox WHERE id LIKE ${PREFIX + "-%"}`;
   await client`DELETE FROM custody_event_subjects WHERE event_id LIKE ${PREFIX + "-event-%"}`;
   await client`DELETE FROM custody_events WHERE id LIKE ${PREFIX + "-event-%"}`;
   await client`DELETE FROM custody_challenges WHERE id LIKE ${PREFIX + "-challenge-%"}`;
   await client`DELETE FROM packaging_discrepancies WHERE cart_id = ${cart}`;
-  await client`DELETE FROM fulfillment_trip_stops WHERE trip_id IN (${secondTrip}, ${successiveTrip}, ${lastTrip})`;
-  await client`DELETE FROM fulfillment_trips WHERE id IN (${secondTrip}, ${successiveTrip}, ${lastTrip})`;
+  await client`DELETE FROM fulfillment_trip_stops WHERE trip_id IN (${secondTrip}, ${successiveTrip}, ${lastTrip}, ${incompleteTrip})`;
+  await client`DELETE FROM fulfillment_trips WHERE id IN (${secondTrip}, ${successiveTrip}, ${lastTrip}, ${incompleteTrip})`;
   await client`DELETE FROM logistics_routes WHERE id = ${lastRoute}`;
-  await client`DELETE FROM second_mile_load_carts WHERE load_id = ${load}`;
-  await client`DELETE FROM second_mile_loads WHERE id = ${load}`;
+  await client`DELETE FROM second_mile_load_carts WHERE load_id IN (${load}, ${incompleteLoad})`;
+  await client`DELETE FROM second_mile_loads WHERE id IN (${load}, ${incompleteLoad})`;
   await client`DELETE FROM fulfillment_product_packaging WHERE product_id = ${product}`;
   await client`DELETE FROM fulfillment_checkout_quotes WHERE cart_id = ${cart}`;
   await client`DELETE FROM fulfillment_plan_groups WHERE plan_id = ${plan}`;
@@ -320,6 +322,17 @@ test("real custody, transport, worksheet, and Last-Mile snapshots populate denom
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test("mixed sealed and unmeasured loads return null route capacity instead of a partial aggregate", async () => {
+  await seedOperations();
+  const client = resources.client;
+  await client`INSERT INTO second_mile_loads (id,pallet_id,sortation_point_id,consolidation_point_id,status,weight_capacity_kg,declared_bag_count,created_at)
+    VALUES (${incompleteLoad},${`${incompleteLoad}-pallet`},${sortA},${consolidation},'building',20,1,${iso(NOW - 300000)})`;
+  await client`INSERT INTO fulfillment_trips (id,plan_id,leg,route_id,route_version,proposed_geometry,proposed_distance_meters,proposed_duration_ms,second_mile_load_id,status,created_at)
+    VALUES (${incompleteTrip},${plan},'second-mile',${transferRoute},1,${JSON.stringify(geometry({ latitude: 6.5, longitude: 3.3 }, { latitude: 6.51, longitude: 3.31 }))}::jsonb,10000,300000,${incompleteLoad},'proposed',${iso(NOW - 300000)})`;
+  const body = await performance();
+  assert.equal(body.routes.find((route) => route.id === `${transferRoute}:1`).capacity, null);
 });
 
 test("real Postgres accepts one Pallet on successive Trips only with the nonunique compatibility index", async () => {

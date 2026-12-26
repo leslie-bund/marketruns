@@ -7,6 +7,8 @@ import { createLogisticsDatabase } from "../src/logistics/db.js";
 import { issueCustodyChallenge } from "../src/logistics/custody-code.js";
 import { PostgresLogisticsRepository } from "../src/logistics/repository.js";
 import { secondMileOperatorRoutes } from "../src/logistics/second-mile.js";
+import { completeLinkedCapture, linkedCaptureOperatorRoutes } from "../src/logistics/linked-captures.js";
+import { cleanupLinkedCaptures, seedLinkedCapture } from "./linked-capture-fixture.js";
 
 const NOW = 1_800_000_000_000;
 const PREFIX = "second-mile-it";
@@ -66,6 +68,7 @@ async function cleanup() {
   await client`DELETE FROM second_mile_load_carts WHERE load_id = ${load}`;
   await client`DELETE FROM second_mile_loads WHERE id = ${load}`;
   await client`DELETE FROM sortation_cart_measurements WHERE cart_id = ANY(${carts})`;
+  await cleanupLinkedCaptures(client, PREFIX);
   await client`DELETE FROM fulfillment_product_packaging WHERE product_id = ANY(${products})`;
   await client`DELETE FROM fulfillment_plan_groups WHERE plan_id = ${plan}`;
   await client`DELETE FROM fulfillment_carts WHERE cart_id = ANY(${carts})`;
@@ -147,6 +150,10 @@ async function addSortationCustody(cartId, suffix = cartId) {
 }
 
 async function seal(input = sealInput(), pointId = sortation) {
+  for (const [index, evidence] of (input.evidence ?? []).entries()) await seedLinkedCapture(resources.client, {
+    id: `${PREFIX}-capture-seal-${index}-${crypto.randomUUID()}`, subjectKind: "load", subjectId: load, pointId,
+    userId: user, organizationId: organization, participantId: operatorParticipant, ...evidence,
+  });
   const edge = new Hono();
   edge.route("/operator/logistics", secondMileOperatorRoutes({ musterInternalToken: TOKEN, now: () => NOW }));
   return edge.fetch(new Request(`http://edge/operator/logistics/points/${pointId}/loads/${load}/seal`, {
@@ -180,7 +187,7 @@ async function createChallenge(actor, { suffix, action, subjects, pointId, occur
     issuedAt: occurredAt - 1000,
     expiresAt: occurredAt + 60000,
   });
-  return { material, occurredAt };
+  return { material, occurredAt, pointId };
 }
 
 async function confirm(actor, challenge, { suffix, connectivity = "online", eventId = `${PREFIX}-event-${suffix}` } = {}) {
@@ -194,6 +201,12 @@ async function confirm(actor, challenge, { suffix, connectivity = "online", even
     connectivity,
     occurredAt: challenge.occurredAt,
   };
+  if (actor.kind === "operator") await seedLinkedCapture(resources.client, {
+    id: `${PREFIX}-capture-${suffix}`, subjectKind: "custody-challenge", subjectId: challenge.material.id,
+    pointId: challenge.pointId,
+    userId: actor.userId, organizationId: actor.organizationId, participantId: actor.participantId,
+    ref: input.photos[0].ref, capturedAt: input.photos[0].capturedAt,
+  });
   const result = await repository.confirmCustodyChallenge(actor, input, SECRET, challenge.occurredAt + 1000);
   return { result, input };
 }
@@ -375,4 +388,61 @@ test("partial, missing, and wrong-Point receipt subjects cannot receive a sealed
     suffix: "missing", action: "consolidation-receipt", subjects: { cartIds: [`${PREFIX}-missing-cart`] }, pointId: consolidation, occurredAt: NOW + 6000,
   }), (error) => error.code === "custody-subject-mismatch");
   await assertNoReceiptSideEffects();
+});
+
+
+test("linked mobile capture is one-time, Point-bound, and accepted for sealing", async () => {
+  for (const cart of carts) await addSortationCustody(cart);
+  const edge = new Hono();
+  edge.route("/operator/logistics", linkedCaptureOperatorRoutes({ musterInternalToken: TOKEN, now: () => NOW }));
+  const headers = {
+    authorization: `Bearer ${TOKEN}`, "content-type": "application/json", "x-muster-user-id": user,
+    "x-muster-organization-id": organization, "x-muster-point-id": sortation,
+  };
+  const createdResponse = await edge.fetch(new Request(`http://edge/operator/logistics/points/${sortation}/capture-links`, {
+    method: "POST", headers, body: JSON.stringify({ subjectKind: "load", subjectId: load }),
+  }), { DATABASE_URL: databaseUrl });
+  const created = await createdResponse.json();
+  assert.equal(createdResponse.status, 201, JSON.stringify(created));
+  assert.equal(created.status, "pending");
+  const link = new URL(created.captureUrl);
+  const token = link.searchParams.get("token");
+  assert.equal(link.searchParams.get("captureId"), created.captureId);
+  assert.ok(token);
+
+  const objects = new Map();
+  const bucket = {
+    put: async (key, value, metadata) => { objects.set(key, { value, metadata }); },
+    delete: async (key) => { objects.delete(key); },
+  };
+  const mobile = new Hono();
+  mobile.use("*", async (c, next) => {
+    c.set("participant", { id: operatorParticipant, role: "ops", source: "session" });
+    await next();
+  });
+  mobile.post("/captures/linked/:captureId", (c) => completeLinkedCapture(c, () => NOW));
+  const upload = await mobile.fetch(new Request(`http://edge/captures/linked/${created.captureId}`, {
+    method: "POST",
+    headers: { authorization: "Bearer participant-session", "content-type": "image/jpeg", "x-capture-token": token },
+    body: new Uint8Array([255, 216, 255, 217]),
+  }), { DATABASE_URL: databaseUrl, ARCHIVE_BUCKET: bucket });
+  const uploaded = await upload.json();
+  assert.equal(upload.status, 200, JSON.stringify(uploaded));
+  assert.equal(objects.size, 1);
+  const consumed = await mobile.fetch(new Request(`http://edge/captures/linked/${created.captureId}`, {
+    method: "POST",
+    headers: { authorization: "Bearer participant-session", "content-type": "image/jpeg", "x-capture-token": token },
+    body: new Uint8Array([255, 216, 255, 217]),
+  }), { DATABASE_URL: databaseUrl, ARCHIVE_BUCKET: bucket });
+  assert.equal(consumed.status, 409);
+  assert.equal(objects.size, 1);
+
+  const statusResponse = await edge.fetch(new Request(`http://edge/operator/logistics/points/${sortation}/capture-links/${created.captureId}`, { headers }), { DATABASE_URL: databaseUrl });
+  const status = await statusResponse.json();
+  assert.equal(statusResponse.status, 200);
+  assert.equal(status.status, "captured");
+  assert.equal(status.captureRef, uploaded.ref);
+  assert.equal(status.captureUrl, null);
+  const sealed = await seal({ evidence: [{ ref: uploaded.ref, capturedAt: uploaded.capturedAt }], discrepancies: [] });
+  assert.equal(sealed.status, 200, await sealed.text());
 });
