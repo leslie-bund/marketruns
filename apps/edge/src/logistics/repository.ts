@@ -23,6 +23,7 @@ import {
 import type { LogisticsDatabase } from "./db.js";
 import { planSecondMileLoadsAtPoint } from "./second-mile-planner.js";
 import { linkedCaptureEvidenceMatches } from "./linked-capture-evidence.js";
+import type { RunnerPresenceReader } from "./runner-presence.js";
 
 export class LogisticsError extends Error {
   constructor(
@@ -438,6 +439,7 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
   constructor(
     private readonly db: LogisticsDatabase,
     private readonly redis?: LogisticsInvalidationRuntime | null,
+    private readonly presence?: RunnerPresenceReader,
   ) {}
 
   rehearsalProvisioning(input: RehearsalProvisioningRequest): Promise<RehearsalProvisioningChecklist> {
@@ -2454,7 +2456,7 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
         });
       }
       if (state === "confirmed" && decoded.action === "sortation-receipt" && decoded.pointId) {
-        await planSecondMileLoadsAtPoint(tx, decoded.pointId, now);
+        await planSecondMileLoadsAtPoint(tx, decoded.pointId, now, this.presence);
       }
       const stored = requireRow(await one(tx, sql`SELECT * FROM custody_events WHERE id = ${input.eventId}`), "Custody Event was not stored");
       return this.custodyEventProjection(stored, false);

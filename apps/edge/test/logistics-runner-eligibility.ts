@@ -18,6 +18,18 @@ export async function seedEligibleInternalRunner(client, input: {
   }
 }
 
+export function freshRunnerPresence(now: number) {
+  return {
+    read: async () => ({
+      heartbeatAt: now,
+      location: { latitude: 6.5, longitude: 3.3, accuracyMeters: 1, observedAt: now },
+      batteryLevel: 100,
+      batteryObservedAt: now,
+      expiresAt: now + 60_000,
+    }),
+  };
+}
+
 export async function cleanupEligibleInternalRunner(client, prefix: string, runnerId: string) {
   await client`DELETE FROM pool_settlement_accounts WHERE id LIKE ${prefix + "-%-account"}`;
   await client`DELETE FROM runner_pool_memberships WHERE runner_id = ${runnerId}`;

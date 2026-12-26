@@ -11,7 +11,7 @@ import { FulfillmentCheckoutService } from "../src/logistics/checkout-service.js
 import { PostgresLogisticsRouteCache } from "../src/logistics/postgres-route-cache.js";
 import { runPostgresScheduledLogisticsAutomation } from "../src/logistics/automation.js";
 import { measureSortationCart, secondMileOperatorRoutes } from "../src/logistics/second-mile.js";
-import { cleanupEligibleInternalRunner, seedEligibleInternalRunner } from "./logistics-runner-eligibility.js";
+import { cleanupEligibleInternalRunner, freshRunnerPresence, seedEligibleInternalRunner } from "./logistics-runner-eligibility.js";
 import { cleanupLinkedCaptures, seedLinkedCapture } from "./linked-capture-fixture.js";
 import {
   FINAL_ORDER_DISPUTE_WINDOW_MS,
@@ -76,6 +76,7 @@ let handoffCompleted = false;
 let finalSettlementCompleted = false;
 const liveCarts = new Map();
 const holds = new Map();
+const presence = freshRunnerPresence(NOW);
 const cartFinalizations = [];
 const holdBindings = [];
 
@@ -168,6 +169,7 @@ async function automate(now = clock) {
     now,
     osrmBaseUrl: "https://osrm.test",
     fetchImpl: osrmFetch(),
+    presence,
   });
 }
 
@@ -333,7 +335,7 @@ async function seal(loadId, suffix) {
 before(async () => {
   databaseUrl = await resolveIntegrationDatabase({ envVar: "LOGISTICS_TWO_MARKET_TEST_DATABASE_URL" });
   resources = createLogisticsDatabase({ DATABASE_URL: databaseUrl });
-  repository = new PostgresLogisticsRepository(resources.db);
+  repository = new PostgresLogisticsRepository(resources.db, undefined, presence);
   service = new LogisticsService({ repository, custodySecret: SECRET, now: () => clock });
   const checkoutRepository = new PostgresCheckoutRepository(resources.db);
   checkout = new FulfillmentCheckoutService({
@@ -362,7 +364,7 @@ before(async () => {
   await cleanup();
   const client = resources.client;
   for (let index = 0; index < markets.length; index += 1) {
-    await client`INSERT INTO markets (id,name,opens_at,closes_at,config,active,created_at,updated_at) VALUES (${markets[index]},${"Rehearsal Market " + index},${"00:00"},${"23:59"},${JSON.stringify({ closeAt: NOW + 28_800_000, bufferMs: 0, fulfillmentPricing: { sortationPerBagKobo: 100, deliveryMargin: { fixedKobo: 250, bps: 500 } } })}::jsonb,true,${iso(NOW-20000)},${iso(NOW-20000)})`;
+    await client`INSERT INTO markets (id,name,opens_at,closes_at,config,active,created_at,updated_at) VALUES (${markets[index]},${"Rehearsal Market " + index},${"00:00"},${"23:59"},${JSON.stringify({ closeAt: NOW + 28_800_000, bufferMs: 0, geo: { center: { latitude: 6.5, longitude: 3.3 }, radiusMeters: 100000 }, fulfillmentPricing: { sortationPerBagKobo: 100, deliveryMargin: { fixedKobo: 250, bps: 500 } } })}::jsonb,true,${iso(NOW-20000)},${iso(NOW-20000)})`;
     await client`INSERT INTO stores (id,seller_id,market_id,name,exchange_point,pickup_address,pickup_latitude,pickup_longitude,pickup_instructions,joined_at) VALUES (${stores[index]},${sellers[index]},${markets[index]},${"Store " + index},${"Exchange " + index},${"Private seller contact " + index},${6.49 + index/100},${3.29 + index/100},${"Private pickup instructions"},${iso(NOW-20000)})`;
     await client`INSERT INTO seller_listings (id,seller_id,store_id,market_id,name,fulfillment,bag_category_id,bag_category_version,state,created_at,updated_at) VALUES (${listings[index]},${sellers[index]},${stores[index]},${markets[index]},${"Listing " + index},${index === 0 ? "runner-pickup" : "seller-self-submit"},${PREFIX + "-bag-" + index},1,'active',${iso(NOW-20000)},${iso(NOW-20000)})`;
     await client`INSERT INTO archived_products (id,intent_id,cart_id,store_id,market_id,buyer_id,seller_participant_id,final_price_kobo,quantity,retirement_reason,final_state,retired_at) VALUES (${products[index]},${PREFIX + "-intent-" + index},${carts[index]},${stores[index]},${markets[index]},${buyer},${sellers[index]},${index === 0 ? 5000 : 7000},1,'accepted',${JSON.stringify({ id: products[index], status: "accepted" })}::jsonb,${iso(NOW-10000)})`;
@@ -489,7 +491,7 @@ test("connected two-Market replacement rehearsal", { timeout: TEST_TIMEOUT_MS },
         actualWeightKg: index === 0 ? 8 : 4.5,
         actualVolumeCm3: index === 0 ? 1500 : 1000,
         evidence: [evidence],
-      }, clock);
+      }, clock, undefined, presence);
       assert.equal(measurement.idempotent, false);
     }
     const assignedLoads = await rows(sql`SELECT id,pallet_id,declared_bag_count FROM second_mile_loads WHERE sortation_point_id = ${sortation} ORDER BY created_at,id`);

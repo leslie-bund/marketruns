@@ -1,8 +1,10 @@
 import { sql } from "drizzle-orm";
 import type { LogisticsRoute } from "@market-runs/proto";
+import type { GeoFence } from "@market-runs/domain";
 import type { LogisticsDatabase } from "./db.js";
 import type { CheckoutCartPathSnapshot } from "./checkout-repository.js";
 import { LOGISTICS_ROUTE_CACHE_TTL_MS, proposedRouteCacheKey } from "./route-planner.js";
+import { postgresRunnerPresenceReader, runnerPresenceAvailable, type RunnerPresenceReader } from "./runner-presence.js";
 import { parseSqlJson, readSqlRows, sqlMillis, sqlNumber, sqlText, type SqlRow } from "./sql-readers.js";
 
 type Transaction = Parameters<Parameters<LogisticsDatabase["transaction"]>[0]>[0];
@@ -96,15 +98,16 @@ async function candidates(tx: Transaction, pointId: string): Promise<Candidate[]
   });
 }
 
-async function runnerCapacities(tx: Transaction, now: number): Promise<RunnerCapacity[]> {
+async function runnerCapacities(tx: Transaction, now: number, presence?: RunnerPresenceReader): Promise<RunnerCapacity[]> {
   const rows = await readSqlRows(tx, sql`
-    SELECT contract.runner_id, contract.weight_capacity_kg, policy.market_id
+    SELECT contract.runner_id, contract.weight_capacity_kg, policy.market_id, market.config AS market_config
     FROM runner_contracts contract
     JOIN dispatch_policies policy ON policy.market_id IS NOT NULL AND policy.leg = 'second-mile' AND policy.active = true
       AND (contract.channel = 'internal' OR (contract.channel = 'gig' AND policy.gig_enabled = true))
     JOIN participant_capabilities capability ON capability.participant_id = contract.runner_id
       AND capability.capability = 'runner' AND capability.admission = 'admitted'
       AND capability.runner_kind = contract.channel AND capability.suspended_at IS NULL
+    JOIN markets market ON market.id = policy.market_id AND market.active = true
     WHERE contract.leg = 'second-mile' AND contract.active = true
       AND contract.effective_from <= ${date(now)} AND (contract.effective_to IS NULL OR contract.effective_to > ${date(now)})
       AND contract.weight_capacity_kg IS NOT NULL AND contract.weight_capacity_kg > 0
@@ -130,11 +133,15 @@ async function runnerCapacities(tx: Transaction, now: number): Promise<RunnerCap
         WHERE assignment.runner_id = contract.runner_id AND trip.leg = 'second-mile' AND trip.status IN ('assigned', 'in-progress')
       )
   `);
-  return rows.map((row) => ({
+  const available = await Promise.all(rows.map(async (row) => {
+    const config = parseSqlJson<Record<string, unknown>>(row.market_config as Record<string, unknown>);
+    return runnerPresenceAvailable(presence, sqlText(row.market_id), sqlText(row.runner_id), now, config.geo as GeoFence | undefined);
+  }));
+  return rows.flatMap((row, index) => available[index] ? [{
     runnerId: sqlText(row.runner_id),
     marketId: sqlText(row.market_id),
     weightCapacityKg: sqlNumber(row.weight_capacity_kg),
-  }));
+  }] : []);
 }
 
 function capacityFor(carts: Candidate[], contracts: RunnerCapacity[]): number {
@@ -273,10 +280,10 @@ async function createLoad(tx: Transaction, carts: Candidate[], pointId: string, 
   return loadId;
 }
 
-export async function planSecondMileLoadsAtPoint(tx: Transaction, pointId: string, now: number): Promise<string[]> {
+export async function planSecondMileLoadsAtPoint(tx: Transaction, pointId: string, now: number, presence?: RunnerPresenceReader): Promise<string[]> {
   const pending = await candidates(tx, pointId);
   if (pending.length === 0) return [];
-  const contracts = await runnerCapacities(tx, now);
+  const contracts = await runnerCapacities(tx, now, presence ?? postgresRunnerPresenceReader(tx));
   const groups = new Map<string, Candidate[]>();
   for (const cart of pending) {
     const key = `${cart.nextLeg.edgeId}:${cart.nextLeg.edgeVersion}:${cart.nextLeg.destinationPointId}`;
@@ -320,7 +327,7 @@ export async function planSecondMileLoadsAtPoint(tx: Transaction, pointId: strin
   return [...new Set(created)];
 }
 
-export async function planPendingSecondMileLoads(db: LogisticsDatabase, now: number): Promise<string[]> {
+export async function planPendingSecondMileLoads(db: LogisticsDatabase, now: number, presence?: RunnerPresenceReader): Promise<string[]> {
   const points = await readSqlRows(db, sql`
     SELECT DISTINCT challenge.subjects->>'pointId' AS point_id
     FROM custody_events event
@@ -329,7 +336,7 @@ export async function planPendingSecondMileLoads(db: LogisticsDatabase, now: num
   `);
   const created: string[] = [];
   for (const point of points) {
-    created.push(...await db.transaction((tx) => planSecondMileLoadsAtPoint(tx, sqlText(point.point_id), now)));
+    created.push(...await db.transaction((tx) => planSecondMileLoadsAtPoint(tx, sqlText(point.point_id), now, presence)));
   }
   return created;
 }

@@ -28,6 +28,8 @@ import { captureObjectKey } from "../../media.js";
 import { gigRunnerRecipient } from "../../do/run/payments.js";
 import { preAssignmentRunProjection } from "../run-access.js";
 import { clearanceEligibleShopItemRecords, syncStoreToMarket } from "./store-governance.js";
+import { createLogisticsDatabase } from "../../logistics/db.js";
+import { recordRunnerPresence } from "../../logistics/runner-presence.js";
 
 const RunnerTelemetryInput = z.object({
   runnerId: z.string().min(1).optional(),
@@ -224,11 +226,25 @@ export function marketsRoute(): Hono<{ Bindings: Env }> {
     if (parsed.data.currentRunId && !(await telemetryRunBelongsToRunner(c, market, parsed.data.currentRunId))) {
       return errorResponse(403, "forbidden", "currentRunId must be an active Run assigned to the resolved Runner");
     }
-    return marketStub(c).fetch(internalPost("/runner/telemetry", {
+    const response = await marketStub(c).fetch(internalPost("/runner/telemetry", {
       ...parsed.data,
       runnerId,
       marketId: market,
     }, correlationHeaders(c, resolvedHeaders(c))));
+    if (response.ok) {
+      const resources = createLogisticsDatabase(c.env);
+      try {
+        await recordRunnerPresence(resources.db, market, runnerId, {
+          heartbeatAt: parsed.data.heartbeatAt,
+          location: parsed.data.location,
+          batteryLevel: parsed.data.batteryLevel,
+          batteryObservedAt: parsed.data.batteryObservedAt,
+        });
+      } finally {
+        await resources.client.end().catch(() => undefined);
+      }
+    }
+    return response;
   });
   app.all("/:market/runner/*", (c) => errorResponse(404, "not-found", `no route: ${c.req.method} ${new URL(c.req.url).pathname}`));
   app.all("/:market/ops/*", (c) => errorResponse(404, "not-found", `no route: ${c.req.method} ${new URL(c.req.url).pathname}`));

@@ -332,6 +332,21 @@ export const linkedCaptureSessions = pgTable("linked_capture_sessions", {
   )`),
 ]);
 
+export const runnerPresence = pgTable("runner_presence", {
+  marketId: text("market_id").notNull(),
+  runnerId: text("runner_id").notNull(),
+  heartbeatAt: timestamp("heartbeat_at", { withTimezone: true }).notNull(),
+  location: jsonb("location").notNull(),
+  batteryLevel: integer("battery_level").notNull(),
+  batteryObservedAt: timestamp("battery_observed_at", { withTimezone: true }).notNull(),
+  recordedAt: timestamp("recorded_at", { withTimezone: true }).notNull().defaultNow(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+}, (table) => [
+  primaryKey({ columns: [table.marketId, table.runnerId] }),
+  index("runner_presence_expiry_idx").on(table.expiresAt),
+  check("runner_presence_battery_valid", sql`${table.batteryLevel} BETWEEN 0 AND 100`),
+]);
+
 export const fulfillmentTrips = pgTable("fulfillment_trips", {
   id: text("id").primaryKey(),
   planId: text("plan_id").notNull().references(() => fulfillmentPlans.id),

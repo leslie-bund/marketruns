@@ -8,6 +8,7 @@ import { createLogisticsDatabase, type LogisticsDatabase } from "./db.js";
 import { operatorProxyAuth, operatorProxyIdentity } from "./operator-auth.js";
 import { planSecondMileLoadsAtPoint } from "./second-mile-planner.js";
 import { linkedCaptureEvidenceMatches } from "./linked-capture-evidence.js";
+import type { RunnerPresenceReader } from "./runner-presence.js";
 import {
   afterLogisticsCommit,
   LogisticsError,
@@ -227,6 +228,7 @@ export async function measureSortationCart(
   input: SortationCartMeasurementInput,
   now: number,
   redis?: LogisticsInvalidationRuntime | null,
+  presence?: RunnerPresenceReader,
 ): Promise<Record<string, unknown>> {
   let groupIds: string[] = [];
   return afterLogisticsCommit(redis, () => db.transaction(async (tx) => {
@@ -306,7 +308,7 @@ export async function measureSortationCart(
       },
       now,
     });
-    const plannedLoadIds = await planSecondMileLoadsAtPoint(tx, pointId, now);
+    const plannedLoadIds = await planSecondMileLoadsAtPoint(tx, pointId, now, presence);
     return measurementProjection(measurement, false, plannedLoadIds);
   }), () => ({ groupIds }));
 }

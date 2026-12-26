@@ -7,6 +7,7 @@ import {
 import { custodyCodeMatches, parseCustodyQrPayload } from "../src/logistics/custody-code.js";
 import { LogisticsError, type CustodyChallengeWrite, type CustodyConfirmationInput, type CustodyProofInput, type LogisticsRepository, type OperatorScope, type ParticipantActor, type RunnerOfferView } from "../src/logistics/repository.js";
 import { LogisticsService, ManualWorksheetSubmissionSchema, RunnerContractMutationSchema, type LogisticsParticipant } from "../src/logistics/service.js";
+import { runnerPresenceAvailable } from "../src/logistics/runner-presence.js";
 
 const SECRET = "test-logistics-custody-secret-with-32-characters";
 const NOW = 1_800_000_000_000;
@@ -336,6 +337,20 @@ describe("logistics service authorization, readiness, and manual finance", () =>
       .rejects.toMatchObject({ code: "review-write-once" });
     expect(ManualWorksheetSubmissionSchema.safeParse({ ...input, category: "last-mile" }).success).toBe(false);
     expect(ManualWorksheetSubmissionSchema.safeParse({ ...input, category: "sortation" }).success).toBe(false);
+  });
+
+  it("requires fresh, in-Market Presence and sufficient battery for Second-Mile planning", async () => {
+    const presence = {
+      heartbeatAt: NOW, batteryObservedAt: NOW, batteryLevel: 100, expiresAt: NOW + 60_000,
+      location: { latitude: 6.5, longitude: 3.3, accuracyMeters: 1, observedAt: NOW },
+    };
+    const fence = { center: { latitude: 6.5, longitude: 3.3 }, radiusMeters: 1000 };
+    const reader = { read: async () => presence };
+    expect(await runnerPresenceAvailable(reader, "market:a", "runner:one", NOW, fence)).toBe(true);
+    expect(await runnerPresenceAvailable(reader, "market:a", "runner:one", NOW + 60_001, fence)).toBe(false);
+    expect(await runnerPresenceAvailable({ read: async () => ({ ...presence, batteryLevel: 49 }) }, "market:a", "runner:one", NOW, fence)).toBe(false);
+    expect(await runnerPresenceAvailable({ read: async () => ({ ...presence, location: { ...presence.location, latitude: 7.5 } }) }, "market:a", "runner:one", NOW, fence)).toBe(false);
+    expect(await runnerPresenceAvailable(null, "market:a", "runner:one", NOW, fence)).toBe(false);
   });
 
   it("requires Second-Mile actual weight capacity and rejects legacy bag capacity", () => {

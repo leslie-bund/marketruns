@@ -11,6 +11,7 @@ import { LogisticsService } from "../src/logistics/service.js";
 import { measureSortationCart } from "../src/logistics/second-mile.js";
 import { planPendingSecondMileLoads } from "../src/logistics/second-mile-planner.js";
 import { cleanupEligibleInternalRunner, seedEligibleInternalRunner } from "./logistics-runner-eligibility.js";
+import { postgresRunnerPresenceReader, recordRunnerPresence } from "../src/logistics/runner-presence.js";
 import { cleanupLinkedCaptures, seedLinkedCapture } from "./linked-capture-fixture.js";
 
 const NOW = 1_800_000_000_000;
@@ -39,6 +40,8 @@ let clock = NOW;
 let quoteSequence = 0;
 const liveCarts = new Map();
 const holds = new Map();
+let presence;
+let presenceResources;
 const challenges = [];
 
 async function rows(query) {
@@ -73,6 +76,7 @@ async function cleanup() {
   await client`DELETE FROM seller_listings WHERE id = ANY(${listings})`;
   await client`DELETE FROM stores WHERE id = ANY(${stores})`;
   await client`DELETE FROM runner_contracts WHERE id LIKE ${`${PREFIX}-contract-%`}`;
+  await client`DELETE FROM runner_presence WHERE runner_id = ${`${PREFIX}-runner-second`}`;
   await cleanupEligibleInternalRunner(client, `${PREFIX}-second-eligibility`, `${PREFIX}-runner-second`);
   await client`DELETE FROM dispatch_policies WHERE id LIKE ${`${PREFIX}-policy-%`}`;
   await client`DELETE FROM participant_auth_participant_link WHERE user_id = ${user}`;
@@ -166,7 +170,7 @@ async function measureCart(scope, pointId, cartId, actualWeightKg, actualVolumeC
     id: `${PREFIX}-capture-measurement-${key}`, subjectKind: "cart", subjectId: cartId, pointId,
     userId: scope.userId, organizationId: scope.organizationId, participantId: scope.participantId, ...evidence,
   });
-  return measureSortationCart(resources.db, scope, pointId, cartId, { actualWeightKg, actualVolumeCm3, evidence: [evidence] }, clock);
+  return measureSortationCart(resources.db, scope, pointId, cartId, { actualWeightKg, actualVolumeCm3, evidence: [evidence] }, clock, undefined, presence);
 }
 
 async function confirmOperator(scope, pointId, action, subjects, tripId, key) {
@@ -189,7 +193,9 @@ async function confirmOperator(scope, pointId, action, subjects, tripId, key) {
 before(async () => {
   const databaseUrl = await resolveIntegrationDatabase({ envVar: "LOGISTICS_GRAPH_CHECKOUT_TEST_DATABASE_URL" });
   resources = createLogisticsDatabase({ DATABASE_URL: databaseUrl });
-  const repository = new PostgresLogisticsRepository(resources.db);
+  presenceResources = createLogisticsDatabase({ DATABASE_URL: databaseUrl });
+  presence = postgresRunnerPresenceReader(presenceResources.db);
+  const repository = new PostgresLogisticsRepository(resources.db, undefined, presence);
   service = new LogisticsService({ repository, custodySecret: secret, now: () => clock });
   checkout = new FulfillmentCheckoutService({
     repository: new PostgresCheckoutRepository(resources.db),
@@ -213,7 +219,7 @@ before(async () => {
   await cleanup();
   const client = resources.client;
   for (let index = 0; index < markets.length; index += 1) {
-    await client`INSERT INTO markets (id,name,opens_at,closes_at,config,active,created_at,updated_at) VALUES (${markets[index]},${`Graph Market ${index}`},'00:00','23:59',${JSON.stringify({ closeAt: NOW + 28_800_000, bufferMs: 0, fulfillmentPricing: { sortationPerBagKobo: 100, deliveryMargin: { fixedKobo: 250, bps: 500 } } })}::jsonb,true,${iso(NOW-20000)},${iso(NOW-20000)})`;
+    await client`INSERT INTO markets (id,name,opens_at,closes_at,config,active,created_at,updated_at) VALUES (${markets[index]},${`Graph Market ${index}`},'00:00','23:59',${JSON.stringify({ closeAt: NOW + 28_800_000, bufferMs: 0, geo: { center: { latitude: 6.5, longitude: 3.3 }, radiusMeters: 100000 }, fulfillmentPricing: { sortationPerBagKobo: 100, deliveryMargin: { fixedKobo: 250, bps: 500 } } })}::jsonb,true,${iso(NOW-20000)},${iso(NOW-20000)})`;
     await client`INSERT INTO stores (id,seller_id,market_id,name,exchange_point,pickup_address,pickup_latitude,pickup_longitude,joined_at) VALUES (${stores[index]},${sellers[index]},${markets[index]},${`Store ${index}`},${`Exchange ${index}`},'Private',${6.49 + index/100},${3.29 + index/100},${iso(NOW-20000)})`;
     await client`INSERT INTO seller_listings (id,seller_id,store_id,market_id,name,fulfillment,bag_category_id,bag_category_version,state,created_at,updated_at) VALUES (${listings[index]},${sellers[index]},${stores[index]},${markets[index]},${`Listing ${index}`},${index === 0 ? "runner-pickup" : "seller-self-submit"},${`${PREFIX}-bag-${index}`},1,'active',${iso(NOW-20000)},${iso(NOW-20000)})`;
     for (const leg of ["first-mile", "second-mile"]) {
@@ -221,6 +227,10 @@ before(async () => {
     }
   }
   await seedEligibleInternalRunner(client, { prefix: `${PREFIX}-second-eligibility`, runnerId: `${PREFIX}-runner-second`, marketIds: markets, now: NOW - 20000 });
+  for (const marketId of markets) await recordRunnerPresence(resources.db, marketId, `${PREFIX}-runner-second`, {
+    heartbeatAt: NOW, location: { latitude: 6.5, longitude: 3.3, accuracyMeters: 1, observedAt: NOW },
+    batteryLevel: 100, batteryObservedAt: NOW,
+  }, NOW);
   await client`INSERT INTO runner_contracts (id,runner_id,leg,channel,active,fixed_consignment_fee_kobo,effective_from,created_at) VALUES (${`${PREFIX}-contract-first`},${`${PREFIX}-runner-first`},'first-mile','internal',true,1000,${iso(NOW-20000)},${iso(NOW-20000)})`;
   await client`INSERT INTO runner_contracts (id,runner_id,leg,channel,active,rate_amount_kobo,rate_weight_amount,rate_weight_unit_kg,rate_distance_km,weight_capacity_kg,effective_from,created_at) VALUES (${`${PREFIX}-contract-second`},${`${PREFIX}-runner-second`},'second-mile','internal',true,100,2,1,2,20,${iso(NOW-20000)},${iso(NOW-20000)})`;
   await client`INSERT INTO participant_auth_user (id,name,email,email_verified,created_at,updated_at) VALUES (${user},'Graph Operator',${`${PREFIX}@example.test`},true,${iso(NOW-20000)},${iso(NOW-20000)})`;
@@ -241,6 +251,7 @@ before(async () => {
 
 after(async () => {
   await cleanup();
+  await presenceResources.client.end();
   await resources.client.end();
 });
 
@@ -296,7 +307,7 @@ test("real Postgres assigns pallets after sortation and preserves multi-hop hist
   assert.deepEqual(staleMeasurement.plannedLoadIds, []);
   assert.equal((await rows(sql`SELECT id FROM second_mile_loads WHERE sortation_point_id = ${points[1]}`)).length, 0);
   await resources.client`UPDATE logistics_route_cache SET calculated_at = ${iso(clock)}, expires_at = ${iso(clock+86400000)} WHERE cache_key LIKE ${`%${PREFIX}%`}`;
-  await planPendingSecondMileLoads(resources.db, clock);
+  await planPendingSecondMileLoads(resources.db, clock, presence);
   const firstHopLoad = (await rows(sql`SELECT * FROM second_mile_loads WHERE sortation_point_id = ${points[1]}`))[0];
   assert.equal(firstHopLoad.consolidation_point_id, points[0]);
   assert.equal(firstHopLoad.status, "building");

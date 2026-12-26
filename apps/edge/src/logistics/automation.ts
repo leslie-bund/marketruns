@@ -13,6 +13,7 @@ import { planProposedRunnerRoute } from "./route-planner.js";
 import { PostgresLogisticsAutomationRepository } from "./automation-repository.js";
 import { PostgresLogisticsRouteCache } from "./postgres-route-cache.js";
 import { planPendingSecondMileLoads } from "./second-mile-planner.js";
+import type { RunnerPresenceReader } from "./runner-presence.js";
 import type { LogisticsInvalidationRuntime } from "./repository.js";
 
 export type AutomationLeg = RunnerLeg;
@@ -233,6 +234,7 @@ export interface PostgresScheduledLogisticsAutomationOptions extends Omit<Schedu
   db: LogisticsDatabase;
   routeCache?: LogisticsRouteCache;
   redis?: LogisticsInvalidationRuntime | null;
+  presence?: RunnerPresenceReader;
 }
 
 type RoutePlanner = typeof planProposedRunnerRoute;
@@ -891,7 +893,8 @@ export async function runScheduledLogisticsAutomation(
 export async function runPostgresScheduledLogisticsAutomation(
   options: PostgresScheduledLogisticsAutomationOptions,
 ): Promise<LogisticsAutomationSummary> {
-  await planPendingSecondMileLoads(options.db, options.now ?? Date.now());
+  const now = options.now ?? Date.now();
+  await planPendingSecondMileLoads(options.db, now, options.presence);
   return runScheduledLogisticsAutomation({
     repository: new PostgresLogisticsAutomationRepository(options.db, options.redis),
     osrmBaseUrl: options.osrmBaseUrl,
