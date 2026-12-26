@@ -108,6 +108,7 @@ function contractProjection(row: Row): DispatchContract {
       perMinuteKobo: numeric(floor.perMinuteKobo),
     } } : {}),
     ...(floor && "bagCapacity" in floor && floor.bagCapacity !== undefined ? { bagCapacity: numeric(floor.bagCapacity) } : {}),
+    ...(row.weight_capacity_kg !== null ? { weightCapacityKg: numeric(row.weight_capacity_kg) } : {}),
   };
 }
 
@@ -852,8 +853,10 @@ export class PostgresLogisticsAutomationRepository implements LogisticsAutomatio
         palletId: text(load.pallet_id),
         cartIds: parseJson(load.cart_ids as string[]),
         bagCount: numeric(load.declared_bag_count),
-        bagCapacity: numeric(load.bag_capacity),
+        weightCapacityKg: load.weight_capacity_kg === null ? null : numeric(load.weight_capacity_kg),
         declaredVolumeCm3: groups.reduce((sum, group) => sum + group.carts.reduce((inner, cart) => inner + cart.declaredBagVolumeCm3, 0), 0),
+        actualWeightKg: load.actual_weight_kg === null ? null : numeric(load.actual_weight_kg),
+        actualVolumeCm3: load.actual_volume_cm3 === null ? null : numeric(load.actual_volume_cm3),
         referenceWeightKg: numeric(load.reference_weight_kg),
       };
     }

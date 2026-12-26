@@ -19,6 +19,7 @@ export interface LogisticsFacility {
   name: string;
   kind: "sortation" | "consolidation";
   active: boolean;
+  candidateForNewRoutes?: boolean;
   location: LogisticsCoordinate;
   marketIds?: readonly string[];
   organizationId?: string | null;

@@ -49,7 +49,7 @@ export type RunnerProposedTrip = {
     bagCount: number;
     usedCapacity: number;
     capacity: number;
-    capacityUnit: string;
+    capacityUnit: "bags" | "consignments" | "kg";
   };
   estimatedEarningsKobo: number;
   earningsLabel?: string;
@@ -274,6 +274,11 @@ export function parseRunnerTripsResponse(value: unknown): RunnerProposedTrip[] {
     }
     const custody = parseRunnerTripCustody(trip.custody, `${label}.custody`);
     const load = record(trip.load, `${label}.load`);
+    const capacityUnit = text(load.capacityUnit, `${label}.load.capacityUnit`);
+    const expectedCapacityUnit = offer.route.leg === "first-mile" ? "consignments" : offer.route.leg === "second-mile" ? "kg" : "bags";
+    if (capacityUnit !== expectedCapacityUnit) {
+      throw new Error(`${label}.load.capacityUnit must be ${expectedCapacityUnit} for a ${offer.route.leg} offer.`);
+    }
     const earningsLabel = optionalText(trip.earningsLabel, `${label}.earningsLabel`);
     const cartStopCount = optionalStopCount(trip.cartStopCount, `${label}.cartStopCount`);
     const consignmentCount = optionalStopCount(trip.consignmentCount, `${label}.consignmentCount`);
@@ -298,7 +303,7 @@ export function parseRunnerTripsResponse(value: unknown): RunnerProposedTrip[] {
         bagCount: integer(load.bagCount, `${label}.load.bagCount`, true),
         usedCapacity: finiteNumber(load.usedCapacity, `${label}.load.usedCapacity`),
         capacity: finiteNumber(load.capacity, `${label}.load.capacity`, true),
-        capacityUnit: text(load.capacityUnit, `${label}.load.capacityUnit`),
+        capacityUnit: capacityUnit as "bags" | "consignments" | "kg",
       },
       estimatedEarningsKobo: parseSchema(FulfillmentKoboSchema, trip.estimatedEarningsKobo, `${label}.estimatedEarningsKobo`),
       ...(earningsLabel === undefined ? {} : { earningsLabel }),

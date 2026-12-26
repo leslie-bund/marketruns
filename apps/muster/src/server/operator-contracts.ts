@@ -8,6 +8,7 @@ export interface OperatorScope {
 export interface OperatorPathParameters {
   deliveryGroupId?: string;
   loadId?: string;
+  cartId?: string;
 }
 
 export interface OperatorContract {
@@ -24,6 +25,15 @@ export const operatorContracts = {
   "incoming-carts": { method: "GET", permission: null, path: (scope) => pointPath(scope, "/carts/incoming") },
   inventory: { method: "GET", permission: null, path: (scope) => pointPath(scope, "/inventory") },
   "inventory-movements": { method: "POST", permission: "inventory:manage", path: (scope) => pointPath(scope, "/inventory/movements") },
+  "second-mile-carts": { method: "GET", permission: null, path: (scope) => pointPath(scope, "/second-mile-carts") },
+  "sortation-cart-measurement": {
+    method: "POST",
+    permission: "inventory:manage",
+    path: (scope, parameters) => {
+      if (!parameters?.cartId) throw new Error("cartId is required for Sortation Cart measurement");
+      return pointPath(scope, `/carts/${encodeURIComponent(parameters.cartId)}/measurement`);
+    },
+  },
   "second-mile-load-seal": {
     method: "POST",
     permission: "inventory:manage",

@@ -9,8 +9,8 @@ import {
   DialogTitle,
 } from "./ui/dialog";
 
-const DEFAULT_LATITUDE = "6.454100";
-const DEFAULT_LONGITUDE = "3.394700";
+const DEFAULT_LATITUDE = "6.4541";
+const DEFAULT_LONGITUDE = "3.3947";
 const DEFAULT_RADIUS = "750";
 const MARKET_NAME = /^[A-Za-z0-9][A-Za-z0-9 ._-]*$/;
 
@@ -76,8 +76,8 @@ export default function MarketOnboardingDialog({ onClose, onCreated }: MarketOnb
                 longitude={mapLongitude}
                 radiusMeters={mapRadius}
                 onLocationChange={(nextLatitude, nextLongitude) => {
-                  setLatitude(nextLatitude.toFixed(6));
-                  setLongitude(nextLongitude.toFixed(6));
+                  setLatitude(nextLatitude.toFixed(4));
+                  setLongitude(nextLongitude.toFixed(4));
                 }}
               />
             </div>
@@ -89,11 +89,11 @@ export default function MarketOnboardingDialog({ onClose, onCreated }: MarketOnb
               <div className="coordinate-fields">
                 <div>
                   <label htmlFor="market-latitude">Latitude</label>
-                  <input id="market-latitude" type="number" required min={-90} max={90} step="0.000001" value={latitude} onChange={(event) => setLatitude(event.target.value)} />
+                  <input id="market-latitude" type="number" required min={-90} max={90} step="0.0001" value={latitude} onChange={(event) => setLatitude(event.target.value)} />
                 </div>
                 <div>
                   <label htmlFor="market-longitude">Longitude</label>
-                  <input id="market-longitude" type="number" required min={-180} max={180} step="0.000001" value={longitude} onChange={(event) => setLongitude(event.target.value)} />
+                  <input id="market-longitude" type="number" required min={-180} max={180} step="0.0001" value={longitude} onChange={(event) => setLongitude(event.target.value)} />
                 </div>
               </div>
 

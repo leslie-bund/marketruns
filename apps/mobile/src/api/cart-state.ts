@@ -4,12 +4,11 @@ import { useActiveMarket } from "./active-market";
 import { clearCheckoutPaymentState } from "./payment-state";
 
 /**
- * The device's edge-issued cart/run ids, per market. The edge is authoritative
- * for ids — the app NEVER derives them. It learns the cart id from the accept
- * response or from `GET /markets/:market/cart`, and the run id from
- * `checkout.accepted.runId`, then stores them here so they survive restarts and
- * so the runner/seller surfaces on this device follow the same run. Follows the
- * active-market/active-store cache pattern.
+ * The device's edge-issued cart and previously recorded legacy Run ids, per
+ * market. The edge is authoritative for ids — the app NEVER derives them. It
+ * learns the cart id from the accept response or `GET /markets/:market/cart`.
+ * Run ids recorded by earlier checkout implementations remain available to the
+ * legacy tracking surface. Follows the active-market/active-store cache pattern.
  */
 
 const STORAGE_KEY = "market-runs:cart-state";
@@ -59,14 +58,6 @@ export async function recordCartId(market: string, cartId: string): Promise<void
 /** The cart is gone (404 on re-discovery, or deadline expiry) — drop it. */
 export async function clearCartId(market: string): Promise<void> {
   await mutate(market, (state) => {
-    delete state.cartId;
-  });
-}
-
-/** Checkout landed: remember the run; the cart retired with it. */
-export async function recordRunId(market: string, runId: string): Promise<void> {
-  await mutate(market, (state) => {
-    state.runId = runId;
     delete state.cartId;
   });
 }

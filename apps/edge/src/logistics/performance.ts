@@ -170,8 +170,8 @@ async function readRoutes(db: LogisticsDatabase, marketId: string | null, to: st
         WHERE open_trip.route_id = r.id AND open_trip.route_version = r.version
           AND open_trip.status NOT IN ('completed', 'cancelled')
       ) AS has_open_trip,
-      CASE WHEN second_capacity.load_count > 0 THEN jsonb_build_object(
-        'used', second_capacity.used, 'limit', second_capacity.capacity, 'unit', 'bags'
+      CASE WHEN second_capacity.load_count > 0 AND second_capacity.used IS NOT NULL AND second_capacity.capacity IS NOT NULL THEN jsonb_build_object(
+        'used', second_capacity.used, 'limit', second_capacity.capacity, 'unit', 'kg'
       ) ELSE COALESCE(revision.new_capacity_snapshot, planned.payload->'capacity') END AS capacity
     FROM logistics_routes r
     JOIN logistics_network_points origin ON origin.id = r.origin_point_id
@@ -198,10 +198,10 @@ async function readRoutes(db: LogisticsDatabase, marketId: string | null, to: st
       ORDER BY revision.revision DESC LIMIT 1
     ) revision ON TRUE
     LEFT JOIN LATERAL (
-      SELECT COUNT(*)::int AS load_count, SUM(load.declared_bag_count)::float AS used,
-        SUM(load.bag_capacity)::float AS capacity
+      SELECT COUNT(*)::int AS load_count, SUM(load.actual_weight_kg)::float AS used,
+        SUM(load.weight_capacity_kg)::float AS capacity
       FROM (
-        SELECT DISTINCT load.id, load.declared_bag_count, load.bag_capacity
+        SELECT DISTINCT load.id, load.actual_weight_kg, load.weight_capacity_kg
         FROM fulfillment_trips trip
         JOIN second_mile_loads load ON load.id = trip.second_mile_load_id
         WHERE trip.route_id = r.id AND trip.route_version = r.version

@@ -193,12 +193,13 @@ describe("Ops performance route", () => {
 });
 
 describe("multi-hop Pallet schema compatibility", () => {
-  it("allows successive Trips for one load while preserving one logical load per Cart", () => {
+  it("allows successive Trips and preserves load history for each Cart", () => {
     const tripIndexes = getTableConfig(fulfillmentTrips).indexes;
     const loadIndex = tripIndexes.find((index) => index.config.name === "fulfillment_trips_second_mile_load_idx");
     expect(loadIndex?.config.unique).toBe(false);
     expect(tripIndexes.some((index) => index.config.name === "fulfillment_trips_second_mile_load_unique")).toBe(false);
     const cartIndexes = getTableConfig(secondMileLoadCarts).indexes;
-    expect(cartIndexes.find((index) => index.config.name === "second_mile_load_carts_one_load_per_cart_unique")?.config.unique).toBe(true);
+    expect(cartIndexes.some((index) => index.config.name === "second_mile_load_carts_one_load_per_cart_unique")).toBe(false);
+    expect(cartIndexes.find((index) => index.config.name === "second_mile_load_carts_cart_idx")?.config.unique).toBe(false);
   });
 });

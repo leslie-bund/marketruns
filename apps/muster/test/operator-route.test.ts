@@ -41,12 +41,25 @@ describe("operator BFF request handling", () => {
   it("accepts canonical Second-Mile seal JSON", async () => {
     vi.stubEnv("IDENTITY_URL", "http://127.0.0.1:1");
     const body = {
-      organizationId: "org-1", pointId: "point-1", loadId: "load-1", actualWeightKg: 12.5, actualVolumeCm3: 2400,
+      organizationId: "org-1", pointId: "point-1", loadId: "load-1",
       evidence: [{ ref: "r2://archive/evidence/seal.jpg", capturedAt: 1000 }], discrepancies: [],
     };
     const response = await POST(new Request("http://muster.test/api/operator/second-mile-load-seal", {
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
     }), { params: Promise.resolve({ operation: ["second-mile-load-seal"] }) });
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({ error: "identity-unavailable" });
+  });
+
+  it("accepts per-Cart measurement JSON without client operator identity", async () => {
+    vi.stubEnv("IDENTITY_URL", "http://127.0.0.1:1");
+    const body = {
+      organizationId: "org-1", pointId: "point-1", cartId: "cart-1", actualWeightKg: 12.5, actualVolumeCm3: 2400,
+      evidence: [{ ref: "r2://archive/evidence/measurement.jpg", capturedAt: 1000 }],
+    };
+    const response = await POST(new Request("http://muster.test/api/operator/sortation-cart-measurement", {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+    }), { params: Promise.resolve({ operation: ["sortation-cart-measurement"] }) });
     expect(response.status).toBe(503);
     expect(await response.json()).toMatchObject({ error: "identity-unavailable" });
   });

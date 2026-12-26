@@ -192,6 +192,7 @@ test("assigned seller contact reads project only seller pickup fields", () => {
 
 test("runner Trip reads reject missing kind-specific stop counts and invalid geometry", () => {
   assert.throws(() => parseRunnerTripsResponse({ trips: [{ ...runnerTrip, cartStopCount: undefined }] }), /cartStopCount/);
+  assert.throws(() => parseRunnerTripsResponse({ trips: [{ ...runnerTrip, load: { ...runnerTrip.load, usedCapacity: 3, capacity: 5, capacityUnit: "bags" } }] }), /capacityUnit must be kg/);
   assert.throws(() => parseRunnerTripsResponse({ trips: [{ ...runnerTrip, assignment: { assignmentId: "assignment:one", status: "assigned", acceptedAt: 2000 } }] }), /accepted offer/);
   assert.throws(() => parseRunnerTripsResponse({ trips: [{ ...runnerTrip, offer: { ...offer, route: { ...route, geometry: { type: "LineString", coordinates: [] } } } }] }), /shared fulfillment schema/);
 });
@@ -301,5 +302,5 @@ test("role screens mount real fulfillment routes and checkout no longer sets up 
   const checkout = read("app/buyer/checkout.tsx");
   assert.doesNotMatch(checkout, /Someone else|receiverSelection|receiverKind|receiverName/);
   assert.match(checkout, /Final Handoff is to you, the Buyer/);
-  assert.match(read("src/api/client.ts"), /receiver: \{ kind: "buyer" \} \| \{ kind: "designated"; name: string \}/);
+  assert.doesNotMatch(read("src/api/client.ts"), /quoteCart|getCartDeliveryOptions|checkout\.requested|recordRunId|kind: "designated"/);
 });

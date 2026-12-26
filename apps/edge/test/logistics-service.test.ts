@@ -6,7 +6,7 @@ import {
 } from "../src/logistics/dispatch-policy.js";
 import { custodyCodeMatches, parseCustodyQrPayload } from "../src/logistics/custody-code.js";
 import { LogisticsError, type CustodyChallengeWrite, type CustodyConfirmationInput, type CustodyProofInput, type LogisticsRepository, type OperatorScope, type ParticipantActor, type RunnerOfferView } from "../src/logistics/repository.js";
-import { LogisticsService, ManualWorksheetSubmissionSchema, type LogisticsParticipant } from "../src/logistics/service.js";
+import { LogisticsService, ManualWorksheetSubmissionSchema, RunnerContractMutationSchema, type LogisticsParticipant } from "../src/logistics/service.js";
 
 const SECRET = "test-logistics-custody-secret-with-32-characters";
 const NOW = 1_800_000_000_000;
@@ -336,6 +336,16 @@ describe("logistics service authorization, readiness, and manual finance", () =>
       .rejects.toMatchObject({ code: "review-write-once" });
     expect(ManualWorksheetSubmissionSchema.safeParse({ ...input, category: "last-mile" }).success).toBe(false);
     expect(ManualWorksheetSubmissionSchema.safeParse({ ...input, category: "sortation" }).success).toBe(false);
+  });
+
+  it("requires Second-Mile actual weight capacity and rejects legacy bag capacity", () => {
+    const contract = {
+      id: "contract:second", runnerId: "runner:one", leg: "second-mile", channel: "internal", active: true,
+      effectiveFrom: NOW, rate: { amountKobo: 100, weightAmount: 2, weightUnitKg: 1, distanceKm: 2 }, weightCapacityKg: 20,
+    };
+    expect(RunnerContractMutationSchema.safeParse(contract).success).toBe(true);
+    expect(RunnerContractMutationSchema.safeParse({ ...contract, weightCapacityKg: undefined }).success).toBe(false);
+    expect(RunnerContractMutationSchema.safeParse({ ...contract, bagCapacity: 5 }).success).toBe(false);
   });
 
   it("fails honestly when an active Route names a nonoperational Point", async () => {

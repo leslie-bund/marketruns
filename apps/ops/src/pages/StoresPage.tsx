@@ -4,6 +4,7 @@ import ConfirmDialog from "../components/ConfirmDialog";
 import { ActionNotice, CopyValue, DetailGrid, DetailRow, EmptyState, ErrorState, LoadingState, PageHeader, RefreshButton, SearchField, SelectField, StatusBadge } from "../components/ops";
 import StoreRevisionPanel from "../components/StoreRevisionPanel";
 import SellerSuspensionControl from "../components/SellerSuspensionControl";
+import PagedOptionField from "../components/PagedOptionField";
 import { addQuery, includesQuery } from "../lib/format";
 import { createShopItem, createStore, deleteShopItem, deleteStore, updateShopItem, updateStore, type CreateStoreInput } from "../lib/ops-api";
 import { useOpsUser } from "../lib/ops-context";
@@ -60,5 +61,5 @@ function AddItemDialog({ store, onClose, onSaved }: { store: OpsStore; onClose: 
   const [dictionaryId, setDictionaryId] = useState("");
   const options = (dictionary.data?.items ?? []).filter((entry) => entry.active && !entry.mergedIntoId && !store.shopItems.some((item) => item.dictionaryId === entry.id));
   const selectedName = options.find((entry) => entry.id === dictionaryId)?.name ?? "Shop Item";
-  return <ConfirmDialog title={`Add an item to ${store.name}`} confirmLabel="Add Shop Item" onClose={onClose} onConfirm={async () => { if (!dictionaryId) throw new Error("Select a global dictionary entry."); await createShopItem(store.id, { dictionaryId, active: true }); onSaved(selectedName); }}><label className="dialog-field">Global Shop Item<select autoFocus required value={dictionaryId} onChange={(event) => setDictionaryId(event.target.value)}><option value="">Choose a dictionary entry</option>{options.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}</select></label>{dictionary.error && <ErrorState error={dictionary.error} onRetry={dictionary.refresh} />}</ConfirmDialog>;
+  return <ConfirmDialog title={`Add an item to ${store.name}`} confirmLabel="Add Shop Item" onClose={onClose} onConfirm={async () => { if (!dictionaryId) throw new Error("Select a global dictionary entry."); await createShopItem(store.id, { dictionaryId, active: true }); onSaved(selectedName); }}><PagedOptionField label="Global Shop Item" options={options.map((entry) => ({ value: entry.id, label: entry.name, description: entry.normalizedName }))} value={dictionaryId} onChange={setDictionaryId} emptyLabel="No unused active dictionary entries are available." />{dictionary.error && <ErrorState error={dictionary.error} onRetry={dictionary.refresh} />}</ConfirmDialog>;
 }

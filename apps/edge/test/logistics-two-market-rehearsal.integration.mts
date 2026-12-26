@@ -10,7 +10,7 @@ import { PostgresCheckoutRepository } from "../src/logistics/checkout-repository
 import { FulfillmentCheckoutService } from "../src/logistics/checkout-service.js";
 import { PostgresLogisticsRouteCache } from "../src/logistics/postgres-route-cache.js";
 import { runPostgresScheduledLogisticsAutomation } from "../src/logistics/automation.js";
-import { secondMileOperatorRoutes } from "../src/logistics/second-mile.js";
+import { measureSortationCart, secondMileOperatorRoutes } from "../src/logistics/second-mile.js";
 import {
   FINAL_ORDER_DISPUTE_WINDOW_MS,
   DrizzleFinalOrderStore,
@@ -51,9 +51,9 @@ const runners = {
 };
 const group = `group:${carts[0]}`;
 const plan = `plan:${carts[0]}`;
-const loads = carts.map((cart) => `load:${cart}`);
-const pallets = carts.map((cart) => `pallet:${cart}`);
-const secondTrips = carts.map((cart) => `trip:second-mile:${cart}`);
+const loads = [];
+const pallets = [];
+const secondTrips = [];
 const iso = (value) => new Date(value).toISOString();
 const textArray = (values) => `{${values.map((value) => `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`).join(",")}}`;
 const participant = (id, role) => ({ id, role, source: "header" });
@@ -100,11 +100,11 @@ async function cleanup() {
   await client`DELETE FROM custody_events WHERE id LIKE ${eventLike}`;
   if (challenges.length) await client`DELETE FROM custody_challenges WHERE id = ANY(${challenges})`;
   await client`DELETE FROM custody_challenges WHERE issued_by_actor_id = ANY(${[...Object.values(runners), ...sellers, operatorParticipant]})`;
-  await client`DELETE FROM dispatch_assignments WHERE runner_id = ANY(${Object.values(runners)})`;
-  await client`DELETE FROM dispatch_offers WHERE runner_id = ANY(${Object.values(runners)})`;
   const tripRows = await client`SELECT id FROM fulfillment_trips WHERE id LIKE ${like}`;
   const tripIds = tripRows.map((row) => row.id);
   if (tripIds.length) {
+    await client`DELETE FROM dispatch_assignments WHERE trip_id = ANY(${tripIds})`;
+    await client`DELETE FROM dispatch_offers WHERE trip_id = ANY(${tripIds})`;
     await client`DELETE FROM fulfillment_trip_stops WHERE trip_id = ANY(${tripIds})`;
     await client`DELETE FROM fulfillment_route_revisions WHERE trip_id = ANY(${tripIds})`;
   }
@@ -113,8 +113,9 @@ async function cleanup() {
   await client`DELETE FROM logistics_route_cache WHERE cache_key LIKE ${like}`;
   await client`DELETE FROM packaging_discrepancies WHERE cart_id = ANY(${carts})`;
   await client`DELETE FROM second_mile_load_carts WHERE cart_id = ANY(${carts})`;
-  await client`DELETE FROM second_mile_loads WHERE id = ANY(${loads})`;
+  await client`DELETE FROM second_mile_loads WHERE sortation_point_id = ${sortation}`;
   await client`DELETE FROM fulfillment_cart_paths WHERE cart_id = ANY(${carts})`;
+  await client`DELETE FROM sortation_cart_measurements WHERE cart_id = ANY(${carts})`;
   await client`DELETE FROM fulfillment_product_packaging WHERE cart_id = ANY(${carts})`;
   await client`DELETE FROM fulfillment_checkout_holds WHERE cart_id = ANY(${carts})`;
   await client`DELETE FROM fulfillment_checkout_quotes WHERE cart_id = ANY(${carts})`;
@@ -306,8 +307,6 @@ async function seal(loadId, suffix) {
       "x-muster-point-id": sortation,
     },
     body: JSON.stringify({
-      actualWeightKg: suffix === "a" ? 8.5 : 9.5,
-      actualVolumeCm3: suffix === "a" ? 1_500 : 2_500,
       evidence: [{ ref: `r2://archive/${PREFIX}-seal-${suffix}.jpg`, capturedAt: clock }],
       discrepancies: [],
     }),
@@ -359,7 +358,7 @@ before(async () => {
   const client = resources.client;
   for (let index = 0; index < markets.length; index += 1) {
     await client`INSERT INTO markets (id,name,opens_at,closes_at,config,active,created_at,updated_at) VALUES (${markets[index]},${"Rehearsal Market " + index},${"00:00"},${"23:59"},${JSON.stringify({ closeAt: NOW + 28_800_000, bufferMs: 0, fulfillmentPricing: { sortationPerBagKobo: 100, deliveryMargin: { fixedKobo: 250, bps: 500 } } })}::jsonb,true,${iso(NOW-20000)},${iso(NOW-20000)})`;
-    await client`INSERT INTO stores (id,seller_id,market_id,name,exchange_point,pickup_address,pickup_latitude,pickup_longitude,pickup_instructions,shop_items,joined_at) VALUES (${stores[index]},${sellers[index]},${markets[index]},${"Store " + index},${"Exchange " + index},${"Private seller contact " + index},${6.49 + index/100},${3.29 + index/100},${"Private pickup instructions"},'[]'::jsonb,${iso(NOW-20000)})`;
+    await client`INSERT INTO stores (id,seller_id,market_id,name,exchange_point,pickup_address,pickup_latitude,pickup_longitude,pickup_instructions,joined_at) VALUES (${stores[index]},${sellers[index]},${markets[index]},${"Store " + index},${"Exchange " + index},${"Private seller contact " + index},${6.49 + index/100},${3.29 + index/100},${"Private pickup instructions"},${iso(NOW-20000)})`;
     await client`INSERT INTO seller_listings (id,seller_id,store_id,market_id,name,fulfillment,bag_category_id,bag_category_version,state,created_at,updated_at) VALUES (${listings[index]},${sellers[index]},${stores[index]},${markets[index]},${"Listing " + index},${index === 0 ? "runner-pickup" : "seller-self-submit"},${PREFIX + "-bag-" + index},1,'active',${iso(NOW-20000)},${iso(NOW-20000)})`;
     await client`INSERT INTO archived_products (id,intent_id,cart_id,store_id,market_id,buyer_id,seller_participant_id,final_price_kobo,quantity,retirement_reason,final_state,retired_at) VALUES (${products[index]},${PREFIX + "-intent-" + index},${carts[index]},${stores[index]},${markets[index]},${buyer},${sellers[index]},${index === 0 ? 5000 : 7000},1,'accepted',${JSON.stringify({ id: products[index], status: "accepted" })}::jsonb,${iso(NOW-10000)})`;
   }
@@ -373,7 +372,7 @@ before(async () => {
     }
   }
   await service.saveRunnerContract(ops, { id: `${PREFIX}-contract-first`, runnerId: runners.first, leg: "first-mile", channel: "internal", fixedConsignmentFeeKobo: 1_000, effectiveFrom: NOW - 20_000 });
-  await service.saveRunnerContract(ops, { id: `${PREFIX}-contract-second`, runnerId: runners.second, leg: "second-mile", channel: "internal", rate: { amountKobo: 100, weightAmount: 2, weightUnitKg: 1, distanceKm: 2 }, effectiveFrom: NOW - 20_000 });
+  await service.saveRunnerContract(ops, { id: `${PREFIX}-contract-second`, runnerId: runners.second, leg: "second-mile", channel: "internal", rate: { amountKobo: 100, weightAmount: 2, weightUnitKg: 1, distanceKm: 2 }, weightCapacityKg: 20, effectiveFrom: NOW - 20_000 });
   await service.saveRunnerContract(ops, { id: `${PREFIX}-contract-last`, runnerId: runners.last, leg: "last-mile", channel: "internal", floorRate: { baseKobo: 1_000, perKilometerKobo: 100, perMinuteKobo: 10 }, bagCapacity: 10, effectiveFrom: NOW - 20_000 });
 });
 
@@ -473,19 +472,36 @@ test("connected two-Market replacement rehearsal", { timeout: TEST_TIMEOUT_MS },
       const receipt = await confirmCustody(null, sortationScope, { pointId: sortation, challenge: { action: "sortation-receipt", subjects: { cartIds: [carts[index]] } } }, `sortation-receipt-${index}`);
       if (index === 0) await retryCustody(receipt);
     }
+    assert.equal((await rows(sql`SELECT id FROM second_mile_loads WHERE sortation_point_id = ${sortation}`)).length, 0);
     for (let index = 0; index < carts.length; index += 1) {
-      await seedSecondMileAssignment(carts[index], secondTrips[index], index === 0 ? "a" : "b");
-      const sealed = await seal(loads[index], index === 0 ? "a" : "b");
-      assert.equal(sealed.status, "sealed");
-      const retry = await seal(loads[index], index === 0 ? "a" : "b");
-      assert.equal(retry.idempotent, true);
-      const runnerActor = participant(runners.second, "runner");
-      await confirmCustody(runnerActor, null, { challenge: { action: "load", subjects: { palletIds: [pallets[index]] }, tripId: secondTrips[index] } }, `second-load-${index}`);
-      const consolidationScope = await service.operatorScope(user, organization, consolidation);
-      await confirmCustody(null, consolidationScope, { pointId: consolidation, challenge: { action: "consolidation-receipt", subjects: { palletIds: [pallets[index]] }, tripId: secondTrips[index] } }, `second-receipt-${index}`);
+      const measurement = await measureSortationCart(resources.db, sortationScope, sortation, carts[index], {
+        actualWeightKg: index === 0 ? 8 : 4.5,
+        actualVolumeCm3: index === 0 ? 1500 : 1000,
+        evidence: [{ ref: `r2://archive/${PREFIX}-measurement-${index}.jpg`, capturedAt: clock }],
+      }, clock);
+      assert.equal(measurement.idempotent, false);
     }
+    const assignedLoads = await rows(sql`SELECT id,pallet_id,declared_bag_count FROM second_mile_loads WHERE sortation_point_id = ${sortation} ORDER BY created_at,id`);
+    assert.equal(assignedLoads.length, 1);
+    assert.equal(assignedLoads[0].declared_bag_count, 3);
+    loads.push(...assignedLoads.map((load) => load.id));
+    pallets.push(...assignedLoads.map((load) => load.pallet_id));
+    const assignedTrips = await rows(sql`SELECT id FROM fulfillment_trips WHERE second_mile_load_id = ${loads[0]}`);
+    assert.equal(assignedTrips.length, 1);
+    secondTrips.push(...assignedTrips.map((trip) => trip.id));
+    await seedSecondMileAssignment(carts[0], secondTrips[0], "shared");
+    const sealed = await seal(loads[0], "shared");
+    assert.equal(sealed.status, "sealed");
+    assert.equal(sealed.actualWeightKg, 12.5);
+    assert.equal(sealed.actualVolumeCm3, 2500);
+    const retry = await seal(loads[0], "shared");
+    assert.equal(retry.idempotent, true);
+    const runnerActor = participant(runners.second, "runner");
+    await confirmCustody(runnerActor, null, { challenge: { action: "load", subjects: { palletIds: [pallets[0]] }, tripId: secondTrips[0] } }, "second-load-shared");
+    const consolidationScope = await service.operatorScope(user, organization, consolidation);
+    await confirmCustody(null, consolidationScope, { pointId: consolidation, challenge: { action: "consolidation-receipt", subjects: { palletIds: [pallets[0]] }, tripId: secondTrips[0] } }, "second-receipt-shared");
     const received = await rows(sql`SELECT id,status,received_at FROM second_mile_loads WHERE id = ANY(${textArray(loads)}::text[]) ORDER BY id`);
-    assert.equal(received.length, 2);
+    assert.equal(received.length, 1);
     assert.equal(received.every((load) => load.status === "received" && load.received_at !== null), true);
     const ready = await rows(sql`SELECT cart_id,preparation_status,ready_at FROM fulfillment_carts WHERE cart_id = ANY(${textArray(carts)}::text[])`);
     assert.equal(ready.every((cart) => cart.preparation_status === "ready-for-collection" && cart.ready_at !== null), true);
@@ -593,8 +609,8 @@ test("connected two-Market replacement rehearsal", { timeout: TEST_TIMEOUT_MS },
     }
     assert.equal((await rows(sql`SELECT id FROM delivery_groups WHERE id = ${group}`)).length, 1);
     assert.equal((await rows(sql`SELECT cart_id FROM fulfillment_carts WHERE delivery_group_id = ${group}`)).length, 2);
-    assert.equal((await rows(sql`SELECT id FROM second_mile_loads WHERE id = ANY(${textArray(loads)}::text[])`)).length, 2);
-    assert.equal((await rows(sql`SELECT id FROM fulfillment_trips WHERE id = ANY(${textArray(secondTrips)}::text[])`)).length, 2);
+    assert.equal((await rows(sql`SELECT id FROM second_mile_loads WHERE id = ANY(${textArray(loads)}::text[])`)).length, 1);
+    assert.equal((await rows(sql`SELECT id FROM fulfillment_trips WHERE id = ANY(${textArray(secondTrips)}::text[])`)).length, 1);
     assert.equal((await rows(sql`SELECT id FROM fulfillment_trips WHERE id = ${lastMileTrip}`)).length, 1);
     assert.equal((await rows(sql`SELECT payment_ref FROM fulfillment_checkout_holds WHERE cart_id = ANY(${textArray(carts)}::text[])`)).length, 2);
     const duplicates = await rows(sql`SELECT dedupe_key,COUNT(*)::int AS count FROM fulfillment_outbox WHERE id LIKE ${`%${PREFIX}%`} OR aggregate_id LIKE ${`%${PREFIX}%`} GROUP BY dedupe_key HAVING COUNT(*) > 1`);
@@ -605,6 +621,6 @@ test("connected two-Market replacement rehearsal", { timeout: TEST_TIMEOUT_MS },
     assert.equal(auctionOffers.length + auctionSelections.length, 0);
     const legacyDisputes = await resources.client`SELECT id FROM disputes WHERE run_id LIKE ${`%${PREFIX}%`}`;
     assert.equal(legacyDisputes.length, 0);
-    console.log("REHEARSAL 7 PASS retry counts stable: 1 group/2 Carts/2 loads/2 Second-Mile Trips/1 Last-Mile Trip/2 holds; no duplicate outbox or legacy Run/archive/auction records; after-hook cleanup runs twice");
+    console.log("REHEARSAL 7 PASS retry counts stable: 1 group/2 Carts/1 shared load/1 Second-Mile Trip/1 Last-Mile Trip/2 holds; no duplicate outbox or legacy Run/archive/auction records; after-hook cleanup runs twice");
   });
 });

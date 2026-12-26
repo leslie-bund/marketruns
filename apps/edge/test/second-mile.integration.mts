@@ -36,8 +36,6 @@ let repository;
 let challengeIds = [];
 
 const sealInput = () => ({
-  actualWeightKg: 12.5,
-  actualVolumeCm3: 2500,
   evidence: [{ ref: `r2://archive/${PREFIX}-seal.jpg`, capturedAt: NOW - 1000 }],
   discrepancies: [{
     id: `${PREFIX}-discrepancy`,
@@ -67,6 +65,7 @@ async function cleanup() {
   await client`DELETE FROM packaging_discrepancies WHERE id LIKE ${PREFIX + "-%"}`;
   await client`DELETE FROM second_mile_load_carts WHERE load_id = ${load}`;
   await client`DELETE FROM second_mile_loads WHERE id = ${load}`;
+  await client`DELETE FROM sortation_cart_measurements WHERE cart_id = ANY(${carts})`;
   await client`DELETE FROM fulfillment_product_packaging WHERE product_id = ANY(${products})`;
   await client`DELETE FROM fulfillment_plan_groups WHERE plan_id = ${plan}`;
   await client`DELETE FROM fulfillment_carts WHERE cart_id = ANY(${carts})`;
@@ -112,9 +111,13 @@ beforeEach(async () => {
     await client`INSERT INTO fulfillment_carts (cart_id,delivery_group_id,market_id,buyer_id,payment_status,preparation_status,bag_count,declared_bag_volume_cm3,paid_at,ready_at,created_at,updated_at) VALUES (${carts[index]},${group},${market},${PREFIX + "-buyer"},'paid','being-prepared',${bagCount},${bagCount*1000},${iso(NOW-15000)},NULL,${iso(NOW-15000)},${iso(NOW-15000)})`;
     await client`INSERT INTO fulfillment_product_packaging (product_id,cart_id,bag_category_id,bag_category_version,bag_count,length_cm,width_cm,height_cm,max_weight_kg,reference_weight_kg,svg_ref,accepted_at) VALUES (${products[index]},${carts[index]},${PREFIX + "-bag"},1,${bagCount},10,10,10,20,5,'bag.svg',${iso(NOW-15000)})`;
   }
-  await client`INSERT INTO second_mile_loads (id,pallet_id,sortation_point_id,consolidation_point_id,status,bag_capacity,declared_bag_count,created_at) VALUES (${load},${pallet},${sortation},${consolidation},'building',5,3,${iso(NOW-10000)})`;
+  await client`INSERT INTO second_mile_loads (id,pallet_id,sortation_point_id,consolidation_point_id,status,weight_capacity_kg,declared_bag_count,created_at) VALUES (${load},${pallet},${sortation},${consolidation},'building',20,3,${iso(NOW-10000)})`;
   for (let index = 0; index < carts.length; index += 1) {
     await client`INSERT INTO second_mile_load_carts (load_id,cart_id,sequence,added_at) VALUES (${load},${carts[index]},${index+1},${iso(NOW-10000)})`;
+    const actualWeightKg = index === 0 ? 8 : 4.5;
+    const actualVolumeCm3 = index === 0 ? 1500 : 1000;
+    const measurementInput = { actualWeightKg, actualVolumeCm3, evidence: [{ ref: `r2://archive/${carts[index]}-measurement.jpg`, capturedAt: NOW - 4000 }] };
+    await client`INSERT INTO sortation_cart_measurements (cart_id,point_id,actual_weight_kg,actual_volume_cm3,evidence_snapshot,measured_by,measured_at,created_at) VALUES (${carts[index]},${sortation},${actualWeightKg},${actualVolumeCm3},${JSON.stringify({ command: measurementInput, evidence: measurementInput.evidence })}::jsonb,${operatorParticipant},${iso(NOW-3500)},${iso(NOW-3500)})`;
   }
   const geometry = { type: "LineString", coordinates: [[3.3, 6.5], [3.31, 6.51]] };
   const routeStops = [
@@ -126,7 +129,7 @@ beforeEach(async () => {
   for (const stop of routeStops) {
     await client`INSERT INTO fulfillment_trip_stops (id,trip_id,sequence,kind,point_id,latitude,longitude) VALUES (${stop.id},${trip},${stop.sequence},${stop.kind},${stop.pointId},${stop.location.latitude},${stop.location.longitude})`;
   }
-  await client`INSERT INTO runner_contracts (id,runner_id,leg,channel,active,rate_amount_kobo,rate_weight_amount,rate_weight_unit_kg,rate_distance_km,effective_from,created_at) VALUES (${contract},${runner},'second-mile','internal',true,100,2,1,2,${iso(NOW-10000)},${iso(NOW-10000)})`;
+  await client`INSERT INTO runner_contracts (id,runner_id,leg,channel,active,rate_amount_kobo,rate_weight_amount,rate_weight_unit_kg,rate_distance_km,weight_capacity_kg,effective_from,created_at) VALUES (${contract},${runner},'second-mile','internal',true,100,2,1,2,20,${iso(NOW-10000)},${iso(NOW-10000)})`;
   await client`INSERT INTO dispatch_offers (id,trip_id,runner_id,runner_channel,channel_preference,route_snapshot,status,offered_at,expires_at) VALUES (${offer},${trip},${runner},'internal','any','{}'::jsonb,'accepted',${iso(NOW-9000)},${iso(NOW+600000)})`;
   await client`INSERT INTO dispatch_assignments (id,trip_id,offer_id,contract_id,runner_id,runner_channel,runner_payable_kobo,accepted_at) VALUES (${PREFIX + "-assignment"},${trip},${offer},${contract},${runner},'internal',3000,${iso(NOW-8000)})`;
 });
@@ -241,7 +244,7 @@ test("real Postgres seal, pickup, consolidation receipt, readiness, lock, and id
   const retry = await seal();
   assert.equal(retry.status, 200);
   assert.equal((await retry.json()).idempotent, true);
-  const conflict = await seal({ ...sealInput(), actualWeightKg: 13 });
+  const conflict = await seal({ ...sealInput(), evidence: [{ ref: `r2://archive/${PREFIX}-different-seal.jpg`, capturedAt: NOW - 1000 }], discrepancies: [] });
   assert.equal(conflict.status, 409);
   assert.equal((await conflict.json()).error, "idempotency-conflict");
   assert.equal((await rows(sql`SELECT id FROM fulfillment_outbox WHERE event_type = 'logistics.second-mile-load.sealed' AND aggregate_id = ${load}`)).length, 1);
@@ -302,6 +305,15 @@ test("seal refuses a partial/missing sortation custody chain without readiness s
   assert.equal((await rows(sql`SELECT status FROM second_mile_loads WHERE id = ${load}`))[0].status, "building");
   const storedCarts = await rows(sql`SELECT preparation_status,ready_at FROM fulfillment_carts WHERE cart_id = ANY(${textArray(carts)}::text[])`);
   assert.equal(storedCarts.every((cart) => cart.preparation_status === "being-prepared" && cart.ready_at === null), true);
+});
+
+test("seal requires every member Cart's evidence-backed measurement", async () => {
+  for (const cart of carts) await addSortationCustody(cart);
+  await resources.client`DELETE FROM sortation_cart_measurements WHERE cart_id = ${carts[1]} AND point_id = ${sortation}`;
+  const response = await seal();
+  assert.equal(response.status, 409);
+  assert.equal((await response.json()).error, "cart-measurement-required");
+  assert.equal((await rows(sql`SELECT status FROM second_mile_loads WHERE id = ${load}`))[0].status, "building");
 });
 
 test("seal denies the wrong Point Role and a valid role at the wrong actual load Point", async () => {

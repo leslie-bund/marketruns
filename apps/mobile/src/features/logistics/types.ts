@@ -30,7 +30,7 @@ export type RunnerTripLoad = {
   bagCount: number;
   usedCapacity: number;
   capacity: number;
-  capacityUnit: string;
+  capacityUnit: "bags" | "consignments" | "kg";
 };
 
 type ProposedRunnerTripBase = {

@@ -2,6 +2,7 @@ import { z } from "zod";
 import type {
   BagCategoryConfiguration,
   DirectedRouteConfiguration,
+  DirectedRoutePreview,
   PointConfiguration,
   RunnerContractConfiguration,
   RunnerContractRecord,
@@ -35,6 +36,7 @@ const runnerContractSchema = z.object({
   leg: z.enum(["first-mile", "second-mile", "last-mile"]),
   channel: z.enum(["internal", "gig"]),
   active: z.boolean(),
+  enabled: z.boolean().optional(),
   effectiveFrom: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
   effectiveTo: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).nullish(),
   fixedConsignmentFeeKobo: koboSchema.optional(),
@@ -50,12 +52,19 @@ const runnerContractSchema = z.object({
     perMinuteKobo: koboSchema,
   }).strict().optional(),
   bagCapacity: z.number().int().positive().nullish(),
+  weightCapacityKg: z.number().finite().positive().nullish(),
 }).strict().superRefine((contract, context) => {
   if (contract.leg === "first-mile" && contract.fixedConsignmentFeeKobo === undefined) {
     context.addIssue({ code: "custom", message: "First Mile requires a fixed consignment fee", path: ["fixedConsignmentFeeKobo"] });
   }
   if (contract.leg === "second-mile" && !contract.rate) {
     context.addIssue({ code: "custom", message: "Second Mile requires a normalized rate", path: ["rate"] });
+  }
+  if (contract.leg === "second-mile" && contract.weightCapacityKg == null) {
+    context.addIssue({ code: "custom", message: "Second Mile requires an actual weight capacity", path: ["weightCapacityKg"] });
+  }
+  if (contract.leg === "second-mile" && contract.bagCapacity != null) {
+    context.addIssue({ code: "custom", message: "Second Mile uses actual weight capacity, not bag capacity", path: ["bagCapacity"] });
   }
   if (contract.leg === "last-mile" && !contract.floorRate) {
     context.addIssue({ code: "custom", message: "Last Mile requires a Floor Rate", path: ["floorRate"] });
@@ -99,6 +108,17 @@ const routeSchema = z.object({
   }).strict()).min(2),
   active: z.literal(true),
   marketIds: z.array(idSchema).min(1),
+}).strict();
+
+const routePreviewSchema = z.object({
+  originPointId: idSchema,
+  destinationPointId: idSchema,
+  marketIds: z.array(idSchema).min(1),
+  geometry: routeSchema.shape.geometry,
+  distanceMeters: z.number().finite().nonnegative(),
+  durationMs: z.number().finite().nonnegative(),
+  calculatedAt: z.number().int().nonnegative(),
+  expiresAt: z.number().int().nonnegative(),
 }).strict();
 
 const penaltyInputSchema = z.object({
@@ -165,10 +185,26 @@ export async function saveRunnerContractConfiguration(input: RunnerContractConfi
   return parseWith(runnerContractSchema, await request("/ops/api/logistics/runner-contracts", { method: "POST", body: JSON.stringify(value) }), "Runner Contract response");
 }
 
+export async function updateRunnerContractConfiguration(contractId: string, input: RunnerContractConfiguration): Promise<RunnerContractRecord> {
+  const value = parseWith(runnerContractSchema, input, "Runner Contract");
+  if (value.effectiveFrom === undefined) throw new Error("Invalid Runner Contract: effectiveFrom is required");
+  if (value.id !== contractId) throw new Error("Runner Contract id cannot change during an update");
+  return parseWith(runnerContractSchema, await request(`/ops/api/logistics/runner-contracts/${encodeURIComponent(contractId)}`, { method: "PUT", body: JSON.stringify(value) }), "Runner Contract response");
+}
+
+export async function retireRunnerContractConfiguration(contractId: string): Promise<void> {
+  const result = parseWith(z.object({ contractId: idSchema, active: z.literal(false) }).strict(), await request(`/ops/api/logistics/runner-contracts/${encodeURIComponent(contractId)}`, { method: "DELETE" }), "Runner Contract retirement");
+  if (result.contractId !== contractId) throw new Error("The edge retired a different Runner Contract");
+}
+
 export async function saveLogisticsPointConfiguration(input: PointConfiguration): Promise<void> {
   const value = parseWith(pointSchema, input, "Point configuration");
   const response = parseWith(z.object({ id: z.string() }), await request("/ops/api/logistics/points", { method: "POST", body: JSON.stringify(value) }), "Point response");
   if (response.id !== value.id) throw new Error("The edge returned a different Point id");
+}
+
+export async function previewDirectedRoute(input: { originPointId: string; destinationPointId: string }): Promise<DirectedRoutePreview> {
+  return parseWith(routePreviewSchema, await request("/ops/api/logistics/routes/preview", { method: "POST", body: JSON.stringify(input) }), "Directed Route preview");
 }
 
 export async function saveDirectedRouteConfiguration(input: DirectedRouteConfiguration): Promise<void> {

@@ -246,7 +246,7 @@ export const secondMileLoads = pgTable("second_mile_loads", {
   sortationPointId: text("sortation_point_id").notNull().references(() => logisticsNetworkPoints.id),
   consolidationPointId: text("consolidation_point_id").notNull().references(() => logisticsNetworkPoints.id),
   status: text("status").notNull().default("building"),
-  bagCapacity: integer("bag_capacity").notNull(),
+  weightCapacityKg: doublePrecision("weight_capacity_kg"),
   declaredBagCount: integer("declared_bag_count").notNull().default(0),
   actualWeightKg: doublePrecision("actual_weight_kg"),
   actualVolumeCm3: doublePrecision("actual_volume_cm3"),
@@ -261,7 +261,8 @@ export const secondMileLoads = pgTable("second_mile_loads", {
   index("second_mile_loads_sortation_status_idx").on(table.sortationPointId, table.status),
   index("second_mile_loads_consolidation_status_idx").on(table.consolidationPointId, table.status),
   check("second_mile_loads_status_valid", sql`${table.status} IN ('building', 'sealed', 'in-transit', 'received')`),
-  check("second_mile_loads_capacity_valid", sql`${table.bagCapacity} > 0 AND ${table.declaredBagCount} >= 0 AND ${table.declaredBagCount} <= ${table.bagCapacity}`),
+  check("second_mile_loads_declared_bag_count_nonnegative", sql`${table.declaredBagCount} >= 0`),
+  check("second_mile_loads_weight_capacity_positive", sql`${table.weightCapacityKg} IS NULL OR ${table.weightCapacityKg} > 0`),
   check("second_mile_loads_actual_measurements_positive", sql`${table.actualWeightKg} IS NULL OR (${table.actualWeightKg} > 0 AND ${table.actualVolumeCm3} > 0)`),
   check("second_mile_loads_sortation_verification_shape", sql`(
     ${table.actualWeightKg} IS NOT NULL AND ${table.actualVolumeCm3} IS NOT NULL AND
@@ -282,9 +283,24 @@ export const secondMileLoadCarts = pgTable("second_mile_load_carts", {
   addedAt: timestamp("added_at", { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [
   primaryKey({ columns: [table.loadId, table.cartId] }),
-  uniqueIndex("second_mile_load_carts_one_load_per_cart_unique").on(table.cartId),
+  index("second_mile_load_carts_cart_idx").on(table.cartId),
   uniqueIndex("second_mile_load_carts_sequence_unique").on(table.loadId, table.sequence),
   check("second_mile_load_carts_sequence_positive", sql`${table.sequence} > 0`),
+]);
+
+export const sortationCartMeasurements = pgTable("sortation_cart_measurements", {
+  cartId: text("cart_id").notNull().references(() => fulfillmentCarts.cartId),
+  pointId: text("point_id").notNull().references(() => logisticsNetworkPoints.id),
+  actualWeightKg: doublePrecision("actual_weight_kg").notNull(),
+  actualVolumeCm3: doublePrecision("actual_volume_cm3").notNull(),
+  evidenceSnapshot: jsonb("evidence_snapshot").notNull(),
+  measuredBy: text("measured_by").notNull(),
+  measuredAt: timestamp("measured_at", { withTimezone: true }).notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  primaryKey({ columns: [table.cartId, table.pointId] }),
+  index("sortation_cart_measurements_point_idx").on(table.pointId),
+  check("sortation_cart_measurements_actual_positive", sql`${table.actualWeightKg} > 0 AND ${table.actualVolumeCm3} > 0`),
 ]);
 
 export const fulfillmentTrips = pgTable("fulfillment_trips", {
@@ -348,6 +364,8 @@ export const runnerContracts = pgTable("runner_contracts", {
   rateWeightAmount: doublePrecision("rate_weight_amount"),
   rateWeightUnitKg: doublePrecision("rate_weight_unit_kg"),
   rateDistanceKm: doublePrecision("rate_distance_km"),
+  bagCapacity: integer("bag_capacity"),
+  weightCapacityKg: doublePrecision("weight_capacity_kg"),
   floorRate: jsonb("floor_rate"),
   effectiveFrom: timestamp("effective_from", { withTimezone: true }).notNull(),
   effectiveTo: timestamp("effective_to", { withTimezone: true }),
@@ -357,6 +375,8 @@ export const runnerContracts = pgTable("runner_contracts", {
   index("runner_contracts_runner_idx").on(table.runnerId, table.active),
   check("runner_contracts_leg_valid", sql`${table.leg} IN ('first-mile', 'second-mile', 'last-mile')`),
   check("runner_contracts_channel_valid", sql`${table.channel} IN ('internal', 'gig')`),
+  check("runner_contracts_bag_capacity_positive", sql`${table.bagCapacity} IS NULL OR ${table.bagCapacity} > 0`),
+  check("runner_contracts_weight_capacity_positive", sql`${table.weightCapacityKg} IS NULL OR ${table.weightCapacityKg} > 0`),
   check("runner_contracts_effective_range_valid", sql`${table.effectiveTo} IS NULL OR ${table.effectiveTo} > ${table.effectiveFrom}`),
   check("runner_contracts_first_mile_shape", sql`${table.leg} <> 'first-mile' OR (${table.fixedConsignmentFeeKobo} >= 0 AND ${table.rateAmountKobo} IS NULL AND ${table.floorRate} IS NULL)`),
   check("runner_contracts_second_mile_shape", sql`${table.leg} <> 'second-mile' OR (${table.fixedConsignmentFeeKobo} IS NULL AND ${table.rateAmountKobo} >= 0 AND ${table.rateWeightAmount} > 0 AND ${table.rateWeightUnitKg} > 0 AND ${table.rateDistanceKm} > 0 AND ${table.floorRate} IS NULL)`),

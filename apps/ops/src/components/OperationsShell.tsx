@@ -29,6 +29,7 @@ const groups = [
       { to: "/dictionary", label: "Shop Item dictionary", icon: PackageSearch },
       { to: "/stores", label: "Stores", icon: Store },
       { to: "/runner-pools", label: "Runner pools", icon: UsersRound },
+      { to: "/runner-contracts", label: "Runner Contracts", icon: ClipboardList },
       { to: "/participants", label: "Participants", icon: Users },
     ],
   },

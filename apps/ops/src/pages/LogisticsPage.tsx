@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
+import { useState } from "react";
+import { useAsyncResource } from "../hooks/use-async-resource";
 import { useSearchParams } from "react-router";
 import { MapPinned } from "lucide-react";
 import {
@@ -29,13 +30,11 @@ import {
 import { getLogisticsPerformance } from "../lib/logistics-performance-api";
 import {
   getBagCategoryConfigurations,
-  getRunnerContractConfigurations,
   getSellerPenaltyRecords,
   reviewSellerPenalty,
   saveBagCategoryConfiguration,
   saveDirectedRouteConfiguration,
   saveLogisticsPointConfiguration,
-  saveRunnerContractConfiguration,
 } from "../lib/logistics-configuration-api";
 import { useOpsUser } from "../lib/ops-context";
 import { titleCase } from "../lib/format";
@@ -44,23 +43,6 @@ import "./LogisticsPage.css";
 type Tab = "network" | "configuration" | "performance" | "discrepancies" | "finance" | "verification" | "rehearsal" | "operators";
 const validTabs: readonly Tab[] = ["network", "configuration", "performance", "discrepancies", "finance", "verification", "rehearsal", "operators"];
 const isTab = (value: string | null): value is Tab => value !== null && validTabs.includes(value as Tab);
-
-function useLogisticsResource<T>(loader: () => Promise<T>) {
-  const [revision, setRevision] = useState(0);
-  const [state, setState] = useState<{ revision: number; data: T | null; error: string }>({ revision: -1, data: null, error: "" });
-  const refresh = useCallback(() => setRevision((value) => value + 1), []);
-  useEffect(() => {
-    let cancelled = false;
-    void loader()
-      .then((data) => { if (!cancelled) setState({ revision, data, error: "" }); })
-      .catch((reason: unknown) => {
-        if (!cancelled) setState({ revision, data: null, error: reason instanceof Error ? reason.message : "Could not load logistics records." });
-      });
-    return () => { cancelled = true; };
-  }, [loader, revision]);
-  const loading = state.revision !== revision;
-  return { data: loading ? null : state.data, loading, error: loading ? "" : state.error, refresh };
-}
 
 export default function LogisticsPage() {
   const user = useOpsUser();
@@ -76,14 +58,13 @@ export default function LogisticsPage() {
   };
   const canManage = user.role === "operator" || user.role === "admin";
   const canFinance = user.role === "finance" || user.role === "admin";
-  const network = useLogisticsResource(getLogisticsNetwork);
-  const routes = useLogisticsResource(getLogisticsRoutes);
-  const discrepancies = useLogisticsResource(getLogisticsDiscrepancies);
-  const worksheets = useLogisticsResource(getLogisticsPayoutWorksheets);
-  const performance = useLogisticsResource(getLogisticsPerformance);
-  const categories = useLogisticsResource(getBagCategoryConfigurations);
-  const contracts = useLogisticsResource(getRunnerContractConfigurations);
-  const penalties = useLogisticsResource(getSellerPenaltyRecords);
+  const network = useAsyncResource(getLogisticsNetwork);
+  const routes = useAsyncResource(getLogisticsRoutes);
+  const discrepancies = useAsyncResource(getLogisticsDiscrepancies);
+  const worksheets = useAsyncResource(getLogisticsPayoutWorksheets);
+  const performance = useAsyncResource(getLogisticsPerformance);
+  const categories = useAsyncResource(getBagCategoryConfigurations);
+  const penalties = useAsyncResource(getSellerPenaltyRecords);
   const [selectedRouteState, setSelectedRouteId] = useState("");
   const [selectedWorksheetState, setSelectedWorksheetId] = useState("");
   const [busy, setBusy] = useState("");
@@ -97,7 +78,7 @@ export default function LogisticsPage() {
   const worksheetItems = worksheets.data ?? [];
   const selectedWorksheetId = worksheetItems.some((worksheet) => worksheet.id === selectedWorksheetState) ? selectedWorksheetState : worksheetItems[0]?.id ?? "";
   const selectedWorksheet = worksheetItems.find((worksheet) => worksheet.id === selectedWorksheetId) ?? null;
-  const loading = network.loading || routes.loading || discrepancies.loading || worksheets.loading || performance.loading || categories.loading || contracts.loading || penalties.loading;
+  const loading = network.loading || routes.loading || discrepancies.loading || worksheets.loading || performance.loading || categories.loading || penalties.loading;
 
   const refreshRoutes = () => {
     setNow(Date.now());
@@ -111,7 +92,6 @@ export default function LogisticsPage() {
     worksheets.refresh();
     performance.refresh();
     categories.refresh();
-    contracts.refresh();
     penalties.refresh();
   };
   const perform = async (key: string, action: () => Promise<void>, success: string, refresh: () => void) => {
@@ -209,7 +189,7 @@ export default function LogisticsPage() {
     </>}
 
     {tab === "configuration" && <>
-      {categories.error || contracts.error || penalties.error ? <section className="record-panel"><ErrorState title="Configuration records unavailable" error={categories.error || contracts.error || penalties.error} onRetry={refreshAll} /></section> : null}
+      {categories.error || penalties.error ? <section className="record-panel"><ErrorState title="Configuration records unavailable" error={categories.error || penalties.error} onRetry={refreshAll} /></section> : null}
       <OperationalConfigurationPanel
         markets={network.data?.markets ?? []}
         facilities={network.data?.facilities ?? []}
@@ -218,10 +198,8 @@ export default function LogisticsPage() {
         canFinance={canFinance}
         busy={Boolean(busy)}
         categoryCount={categories.data?.length ?? 0}
-        contractCount={contracts.data?.length ?? 0}
         penaltyCount={penalties.data?.length ?? 0}
         onSaveBagCategory={(value) => perform("bag-category", async () => { await saveBagCategoryConfiguration(value); }, `Bag Category ${value.id} v${value.version} saved.`, categories.refresh)}
-        onSaveRunnerContract={(value) => perform("runner-contract", async () => { await saveRunnerContractConfiguration(value); }, `Runner Contract ${value.id} saved.`, contracts.refresh)}
         onSavePoint={(value) => perform("point", async () => { await saveLogisticsPointConfiguration(value); }, `Point ${value.id} saved with pending verification.`, network.refresh)}
         onSaveRoute={(value) => perform("route", async () => { await saveDirectedRouteConfiguration(value); }, `Directed Route ${value.id} v${value.version} saved.`, refreshRoutes)}
         onReviewSellerPenalty={(value) => perform("seller-penalty", async () => { await reviewSellerPenalty(value); }, `Seller Penalty ${value.id} recorded.`, penalties.refresh)}

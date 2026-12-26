@@ -1,70 +1,88 @@
-import { useState, type FormEvent } from "react";
+import { lazy, Suspense, useState, type FormEvent } from "react";
+import { MapPinned } from "lucide-react";
 import useConfigurationForm from "./useConfigurationForm";
 import type { LogisticsFacility } from "./types";
-import type { DirectedRouteConfiguration } from "./configuration-types";
+import type { DirectedRouteConfiguration, DirectedRoutePreview } from "./configuration-types";
 import ConfigurationField from "./ConfigurationField";
+import PagedOptionField from "../PagedOptionField";
+import { previewDirectedRoute } from "../../lib/logistics-configuration-api";
+import { dateTime, distance, duration } from "../../lib/format";
 
-function sharesMarkets(origin: LogisticsFacility, destination: LogisticsFacility): string[] {
-  const destinations = new Set(destination.marketIds ?? []);
-  return (origin.marketIds ?? []).filter((id) => destinations.has(id));
-}
-
-function sameLocation(left: [number, number], right: { latitude: number; longitude: number }): boolean {
-  return Math.abs(left[0] - right.longitude) <= 0.000001 && Math.abs(left[1] - right.latitude) <= 0.000001;
-}
+const DirectedRoutePreviewMap = lazy(() => import("./DirectedRoutePreviewMap"));
 
 export default function DirectedRouteConfigurationForm({ facilities, disabled, onSubmit }: {
   facilities: readonly LogisticsFacility[];
   disabled: boolean;
   onSubmit: (value: DirectedRouteConfiguration) => Promise<void>;
 }) {
-  const { value, update } = useConfigurationForm({ version: 1, originPointId: "", destinationPointId: "", distanceMeters: 0, durationMs: 0, geometry: "" });
+  const { value, update } = useConfigurationForm({ version: 1, originPointId: "", destinationPointId: "" });
   const [id] = useState(() => `route:${crypto.randomUUID()}`);
+  const [preview, setPreview] = useState<DirectedRoutePreview | null>(null);
+  const [previewing, setPreviewing] = useState(false);
   const [error, setError] = useState("");
+  const eligibleFacilities = facilities.filter((facility) => facility.candidateForNewRoutes !== false);
+  const origin = eligibleFacilities.find((facility) => facility.id === value.originPointId);
+  const destination = eligibleFacilities.find((facility) => facility.id === value.destinationPointId);
+  const options = eligibleFacilities.map((facility) => ({ value: facility.id, label: facility.name, description: `${facility.kind === "sortation" ? "Sortation" : "Consolidation"} · ${(facility.marketIds ?? []).join(", ")}` }));
+  const choose = (key: "originPointId" | "destinationPointId", pointId: string) => {
+    update(key, pointId);
+    setPreview(null);
+    setError("");
+  };
+  const showPreview = async () => {
+    if (!origin || !destination || origin.id === destination.id) {
+      setError("Choose two distinct Points before requesting a route preview.");
+      return;
+    }
+    setPreviewing(true);
+    setError("");
+    try {
+      setPreview(await previewDirectedRoute({ originPointId: origin.id, destinationPointId: destination.id }));
+    } catch (reason) {
+      setPreview(null);
+      setError(reason instanceof Error ? reason.message : "The road route preview could not be created.");
+    } finally {
+      setPreviewing(false);
+    }
+  };
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (disabled) return;
     setError("");
-    try {
-      const origin = facilities.find((facility) => facility.id === value.originPointId);
-      const destination = facilities.find((facility) => facility.id === value.destinationPointId);
-      if (!origin || !destination || origin.id === destination.id) throw new Error("Choose distinct origin and destination Points.");
-      const marketIds = sharesMarkets(origin, destination);
-      if (marketIds.length === 0) throw new Error("The endpoints need an explicitly shared Market mapping.");
-      const geometry = JSON.parse(value.geometry) as DirectedRouteConfiguration["geometry"];
-      if (geometry.type !== "LineString" || !Array.isArray(geometry.coordinates) || geometry.coordinates.length < 2) {
-        throw new Error("Paste the complete OSRM LineString geometry, including every vertex.");
-      }
-      if (!sameLocation(geometry.coordinates[0]!, origin.location) || !sameLocation(geometry.coordinates.at(-1)!, destination.location)) {
-        throw new Error("OSRM geometry must start at the origin and end at the destination coordinates.");
-      }
-      await onSubmit({
-        id, version: value.version, leg: "second-mile",
-        originPointId: origin.id, destinationPointId: destination.id, geometry,
-        distanceMeters: value.distanceMeters, durationMs: value.durationMs,
-        stops: [
-          { id: `stop:${id}:1`, sequence: 1, kind: origin.kind, pointId: origin.id, location: origin.location },
-          { id: `stop:${id}:2`, sequence: 2, kind: destination.kind, pointId: destination.id, location: destination.location },
-        ],
-        active: true, marketIds,
-      });
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Invalid Directed Route configuration.");
+    if (!origin || !destination || !preview || preview.originPointId !== origin.id || preview.destinationPointId !== destination.id) {
+      setError("Preview the road route for the selected Points before saving.");
+      return;
     }
+    if (preview.expiresAt <= Date.now()) {
+      setPreview(null);
+      setError("The route preview expired. Request a fresh OSRM route before saving.");
+      return;
+    }
+    await onSubmit({
+      id, version: value.version, leg: "second-mile",
+      originPointId: origin.id, destinationPointId: destination.id,
+      geometry: preview.geometry, distanceMeters: preview.distanceMeters, durationMs: preview.durationMs,
+      stops: [
+        { id: `stop:${id}:1`, sequence: 1, kind: origin.kind, pointId: origin.id, location: origin.location },
+        { id: `stop:${id}:2`, sequence: 2, kind: destination.kind, pointId: destination.id, location: destination.location },
+      ],
+      active: true, marketIds: preview.marketIds,
+    });
   };
   return <form className="form-stack" onSubmit={(event) => void submit(event)}>
-    <p className="muted-copy">Use the geometry, distance, and duration returned by your local OSRM service. This form never creates straight-line quote geometry.</p>
+    <p className="muted-copy">Choose two verified Points and preview the current OSRM road route. The map, distance, duration, and geometry come from the routing service.</p>
     <ConfigurationField label="Route version" required type="number" min={1} step={1} value={value.version} onChange={(event) => update("version", Number(event.target.value))} />
     <div className="form-grid two">
-      <label>Origin Point<select required value={value.originPointId} onChange={(event) => update("originPointId", event.target.value)}><option value="">Choose origin</option>{facilities.map((facility) => <option key={facility.id} value={facility.id}>{facility.name} · {facility.kind}</option>)}</select></label>
-      <label>Destination Point<select required value={value.destinationPointId} onChange={(event) => update("destinationPointId", event.target.value)}><option value="">Choose destination</option>{facilities.map((facility) => <option key={facility.id} value={facility.id}>{facility.name} · {facility.kind}</option>)}</select></label>
+      <PagedOptionField label="Origin Point" options={options} value={value.originPointId} onChange={(pointId) => choose("originPointId", pointId)} disabled={disabled} emptyLabel="No verified Points are available." />
+      <PagedOptionField label="Destination Point" options={options} value={value.destinationPointId} onChange={(pointId) => choose("destinationPointId", pointId)} disabled={disabled} emptyLabel="No verified Points are available." />
     </div>
-    <div className="form-grid two">
-      <ConfigurationField label="OSRM distance (meters)" required type="number" min={0} step="any" value={value.distanceMeters} onChange={(event) => update("distanceMeters", Number(event.target.value))} />
-      <ConfigurationField label="OSRM duration (milliseconds)" required type="number" min={0} step={1} value={value.durationMs} onChange={(event) => update("durationMs", Number(event.target.value))} />
+    <Suspense fallback={<p className="muted-copy">Loading map preview…</p>}><DirectedRoutePreviewMap origin={origin} destination={destination} preview={preview} /></Suspense>
+    <div className="route-preview-actions">
+      <button className="secondary-button" type="button" disabled={disabled || previewing || !origin || !destination || origin.id === destination.id} onClick={() => void showPreview()}><MapPinned size={15} />{previewing ? "Requesting OSRM route…" : preview ? "Refresh road route" : "Preview road route"}</button>
+      {preview && <span className="muted-copy">Route valid until {dateTime(preview.expiresAt)}</span>}
     </div>
-    <label>Complete OSRM GeoJSON LineString<textarea required rows={7} value={value.geometry} onChange={(event) => update("geometry", event.target.value)} placeholder='{"type":"LineString","coordinates":[[3.39,6.45],[3.40,6.46]]}' /></label>
+    {preview && <p className="route-preview-summary" role="status"><span>Distance <strong>{distance(preview.distanceMeters)}</strong></span><span>Estimated drive time <strong>{duration(preview.durationMs)}</strong></span><span>Markets <strong>{preview.marketIds.join(", ")}</strong></span></p>}
     {error && <p className="form-error" role="alert">{error}</p>}
-    <button className="primary-button" disabled={disabled || facilities.length < 2} type="submit">Create Directed Route</button>
+    <button className="primary-button" disabled={disabled || previewing || !preview} type="submit">Create Directed Route</button>
   </form>;
 }

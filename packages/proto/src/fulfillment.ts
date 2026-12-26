@@ -241,6 +241,7 @@ export const SecondMileRunnerContractSchema = z.object({
   ...RunnerContractBase,
   leg: z.literal("second-mile"),
   rate: RunnerWeightDistanceRateSchema,
+  weightCapacityKg: z.number().finite().positive(),
 });
 export type SecondMileRunnerContract = z.infer<typeof SecondMileRunnerContractSchema>;
 

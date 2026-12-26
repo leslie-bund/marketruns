@@ -545,19 +545,24 @@ describe("First and Second-Mile offer economics", () => {
       route: secondRoute, policy: policy("second-mile"),
       contracts: [{
         id: "contract:second", runnerId: "runner:second", leg: "second-mile", channel: "internal",
-        rate: { amountKobo: 100, weightAmount: 2, weightUnitKg: 1, distanceKm: 2 },
+        rate: { amountKobo: 100, weightAmount: 2, weightUnitKg: 1, distanceKm: 2 }, weightCapacityKg: 20,
       }],
       offers: [], broadcastAt: null, groups: [deliveryGroup],
       secondMileLoad: {
-        id: "load:one", palletId: "pallet:one", cartIds: ["cart:group:legs"], bagCount: 2, bagCapacity: 5,
-        declaredVolumeCm3: 2_000, referenceWeightKg: 10,
+        id: "load:one", palletId: "pallet:one", cartIds: ["cart:group:legs"], bagCount: 2, weightCapacityKg: 20,
+        declaredVolumeCm3: 2_000, actualWeightKg: null, actualVolumeCm3: null, referenceWeightKg: 10,
       },
       lastMilePlan: null,
     });
 
     const result = await run(repository);
 
-    expect(result.offersCreated).toBe(2);
+    expect(result.offersCreated).toBe(1);
+    expect(repository.offers.some((offer) => offer.tripId === "trip:second")).toBe(false);
+    repository.trips.find((trip) => trip.id === "trip:second")!.secondMileLoad!.actualWeightKg = 8;
+    repository.trips.find((trip) => trip.id === "trip:second")!.secondMileLoad!.actualVolumeCm3 = 1_800;
+    const sealedResult = await run(repository);
+    expect(sealedResult.offersCreated).toBe(1);
     const first = repository.offers.find((offer) => offer.tripId === "trip:first")!;
     const second = repository.offers.find((offer) => offer.tripId === "trip:second")!;
     expect(first.routeSnapshot).toMatchObject({
@@ -566,8 +571,8 @@ describe("First and Second-Mile offer economics", () => {
     });
     expect(second.routeSnapshot).toMatchObject({
       route: { leg: "second-mile", stops: expect.any(Array), geometry: { type: "LineString" } },
-      load: { secondMileLoadId: "load:one", cartIds: ["cart:group:legs"], referenceWeightKg: 10 },
-      capacity: { used: 2, limit: 5, unit: "bags" },
+      load: { secondMileLoadId: "load:one", cartIds: ["cart:group:legs"], actualWeightKg: 8, actualVolumeCm3: 1_800, referenceWeightKg: 10 },
+      capacity: { used: 8, limit: 20, unit: "kg" },
       earningSnapshot: { contractId: "contract:second", runnerPayableKobo: 3_000, amountKobo: 3_000 },
     });
     expect(repository.trips.every((trip) => trip.status === "dispatching")).toBe(true);

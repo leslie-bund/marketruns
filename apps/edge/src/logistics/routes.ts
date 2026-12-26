@@ -9,6 +9,8 @@ import { participant, requireTransactionRole, requireVerifiedParticipant } from 
 import { requireOpsFinance, requireOpsRole } from "../ops-console/auth.js";
 import { createCachedLogisticsDatabase, createLogisticsDatabase, logisticsDatabaseConfigured } from "./db.js";
 import { PostgresLogisticsRepository, LogisticsError } from "./repository.js";
+import { PostgresLogisticsRouteCache } from "./postgres-route-cache.js";
+import { planProposedRunnerRoute, ProposedRouteUnavailableError, type LogisticsRouteCache } from "./route-planner.js";
 import {
   operatorOrganizationIdentity,
   operatorOrganizationProxyAuth,
@@ -55,6 +57,9 @@ export interface LogisticsRouteOptions {
   governanceStore?: GovernanceStore;
   redis?: LogisticsDisplayRuntime | null;
   waitUntil?: (promise: Promise<unknown>) => void;
+  routeCache?: LogisticsRouteCache;
+  osrmBaseUrl?: string;
+  fetchImpl?: typeof fetch;
 }
 
 export interface FulfillmentLogisticsRouteOptions extends LogisticsRouteOptions {
@@ -62,10 +67,11 @@ export interface FulfillmentLogisticsRouteOptions extends LogisticsRouteOptions 
 }
 
 type LogisticsContext = Context<LogisticsHonoEnvironment>;
-type ServiceHandler = (c: LogisticsContext, service: LogisticsService) => Promise<Response>;
+type ServiceHandler = (c: LogisticsContext, service: LogisticsService, resources?: ReturnType<typeof createLogisticsDatabase>) => Promise<Response>;
 
 function failure(error: unknown): Response {
   if (error instanceof LogisticsError) return errorResponse(error.status, error.code, error.message);
+  if (error instanceof ProposedRouteUnavailableError) return errorResponse(503, "route-unavailable", "No current OSRM road route is available; choose different Points or retry when routing is available");
   if (error instanceof z.ZodError) return errorResponse(400, "invalid-request", "Request failed validation", { issues: error.issues });
   return errorResponse(503, "logistics-unavailable", error instanceof Error ? error.message : String(error));
 }
@@ -91,7 +97,7 @@ function handle(options: LogisticsRouteOptions, handler: ServiceHandler) {
           waitUntil,
         });
       }
-      return await handler(c, service);
+      return await handler(c, service, resources);
     } catch (error) {
       return failure(error);
     } finally {
@@ -177,6 +183,22 @@ function opsIdentity(c: LogisticsContext): string {
   return identity.id;
 }
 
+const RoutePreviewInputSchema = z.object({
+  originPointId: z.string().trim().min(1).max(200),
+  destinationPointId: z.string().trim().min(1).max(200),
+}).strict().refine((input) => input.originPointId !== input.destinationPointId, {
+  message: "Choose distinct origin and destination Points",
+});
+const RoutePreviewPointSchema = z.object({
+  id: z.string().min(1),
+  candidateForNewRoutes: z.boolean(),
+  location: z.object({
+    latitude: z.number().finite().min(-90).max(90),
+    longitude: z.number().finite().min(-180).max(180),
+  }).strict(),
+  marketIds: z.array(z.string().min(1)),
+});
+
 export function opsLogisticsRoutes(options: LogisticsRouteOptions = {}): Hono<LogisticsHonoEnvironment> {
   const app = new Hono<LogisticsHonoEnvironment>();
   app.use("*", opsAuthenticated);
@@ -201,6 +223,40 @@ export function opsLogisticsRoutes(options: LogisticsRouteOptions = {}): Hono<Lo
     return jsonResponse({ pointId: pathParam(c, "pointId"), operationalState: "closed" });
   }));
 
+  app.post("/routes/preview", requireOpsRole("admin"), handle(options, async (c, service, resources) => {
+    const input = await jsonBody(c, RoutePreviewInputSchema);
+    const points = z.array(RoutePreviewPointSchema).parse(await service.points());
+    const origin = points.find((point) => point.id === input.originPointId);
+    const destination = points.find((point) => point.id === input.destinationPointId);
+    if (!origin || !destination) throw new LogisticsError(404, "unknown-point", "Every Route endpoint must exist");
+    if (!origin.candidateForNewRoutes || !destination.candidateForNewRoutes) {
+      throw new LogisticsError(409, "point-not-operational", "Route previews require operational, verified Points");
+    }
+    const destinationMarkets = new Set(destination.marketIds);
+    const marketIds = origin.marketIds.filter((marketId) => destinationMarkets.has(marketId));
+    if (marketIds.length === 0) throw new LogisticsError(409, "route-market-mismatch", "The endpoints need an explicitly shared Market mapping");
+    const cache = options.routeCache ?? (resources ? new PostgresLogisticsRouteCache(resources.db) : undefined);
+    if (!cache) throw new LogisticsError(503, "route-cache-unconfigured", "A Postgres logistics route cache is required");
+    const now = options.now?.() ?? Date.now();
+    const route = await planProposedRunnerRoute({
+      baseUrl: options.osrmBaseUrl ?? c.env.OSRM_BASE_URL ?? "",
+      origin: { id: origin.id, location: origin.location },
+      stops: [{ id: destination.id, location: destination.location }],
+      cache,
+      now,
+      ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+    });
+    return jsonResponse({
+      originPointId: origin.id,
+      destinationPointId: destination.id,
+      marketIds,
+      geometry: { type: "LineString", coordinates: route.geometry.map((point) => [point.longitude, point.latitude]) },
+      distanceMeters: route.distanceMeters,
+      durationMs: route.durationMs,
+      calculatedAt: route.calculatedAt,
+      expiresAt: route.expiresAt,
+    });
+  }));
   app.post("/routes", requireOpsRole("admin"), handle(options, async (c, service) =>
     jsonResponse(await service.saveRoute(opsIdentity(c), await jsonBody(c, LogisticsRouteWriteSchema)), 201)));
   app.put("/routes/:routeId", requireOpsRole("admin"), handle(options, async (c, service) =>

@@ -6,6 +6,8 @@ import {
   RunsSchema,
   SecondMileSealInputSchema,
   SecondMileSealSchema,
+  SortationCartMeasurementInputSchema,
+  SortationCartMeasurementSchema,
   tripRoute,
 } from "../src/lib/logistics";
 
@@ -45,13 +47,22 @@ describe("operator logistics DTO validation", () => {
 
   it("validates fresh-evidence Second-Mile seal commands and server measurements", () => {
     const input = SecondMileSealInputSchema.parse({
-      loadId: "load-1", actualWeightKg: 12.5, actualVolumeCm3: 2400,
-      evidence: [{ ref: "r2://archive/evidence/seal.jpg", capturedAt: 1000 }],
+      loadId: "load-1", evidence: [{ ref: "r2://archive/evidence/seal.jpg", capturedAt: 1000 }],
     });
     expect(input.discrepancies).toEqual([]);
     expect(SecondMileSealInputSchema.safeParse({ ...input, evidence: [] }).success).toBe(false);
     expect(SecondMileSealInputSchema.safeParse({ ...input, actualWeightKg: 0 }).success).toBe(false);
     expect(SecondMileSealInputSchema.safeParse({ ...input, measuredBy: "participant-forged" }).success).toBe(false);
+    const measurement = SortationCartMeasurementInputSchema.parse({
+      cartId: "cart-1", actualWeightKg: 12.5, actualVolumeCm3: 2400,
+      evidence: [{ ref: "r2://archive/evidence/measurement.jpg", capturedAt: 1000 }],
+    });
+    expect(SortationCartMeasurementInputSchema.safeParse({ ...measurement, actualWeightKg: 0 }).success).toBe(false);
+    expect(SortationCartMeasurementSchema.parse({
+      cartId: "cart-1", pointId: "point-1", actualWeightKg: 12.5, actualVolumeCm3: 2400,
+      measuredBy: "participant-1", measuredAt: 2000, evidenceRefs: ["r2://archive/evidence/measurement.jpg"],
+      plannedLoadIds: ["load-1"], idempotent: false,
+    })).toMatchObject({ cartId: "cart-1", plannedLoadIds: ["load-1"] });
     expect(SecondMileSealSchema.parse({
       loadId: "load-1", palletId: "pallet-1", pointId: "point-1", status: "sealed", declaredBagCount: 2,
       actualWeightKg: 12.5, actualVolumeCm3: 2400, measuredBy: "participant-1", sealedAt: 2000,

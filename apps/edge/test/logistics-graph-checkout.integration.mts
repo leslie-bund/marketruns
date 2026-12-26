@@ -8,6 +8,7 @@ import { FulfillmentCheckoutService } from "../src/logistics/checkout-service.js
 import { PostgresLogisticsRouteCache } from "../src/logistics/postgres-route-cache.js";
 import { PostgresLogisticsRepository } from "../src/logistics/repository.js";
 import { LogisticsService } from "../src/logistics/service.js";
+import { measureSortationCart } from "../src/logistics/second-mile.js";
 
 const NOW = 1_800_000_000_000;
 const PREFIX = "graph-checkout-it";
@@ -53,8 +54,9 @@ async function cleanup() {
   await client`DELETE FROM fulfillment_trip_stops WHERE trip_id LIKE ${`trip:%${PREFIX}%`}`;
   await client`DELETE FROM fulfillment_trips WHERE id LIKE ${`trip:%${PREFIX}%`}`;
   await client`DELETE FROM second_mile_load_carts WHERE cart_id = ANY(${carts})`;
-  await client`DELETE FROM second_mile_loads WHERE id = ANY(${carts.map((cart) => `load:${cart}`)})`;
+  await client`DELETE FROM second_mile_loads WHERE sortation_point_id = ANY(${textArray(points)}::text[])`;
   await client`DELETE FROM fulfillment_cart_paths WHERE cart_id = ANY(${carts})`;
+  await client`DELETE FROM sortation_cart_measurements WHERE cart_id = ANY(${carts})`;
   await client`DELETE FROM fulfillment_product_packaging WHERE cart_id = ANY(${carts})`;
   await client`DELETE FROM fulfillment_checkout_holds WHERE cart_id = ANY(${carts})`;
   await client`DELETE FROM fulfillment_checkout_quotes WHERE cart_id = ANY(${carts})`;
@@ -153,6 +155,14 @@ function createHold(index, amountKobo) {
   });
 }
 
+async function measureCart(scope, pointId, cartId, actualWeightKg, actualVolumeCm3, key) {
+  return measureSortationCart(resources.db, scope, pointId, cartId, {
+    actualWeightKg,
+    actualVolumeCm3,
+    evidence: [{ ref: `r2://archive/${PREFIX}-measurement-${key}.jpg`, capturedAt: clock }],
+  }, clock);
+}
+
 async function confirmOperator(scope, pointId, action, subjects, tripId, key) {
   const issued = await service.issueOperatorCustodyChallenge(scope, pointId, { action, subjects, tripId });
   challenges.push(issued.challengeId);
@@ -193,14 +203,14 @@ before(async () => {
   const client = resources.client;
   for (let index = 0; index < markets.length; index += 1) {
     await client`INSERT INTO markets (id,name,opens_at,closes_at,config,active,created_at,updated_at) VALUES (${markets[index]},${`Graph Market ${index}`},'00:00','23:59',${JSON.stringify({ closeAt: NOW + 28_800_000, bufferMs: 0, fulfillmentPricing: { sortationPerBagKobo: 100, deliveryMargin: { fixedKobo: 250, bps: 500 } } })}::jsonb,true,${iso(NOW-20000)},${iso(NOW-20000)})`;
-    await client`INSERT INTO stores (id,seller_id,market_id,name,exchange_point,pickup_address,pickup_latitude,pickup_longitude,shop_items,joined_at) VALUES (${stores[index]},${sellers[index]},${markets[index]},${`Store ${index}`},${`Exchange ${index}`},'Private',${6.49 + index/100},${3.29 + index/100},'[]'::jsonb,${iso(NOW-20000)})`;
+    await client`INSERT INTO stores (id,seller_id,market_id,name,exchange_point,pickup_address,pickup_latitude,pickup_longitude,joined_at) VALUES (${stores[index]},${sellers[index]},${markets[index]},${`Store ${index}`},${`Exchange ${index}`},'Private',${6.49 + index/100},${3.29 + index/100},${iso(NOW-20000)})`;
     await client`INSERT INTO seller_listings (id,seller_id,store_id,market_id,name,fulfillment,bag_category_id,bag_category_version,state,created_at,updated_at) VALUES (${listings[index]},${sellers[index]},${stores[index]},${markets[index]},${`Listing ${index}`},${index === 0 ? "runner-pickup" : "seller-self-submit"},${`${PREFIX}-bag-${index}`},1,'active',${iso(NOW-20000)},${iso(NOW-20000)})`;
     for (const leg of ["first-mile", "second-mile"]) {
       await client`INSERT INTO dispatch_policies (id,market_id,leg,preferred_channel,gig_enabled,preferred_window_ms,all_runner_window_ms,active,created_at,updated_at) VALUES (${`${PREFIX}-policy-${index}-${leg}`},${markets[index]},${leg},'internal',false,120000,480000,true,${iso(NOW-20000)},${iso(NOW-20000)})`;
     }
   }
   await client`INSERT INTO runner_contracts (id,runner_id,leg,channel,active,fixed_consignment_fee_kobo,effective_from,created_at) VALUES (${`${PREFIX}-contract-first`},${`${PREFIX}-runner-first`},'first-mile','internal',true,1000,${iso(NOW-20000)},${iso(NOW-20000)})`;
-  await client`INSERT INTO runner_contracts (id,runner_id,leg,channel,active,rate_amount_kobo,rate_weight_amount,rate_weight_unit_kg,rate_distance_km,effective_from,created_at) VALUES (${`${PREFIX}-contract-second`},${`${PREFIX}-runner-second`},'second-mile','internal',true,100,2,1,2,${iso(NOW-20000)},${iso(NOW-20000)})`;
+  await client`INSERT INTO runner_contracts (id,runner_id,leg,channel,active,rate_amount_kobo,rate_weight_amount,rate_weight_unit_kg,rate_distance_km,weight_capacity_kg,effective_from,created_at) VALUES (${`${PREFIX}-contract-second`},${`${PREFIX}-runner-second`},'second-mile','internal',true,100,2,1,2,20,${iso(NOW-20000)},${iso(NOW-20000)})`;
   await client`INSERT INTO participant_auth_user (id,name,email,email_verified,created_at,updated_at) VALUES (${user},'Graph Operator',${`${PREFIX}@example.test`},true,${iso(NOW-20000)},${iso(NOW-20000)})`;
   await client`INSERT INTO operator_organization (id,name,slug,created_at,updated_at) VALUES (${organization},'Graph Operators',${PREFIX},${iso(NOW-20000)},${iso(NOW-20000)})`;
   await client`INSERT INTO operator_member (id,organization_id,user_id,role,created_at) VALUES (${member},${organization},${user},'owner',${iso(NOW-20000)})`;
@@ -222,7 +232,7 @@ after(async () => {
   await resources.client.end();
 });
 
-test("real Postgres direct and multi-hop checkout shares one load and gates readiness", { timeout: 120_000 }, async () => {
+test("real Postgres assigns pallets after sortation and preserves multi-hop history", { timeout: 120_000 }, async () => {
   liveCarts.set(carts[0], liveCart(0));
   liveCarts.set(carts[1], liveCart(1));
   const destination = { mode: "collection", collectionPointId: points[2] };
@@ -255,38 +265,62 @@ test("real Postgres direct and multi-hop checkout shares one load and gates read
   assert.equal(pathRows[1].path_snapshot.secondMileLegs.length, 2);
 
   const trips = await rows(sql`SELECT id,leg,second_mile_load_id FROM fulfillment_trips WHERE id LIKE ${`trip:%${PREFIX}%`} ORDER BY id`);
+  assert.equal(trips.filter((trip) => trip.leg === "second-mile").length, 0);
+  assert.equal((await rows(sql`SELECT id FROM second_mile_loads WHERE id = ANY(${textArray(carts.map((cart) => `load:${cart}`))}::text[])`)).length, 0);
   assert.equal(trips.filter((trip) => trip.leg === "first-mile").length, 1);
   assert.equal(trips.filter((trip) => trip.leg === "last-mile").length, 0);
-  const secondB = trips.filter((trip) => trip.id.startsWith(`trip:second-mile:${carts[1]}:`));
-  assert.deepEqual(secondB.map((trip) => trip.id), [`trip:second-mile:${carts[1]}:1`, `trip:second-mile:${carts[1]}:2`]);
-  assert.equal(new Set(secondB.map((trip) => trip.second_mile_load_id)).size, 1);
-  assert.equal(secondB[0].second_mile_load_id, `load:${carts[1]}`);
-  const hopStops = await rows(sql`SELECT trip_id,sequence,kind,point_id FROM fulfillment_trip_stops WHERE trip_id = ANY(${textArray(secondB.map((trip) => trip.id))}::text[]) ORDER BY trip_id,sequence`);
-  assert.deepEqual(hopStops.map((stop) => [stop.trip_id, stop.kind, stop.point_id]), [
-    [secondB[0].id, "sortation", points[1]], [secondB[0].id, "sortation", points[0]],
-    [secondB[1].id, "sortation", points[0]], [secondB[1].id, "consolidation", points[2]],
-  ]);
 
-  await resources.client`UPDATE second_mile_loads SET status = 'sealed',actual_weight_kg = 12.5,actual_volume_cm3 = 2500,sortation_evidence_snapshot = ${JSON.stringify({ evidence: [{ ref: `r2://archive/${PREFIX}-seal.jpg`, capturedAt: clock }] })}::jsonb,sortation_verified_by = ${operatorParticipant},sortation_verified_at = ${iso(clock)},sealed_at = ${iso(clock)} WHERE id = ${`load:${carts[1]}`}`;
-  await resources.client`UPDATE fulfillment_trips SET status = 'in-progress',started_at = ${iso(clock)} WHERE id = ${secondB[0].id}`;
-  await resources.client`UPDATE fulfillment_trip_stops SET completed_at = ${iso(clock)} WHERE trip_id = ${secondB[0].id} AND sequence = 1`;
+  const scopeB = await service.operatorScope(user, organization, points[1]);
+  await confirmOperator(scopeB, points[1], "sortation-receipt", { cartIds: [carts[1]] }, undefined, "initial-b");
+  assert.equal((await rows(sql`SELECT id FROM second_mile_loads WHERE sortation_point_id = ${points[1]}`)).length, 0);
+  const initialMeasurement = await measureCart(scopeB, points[1], carts[1], 4.5, 1000, "initial-b");
+  assert.equal(initialMeasurement.idempotent, false);
+  const firstHopLoad = (await rows(sql`SELECT * FROM second_mile_loads WHERE sortation_point_id = ${points[1]}`))[0];
+  assert.equal(firstHopLoad.consolidation_point_id, points[0]);
+  assert.equal(firstHopLoad.status, "building");
+  assert.equal(firstHopLoad.declared_bag_count, 2);
+  const firstHopTrip = (await rows(sql`SELECT * FROM fulfillment_trips WHERE second_mile_load_id = ${firstHopLoad.id}`))[0];
+  assert.equal(firstHopTrip.route_id, routes[1]);
+
   const scopeA = await service.operatorScope(user, organization, points[0]);
-  await confirmOperator(scopeA, points[0], "sortation-receipt", { cartIds: [carts[1]] }, secondB[0].id, "intermediate");
-  let storedCart = (await rows(sql`SELECT preparation_status,ready_at FROM fulfillment_carts WHERE cart_id = ${carts[1]}`))[0];
-  assert.equal(storedCart.preparation_status, "being-prepared");
-  assert.equal(storedCart.ready_at, null);
-  assert.equal((await rows(sql`SELECT status,completed_at FROM fulfillment_trips WHERE id = ${secondB[0].id}`))[0].status, "completed");
-  assert.equal((await rows(sql`SELECT status,received_at FROM second_mile_loads WHERE id = ${`load:${carts[1]}`}`))[0].status, "sealed");
-  assert.equal((await rows(sql`SELECT cart_id FROM fulfillment_final_handoffs WHERE cart_id = ${carts[1]}`)).length, 0);
+  const firstMileTrip = trips.find((trip) => trip.leg === "first-mile");
+  await resources.client`UPDATE fulfillment_trips SET status = 'in-progress',started_at = ${iso(clock)} WHERE id = ${firstMileTrip.id}`;
+  await resources.client`UPDATE fulfillment_trip_stops SET completed_at = ${iso(clock)} WHERE trip_id = ${firstMileTrip.id} AND sequence = 1`;
+  await confirmOperator(scopeA, points[0], "sortation-receipt", { cartIds: [carts[0]] }, firstMileTrip.id, "initial-a");
+  assert.equal((await rows(sql`SELECT id FROM second_mile_loads WHERE sortation_point_id = ${points[0]}`)).length, 0);
+  await measureCart(scopeA, points[0], carts[0], 8, 1500, "initial-a");
+  const directLoad = (await rows(sql`SELECT * FROM second_mile_loads WHERE sortation_point_id = ${points[0]} AND consolidation_point_id = ${points[2]}`))[0];
+  assert.equal(directLoad.declared_bag_count, 1);
+  assert.equal((await rows(sql`SELECT status FROM fulfillment_trips WHERE id = ${firstMileTrip.id}`))[0].status, "completed");
 
-  await resources.client`UPDATE fulfillment_trips SET status = 'in-progress',started_at = ${iso(clock)} WHERE id = ${secondB[1].id}`;
-  await resources.client`UPDATE fulfillment_trip_stops SET completed_at = ${iso(clock)} WHERE trip_id = ${secondB[1].id} AND sequence = 1`;
+  await resources.client`UPDATE second_mile_loads SET status = 'sealed',actual_weight_kg = 4.5,actual_volume_cm3 = 1000,sortation_evidence_snapshot = ${JSON.stringify({ evidence: [{ ref: `r2://archive/${PREFIX}-seal.jpg`, capturedAt: clock }] })}::jsonb,sortation_verified_by = ${operatorParticipant},sortation_verified_at = ${iso(clock)},sealed_at = ${iso(clock)} WHERE id = ${firstHopLoad.id}`;
+  await resources.client`UPDATE fulfillment_trips SET status = 'in-progress',started_at = ${iso(clock)} WHERE id = ${firstHopTrip.id}`;
+  await resources.client`UPDATE fulfillment_trip_stops SET completed_at = ${iso(clock)} WHERE trip_id = ${firstHopTrip.id} AND sequence = 1`;
+  await confirmOperator(scopeA, points[0], "sortation-receipt", { cartIds: [carts[1]] }, firstHopTrip.id, "intermediate");
+  assert.equal((await rows(sql`SELECT declared_bag_count FROM second_mile_loads WHERE id = ${directLoad.id}`))[0].declared_bag_count, 1);
+  await measureCart(scopeA, points[0], carts[1], 4.5, 1000, "intermediate-b");
+
+  const sharedLoad = (await rows(sql`SELECT * FROM second_mile_loads WHERE id = ${directLoad.id}`))[0];
+  assert.equal(sharedLoad.status, "building");
+  assert.equal(sharedLoad.declared_bag_count, 3);
+  const sharedCarts = await rows(sql`SELECT cart_id FROM second_mile_load_carts WHERE load_id = ${sharedLoad.id} ORDER BY sequence`);
+  assert.deepEqual(sharedCarts.map((cart) => cart.cart_id), carts);
+  assert.equal((await rows(sql`SELECT status FROM second_mile_loads WHERE id = ${firstHopLoad.id}`))[0].status, "received");
+  assert.equal((await rows(sql`SELECT cart_id FROM second_mile_load_carts WHERE load_id = ${firstHopLoad.id}`))[0].cart_id, carts[1]);
+  const sharedTrip = (await rows(sql`SELECT * FROM fulfillment_trips WHERE second_mile_load_id = ${sharedLoad.id}`))[0];
+  assert.equal(sharedTrip.route_id, routes[0]);
+  assert.equal((await rows(sql`SELECT id FROM fulfillment_trips WHERE leg = 'second-mile' AND id LIKE ${`trip:%${PREFIX}%`}`)).length, 2);
+
+  await resources.client`UPDATE second_mile_loads SET status = 'sealed',actual_weight_kg = 12.5,actual_volume_cm3 = 2500,sortation_evidence_snapshot = ${JSON.stringify({ evidence: [{ ref: `r2://archive/${PREFIX}-seal-final.jpg`, capturedAt: clock }] })}::jsonb,sortation_verified_by = ${operatorParticipant},sortation_verified_at = ${iso(clock)},sealed_at = ${iso(clock)} WHERE id = ${sharedLoad.id}`;
+  await resources.client`UPDATE fulfillment_trips SET status = 'in-progress',started_at = ${iso(clock)} WHERE id = ${sharedTrip.id}`;
+  await resources.client`UPDATE fulfillment_trip_stops SET completed_at = ${iso(clock)} WHERE trip_id = ${sharedTrip.id} AND sequence = 1`;
   const scopeFinal = await service.operatorScope(user, organization, points[2]);
-  await confirmOperator(scopeFinal, points[2], "consolidation-receipt", { palletIds: [`pallet:${carts[1]}`] }, secondB[1].id, "final-receipt");
-  storedCart = (await rows(sql`SELECT preparation_status,ready_at FROM fulfillment_carts WHERE cart_id = ${carts[1]}`))[0];
-  assert.equal(storedCart.preparation_status, "ready-for-collection");
-  assert.notEqual(storedCart.ready_at, null);
-  assert.equal((await rows(sql`SELECT status FROM fulfillment_trips WHERE id = ${secondB[1].id}`))[0].status, "completed");
-  assert.equal((await rows(sql`SELECT cart_id FROM fulfillment_final_handoffs WHERE cart_id = ${carts[1]}`)).length, 0);
-  assert.equal((await rows(sql`SELECT id FROM fulfillment_trips WHERE id LIKE ${`trip:%${PREFIX}%`}`)).length, trips.length);
+  await confirmOperator(scopeFinal, points[2], "consolidation-receipt", { palletIds: [sharedLoad.pallet_id] }, sharedTrip.id, "final-receipt");
+
+  const storedCarts = await rows(sql`SELECT preparation_status,ready_at FROM fulfillment_carts WHERE cart_id = ANY(${textArray(carts)}::text[])`);
+  assert.equal(storedCarts.every((cart) => cart.preparation_status === "ready-for-collection" && cart.ready_at !== null), true);
+  assert.equal((await rows(sql`SELECT status FROM fulfillment_trips WHERE id = ${sharedTrip.id}`))[0].status, "completed");
+  assert.equal((await rows(sql`SELECT status FROM second_mile_loads WHERE id = ${sharedLoad.id}`))[0].status, "received");
+  assert.equal((await rows(sql`SELECT cart_id FROM fulfillment_final_handoffs WHERE cart_id = ANY(${textArray(carts)}::text[])`)).length, 0);
+  assert.equal((await rows(sql`SELECT id FROM fulfillment_trips WHERE id LIKE ${`trip:%${PREFIX}%`}`)).length, trips.length + 2);
 });

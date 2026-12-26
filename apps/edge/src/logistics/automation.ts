@@ -12,6 +12,7 @@ import type { LogisticsRouteCache, LogisticsWaypoint, ProposedLogisticsRoute } f
 import { planProposedRunnerRoute } from "./route-planner.js";
 import { PostgresLogisticsAutomationRepository } from "./automation-repository.js";
 import { PostgresLogisticsRouteCache } from "./postgres-route-cache.js";
+import { planPendingSecondMileLoads } from "./second-mile-planner.js";
 import type { LogisticsInvalidationRuntime } from "./repository.js";
 
 export type AutomationLeg = RunnerLeg;
@@ -77,12 +78,13 @@ export interface DispatchContract {
     perMinuteKobo: number;
   };
   bagCapacity?: number;
+  weightCapacityKg?: number;
 }
 
 export interface CapacitySnapshot {
   used: number;
   limit: number;
-  unit: "bags" | "consignments";
+  unit: "bags" | "consignments" | "kg";
 }
 
 export interface LastMileEarningSnapshot {
@@ -160,8 +162,10 @@ export interface DispatchTripSnapshot {
     palletId: string;
     cartIds: string[];
     bagCount: number;
-    bagCapacity: number;
+    weightCapacityKg: number | null;
     declaredVolumeCm3: number;
+    actualWeightKg: number | null;
+    actualVolumeCm3: number | null;
     referenceWeightKg: number;
   } | null;
   lastMilePlan: {
@@ -745,7 +749,11 @@ function offerEconomics(
   if (trip.leg === "second-mile") {
     const load = trip.secondMileLoad;
     const rate = contract.rate;
-    if (!load || !rate || load.referenceWeightKg <= 0 || load.bagCount > load.bagCapacity) return null;
+    const weightCapacityKg = contract.weightCapacityKg;
+    if (!load || !rate || load.referenceWeightKg <= 0 || load.actualWeightKg === null || load.actualWeightKg <= 0 ||
+        load.actualVolumeCm3 === null || load.actualVolumeCm3 <= 0 || load.weightCapacityKg === null ||
+        weightCapacityKg === undefined || weightCapacityKg <= 0 || load.actualWeightKg > weightCapacityKg ||
+        load.actualWeightKg > load.weightCapacityKg) return null;
     const normalizedKoboPerKgKm = rate.amountKobo / (rate.weightAmount * rate.weightUnitKg * rate.distanceKm);
     const runnerPayableKobo = Math.ceil(load.referenceWeightKg * (trip.route!.distanceMeters / 1_000) * normalizedKoboPerKgKm);
     if (!Number.isSafeInteger(runnerPayableKobo) || runnerPayableKobo < 0) return null;
@@ -756,9 +764,11 @@ function offerEconomics(
         cartIds: load.cartIds,
         bagCount: load.bagCount,
         declaredVolumeCm3: load.declaredVolumeCm3,
+        actualWeightKg: load.actualWeightKg,
+        actualVolumeCm3: load.actualVolumeCm3,
         referenceWeightKg: load.referenceWeightKg,
       },
-      capacity: { used: load.bagCount, limit: load.bagCapacity, unit: "bags" },
+      capacity: { used: load.actualWeightKg, limit: weightCapacityKg, unit: "kg" },
       earningSnapshot: {
         contractId: contract.id,
         runnerPayableKobo,
@@ -881,6 +891,7 @@ export async function runScheduledLogisticsAutomation(
 export async function runPostgresScheduledLogisticsAutomation(
   options: PostgresScheduledLogisticsAutomationOptions,
 ): Promise<LogisticsAutomationSummary> {
+  await planPendingSecondMileLoads(options.db, options.now ?? Date.now());
   return runScheduledLogisticsAutomation({
     repository: new PostgresLogisticsAutomationRepository(options.db, options.redis),
     osrmBaseUrl: options.osrmBaseUrl,

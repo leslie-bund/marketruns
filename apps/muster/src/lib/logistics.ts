@@ -133,6 +133,9 @@ export const RoutesSchema = z.object({
       cartIds: z.array(IdSchema),
       status: z.string().min(1),
       declaredBagCount: z.number().int().positive(),
+      actualWeightKg: z.number().finite().positive().nullable(),
+      actualVolumeCm3: z.number().finite().positive().nullable(),
+      weightCapacityKg: z.number().finite().positive().nullable(),
       sealedAt: TimestampSchema.nullable(),
     })),
     deliveryGroups: z.array(z.object({
@@ -221,10 +224,42 @@ export const DiscrepanciesSchema = z.object({ discrepancies: z.array(PackagingDi
 export type PackagingDiscrepancy = z.infer<typeof PackagingDiscrepancySchema>;
 export type Discrepancies = z.infer<typeof DiscrepanciesSchema>;
 
-export const SecondMileSealInputSchema = z.object({
-  loadId: IdSchema,
+export const SecondMileCartSchema = z.object({
+  cartId: IdSchema,
+  deliveryGroupId: IdSchema,
+  marketId: IdSchema,
+  declaredBagCount: z.number().int().positive(),
+  sortationReceivedAt: TimestampSchema,
+  actualWeightKg: z.number().finite().positive().nullable(),
+  actualVolumeCm3: z.number().finite().positive().nullable(),
+  measuredBy: IdSchema.nullable(),
+  measuredAt: TimestampSchema.nullable(),
+  evidenceRefs: z.array(z.string().min(1)),
+});
+export const SecondMileCartsSchema = z.object({ carts: z.array(SecondMileCartSchema) });
+export type SecondMileCarts = z.infer<typeof SecondMileCartsSchema>;
+
+export const SortationCartMeasurementInputSchema = z.object({
+  cartId: IdSchema,
   actualWeightKg: z.number().finite().positive(),
   actualVolumeCm3: z.number().finite().positive(),
+  evidence: z.array(OperatorCaptureSchema).min(1).max(20),
+}).strict();
+export const SortationCartMeasurementSchema = z.object({
+  cartId: IdSchema,
+  pointId: IdSchema,
+  actualWeightKg: z.number().finite().positive(),
+  actualVolumeCm3: z.number().finite().positive(),
+  measuredBy: IdSchema,
+  measuredAt: TimestampSchema,
+  evidenceRefs: z.array(z.string().min(1)),
+  plannedLoadIds: z.array(IdSchema),
+  idempotent: z.boolean(),
+});
+export type SortationCartMeasurement = z.infer<typeof SortationCartMeasurementSchema>;
+
+export const SecondMileSealInputSchema = z.object({
+  loadId: IdSchema,
   evidence: z.array(OperatorCaptureSchema).min(1).max(20),
   discrepancies: z.array(z.object({
     id: IdSchema,

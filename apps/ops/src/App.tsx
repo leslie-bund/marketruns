@@ -17,6 +17,7 @@ const LogisticsPage = lazy(() => import("./pages/LogisticsPage"));
 const DictionaryPage = lazy(() => import("./pages/DictionaryPage"));
 const StoresPage = lazy(() => import("./pages/StoresPage"));
 const RunnerPoolsPage = lazy(() => import("./pages/RunnerPoolsPage"));
+const RunnerContractsPage = lazy(() => import("./pages/RunnerContractsPage"));
 const ParticipantsPage = lazy(() => import("./pages/ParticipantsPage"));
 const ArchivePage = lazy(() => import("./pages/ArchivePage"));
 const EventsPage = lazy(() => import("./pages/EventsPage"));
@@ -58,6 +59,7 @@ export default function App() {
           <Route path="dictionary" element={<DictionaryPage />} />
           <Route path="stores" element={<StoresPage />} />
           <Route path="runner-pools" element={<RunnerPoolsPage />} />
+          <Route path="runner-contracts" element={<RunnerContractsPage />} />
           <Route path="participants" element={<ParticipantsPage />} />
           <Route path="archive" element={<ArchivePage />} />
           <Route path="events" element={<EventsPage />} />

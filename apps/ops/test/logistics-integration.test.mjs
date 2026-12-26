@@ -53,6 +53,8 @@ test("the Logistics navigation item is visible to viewer, operator, and admin", 
     const html = renderToStaticMarkup(createElement(MemoryRouter, null, createElement(OperationsShell, { user: { ...user, role }, onSignedOut() {} })));
     assert.match(html, /href="\/logistics"/);
     assert.match(html, />Logistics</);
+    assert.match(html, /href="\/runner-contracts"/);
+    assert.match(html, />Runner Contracts</);
   }
 });
 
@@ -60,7 +62,8 @@ test("App adds one Logistics route while preserving existing routes", async () =
   const source = await readFile(new URL("../src/App.tsx", import.meta.url), "utf8");
   assert.equal((source.match(/path="logistics"/g) ?? []).length, 1);
   assert.match(source, /const LogisticsPage = lazy\(\(\) => import\("\.\/pages\/LogisticsPage"\)\)/);
-  for (const path of ["runs", "disputes", "settlements", "ledger", "payments", "markets", "stores", "runner-pools", "participants", "archive", "events", "telemetry", "access", "roles", "biometric-diagnostics"]) {
+  assert.match(source, /const RunnerContractsPage = lazy\(\(\) => import\("\.\/pages\/RunnerContractsPage"\)\)/);
+  for (const path of ["runs", "disputes", "settlements", "ledger", "payments", "markets", "stores", "runner-pools", "runner-contracts", "participants", "archive", "events", "telemetry", "access", "roles", "biometric-diagnostics"]) {
     assert.match(source, new RegExp(`path="${path}"`), path);
   }
 });

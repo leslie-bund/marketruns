@@ -145,6 +145,10 @@ describe("global Shop Item dictionary with Reserved Goods", () => {
     }), env);
     expect(((await readJson(duplicate)).entry as ShopItemDictionaryEntry).id).toBe(source.id);
 
+    const dictionaryPage = await adminApi().fetch(new Request(`http://edge/ops/api/admin/shop-item-dictionary?search=${encodeURIComponent(sourceName)}&limit=1&offset=0`), env);
+    expect(dictionaryPage.status).toBe(200);
+    expect(await readJson(dictionaryPage)).toMatchObject({ total: 1, items: [{ id: source.id, name: sourceName }] });
+
     const store = await seedStore(source);
     const goodsId = `goods:${prefix}`;
     await registry.saveReservedGoods({
@@ -173,19 +177,23 @@ describe("global Shop Item dictionary with Reserved Goods", () => {
     expect((await readJson(await marketStub(market).fetch(new Request("http://do/vocabulary")))).items).toEqual([]);
     expect((await postIntent(`intent-blocked:${prefix}`, source.id)).status).toBe(409);
 
+    const evidence = await seller.fetch(new Request(`http://edge/markets/${encodeURIComponent(market)}/store/clearances/${encodeURIComponent(goodsId)}/evidence`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...identity(sellerId, "seller") },
+      body: JSON.stringify({ evidenceRefs: [`r2://archive/${prefix}/clearance-evidence.jpg`] }),
+    }), env);
+    expect(evidence.status, await evidence.clone().text()).toBe(200);
+    expect((await readJson(evidence)).clearance).toMatchObject({ sellerParticipantId: sellerId, reservedGoodsId: goodsId, status: "pending" });
+
     const approvedAt = Date.now();
-    await registry.saveReservedGoodsClearance({
-      id: `clearance:${prefix}`,
-      sellerParticipantId: sellerId,
-      reservedGoodsId: goodsId,
-      status: "approved",
-      evidenceRefs: [],
-      submittedAt: approvedAt,
-      reviewedBy: `ops:${prefix}`,
-      reviewedAt: approvedAt,
-      revalidationDueAt: approvedAt + 100_000,
-      updatedAt: approvedAt,
-    });
+    const clearanceId = (await registry.reservedGoodsClearance(sellerId, goodsId))!.id;
+    const approved = await adminApi().fetch(new Request(`http://edge/ops/api/admin/reserved-goods-clearances/${encodeURIComponent(clearanceId)}/review`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ status: "approved", revalidationDueAt: approvedAt + 100_000 }),
+    }), env);
+    expect(approved.status, await approved.clone().text()).toBe(200);
+    expect((await readJson(approved)).clearance.status).toBe("approved");
     expect(await syncStoreToMarket(env, registry, store.id)).toBeNull();
     const posted = await postIntent(`intent:${prefix}`, source.id);
     expect(posted.status, await posted.clone().text()).toBe(200);

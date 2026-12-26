@@ -1,11 +1,11 @@
 import { ParticipantSelfSchema } from "@market-runs/proto";
-import type { ActiveRunsResponse, Cart, CartDeliveryOptions, CartQuote, CheckoutAccepted, ConsumerPolicyAcceptance, Delivery, DiscoveryResponse, Intent, IntentDiscoveryEntry, LocationFix, MarketRegistryEntry, ParticipantHistory, ParticipantRecorded, ParticipantSelf, PriceMove, Product, Run, ShopItemDictionaryEntry, Store } from "@market-runs/proto";
+import type { ActiveRunsResponse, Cart, ConsumerPolicyAcceptance, DiscoveryResponse, Intent, IntentDiscoveryEntry, LocationFix, MarketRegistryEntry, ParticipantHistory, ParticipantRecorded, ParticipantSelf, PriceMove, Product, Run, ShopItemDictionaryEntry, Store } from "@market-runs/proto";
 import { EDGE_URL, newId } from "./config";
 import { getActiveMarket } from "./active-market";
 import { getActiveParticipant, participantHeaders, setActiveParticipant } from "./participant";
 import { clearSession, sessionHeaders } from "./auth";
 import { getActiveStore } from "./active-store";
-import { clearCartId, clearRunId, getStoredCartId, getStoredRunId, recordCartId, recordRunId } from "./cart-state";
+import { clearCartId, clearRunId, getStoredRunId, recordCartId } from "./cart-state";
 
 /**
  * The real API client — every method maps one-to-one onto the public edge
@@ -261,48 +261,6 @@ export async function getCart(): Promise<Cart | null> {
     }
     throw error;
   }
-}
-
-/** The authenticated cart quote used to size collection; never a client estimate. */
-export async function quoteCart(delivery: Delivery): Promise<CartQuote> {
-  const market = getActiveMarket();
-  return request<CartQuote>(`/markets/${encodeURIComponent(market)}/cart/quote`, {
-    method: "POST",
-    headers: {},
-    body: JSON.stringify({ delivery }),
-  });
-}
-
-export async function getCartDeliveryOptions(): Promise<CartDeliveryOptions> {
-  const market = getActiveMarket();
-  return request<CartDeliveryOptions>(`/markets/${encodeURIComponent(market)}/cart/delivery-options`, { headers: {} });
-}
-
-export async function checkout(
-  delivery: Delivery,
-  paymentRef?: string,
-  receiver: { kind: "buyer" } | { kind: "designated"; name: string } = { kind: "buyer" },
-  options: { quoteId?: string; paymentRefs?: string[]; proposedDeliveryPriceKobo?: number } = {},
-): Promise<CheckoutAccepted> {
-  const market = getActiveMarket();
-  const cartId = getStoredCartId(market);
-  if (!cartId) throw new ApiError(400, "no-cart", "Your cart is empty — accept a product before checkout.");
-  const accepted = await command<CheckoutAccepted>({
-    type: "checkout.requested",
-    cartId,
-    ...buyerAttribution(),
-    delivery,
-    receiver,
-    // The confirmed hold's txRef — required only when the edge runs with
-    // PAYMENTS_REQUIRED on; absent keeps the unpaid dev checkout working.
-    ...(paymentRef ? { paymentRef } : {}),
-    ...(options.paymentRefs && options.paymentRefs.length > 0 ? { paymentRefs: options.paymentRefs } : {}),
-    ...(options.quoteId ? { quoteId: options.quoteId } : {}),
-    ...(delivery.kind === "plus-code" && options.proposedDeliveryPriceKobo !== undefined ? { proposedDeliveryPriceKobo: options.proposedDeliveryPriceKobo } : {}),
-  });
-  // checkout.accepted echoes the run id; the cart retires at checkout.
-  void recordRunId(market, accepted.runId);
-  return accepted;
 }
 
 /* ------------------------------------------------------------------ */

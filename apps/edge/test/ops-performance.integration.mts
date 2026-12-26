@@ -139,8 +139,8 @@ async function seedOperations() {
   };
   await client`INSERT INTO fulfillment_checkout_quotes (quote_id,cart_id,buyer_id,market_id,delivery_group_id,plan_id,service_day,destination,goods_kobo,delivery_kobo,total_kobo,status,payment_refs,snapshot,created_at,expires_at)
     VALUES (${PREFIX + "-quote"},${cart},${PREFIX + "-buyer"},${marketA},${group},${plan},'2027-01-15','{}'::jsonb,1000,4400,5400,'committed','[]'::jsonb,${JSON.stringify(quote)}::jsonb,${iso(NOW - 3500000)},${iso(NOW + 3500000)})`;
-  await client`INSERT INTO second_mile_loads (id,pallet_id,sortation_point_id,consolidation_point_id,status,bag_capacity,declared_bag_count,actual_weight_kg,actual_volume_cm3,sortation_evidence_snapshot,sortation_verified_by,sortation_verified_at,created_at,sealed_at)
-    VALUES (${load},${pallet},${sortA},${consolidation},'in-transit',5,2,12,2000,'{}'::jsonb,${PREFIX + "-operator"},${iso(NOW - 3100000)},${iso(NOW - 3200000)},${iso(NOW - 3100000)})`;
+  await client`INSERT INTO second_mile_loads (id,pallet_id,sortation_point_id,consolidation_point_id,status,weight_capacity_kg,declared_bag_count,actual_weight_kg,actual_volume_cm3,sortation_evidence_snapshot,sortation_verified_by,sortation_verified_at,created_at,sealed_at)
+    VALUES (${load},${pallet},${sortA},${consolidation},'in-transit',20,2,12,2000,'{}'::jsonb,${PREFIX + "-operator"},${iso(NOW - 3100000)},${iso(NOW - 3200000)},${iso(NOW - 3100000)})`;
   await client`INSERT INTO second_mile_load_carts (load_id,cart_id,sequence,added_at) VALUES (${load},${cart},1,${iso(NOW - 3200000)})`;
   const transferGeometry = geometry({ latitude: 6.5, longitude: 3.3 }, { latitude: 6.51, longitude: 3.31 });
   await client`INSERT INTO fulfillment_trips (id,plan_id,leg,route_id,route_version,proposed_geometry,proposed_distance_meters,proposed_duration_ms,second_mile_load_id,status,created_at,started_at)
@@ -299,6 +299,7 @@ test("real custody, transport, worksheet, and Last-Mile snapshots populate denom
   assert.equal(final.costPerCartKobo, 2000);
   assert.equal(final.platformVarianceKobo, -1000);
   assert.equal(body.points.find((point) => point.id === consolidation).capacity.used, 2);
+  assert.deepEqual(body.routes.find((route) => route.id === `${transferRoute}:1`).capacity, { used: 12, limit: 20, unit: "kg" });
   assert.equal(body.lastMileEconomics.length, 1);
   assert.deepEqual(body.lastMileEconomics[0], {
     id: lastTrip, routeId: `${lastRoute}:1`, label: `Optimized Last-Mile ${lastTrip}`, deliveryGroupIds: [group],

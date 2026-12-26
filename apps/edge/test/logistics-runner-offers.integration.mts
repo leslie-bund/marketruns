@@ -102,7 +102,7 @@ async function insertContract(id, leg, fee, effectiveFrom, active = true) {
   if (leg === "first-mile") {
     await client`INSERT INTO runner_contracts (id,runner_id,leg,channel,active,fixed_consignment_fee_kobo,effective_from,created_at) VALUES (${id},${runner},${leg},'internal',${active},${fee},${iso(effectiveFrom)},${iso(NOW-10000)})`;
   } else if (leg === "second-mile") {
-    await client`INSERT INTO runner_contracts (id,runner_id,leg,channel,active,rate_amount_kobo,rate_weight_amount,rate_weight_unit_kg,rate_distance_km,effective_from,created_at) VALUES (${id},${runner},${leg},'internal',${active},${fee},2,1,2,${iso(effectiveFrom)},${iso(NOW-10000)})`;
+    await client`INSERT INTO runner_contracts (id,runner_id,leg,channel,active,rate_amount_kobo,rate_weight_amount,rate_weight_unit_kg,rate_distance_km,weight_capacity_kg,effective_from,created_at) VALUES (${id},${runner},${leg},'internal',${active},${fee},2,1,2,20,${iso(effectiveFrom)},${iso(NOW-10000)})`;
   } else {
     await client`INSERT INTO runner_contracts (id,runner_id,leg,channel,active,floor_rate,effective_from,created_at) VALUES (${id},${runner},${leg},'internal',${active},${JSON.stringify({ baseKobo: fee, perKilometerKobo: 100, perMinuteKobo: 10, bagCapacity: 5 })}::jsonb,${iso(effectiveFrom)},${iso(NOW-10000)})`;
   }
@@ -122,7 +122,7 @@ async function seedOffer(leg, { replacement = false, originalInvalid = false } =
   }
   if (leg === "second-mile") {
     await client`UPDATE fulfillment_checkout_quotes SET snapshot = ${JSON.stringify({ secondMileRoute: route })}::jsonb WHERE cart_id = ${cart}`;
-    await client`INSERT INTO second_mile_loads (id,pallet_id,sortation_point_id,consolidation_point_id,status,bag_capacity,declared_bag_count,created_at) VALUES ('runner-offer-it-load','runner-offer-it-pallet',${sortation},${consolidation},'building',5,2,${iso(NOW-3000)})`;
+    await client`INSERT INTO second_mile_loads (id,pallet_id,sortation_point_id,consolidation_point_id,status,weight_capacity_kg,declared_bag_count,actual_weight_kg,actual_volume_cm3,sortation_evidence_snapshot,sortation_verified_by,sortation_verified_at,created_at,sealed_at) VALUES ('runner-offer-it-load','runner-offer-it-pallet',${sortation},${consolidation},'sealed',20,2,8,1800,'{"evidence":[]}'::jsonb,'participant:operator',${iso(NOW-2500)},${iso(NOW-3000)},${iso(NOW-2500)})`;
     await client`INSERT INTO second_mile_load_carts (load_id,cart_id,sequence,added_at) VALUES ('runner-offer-it-load',${cart},1,${iso(NOW-3000)})`;
     await client`INSERT INTO fulfillment_product_packaging (product_id,cart_id,bag_category_id,bag_category_version,bag_count,length_cm,width_cm,height_cm,max_weight_kg,reference_weight_kg,svg_ref,accepted_at) VALUES ('runner-offer-it-product',${cart},'bag:runner-offer-it',1,2,10,10,10,20,5,'bag.svg',${iso(NOW-3000)})`;
   }
@@ -135,9 +135,9 @@ async function seedOffer(leg, { replacement = false, originalInvalid = false } =
   const load = leg === "first-mile"
     ? { consignmentCount: 1, deliveryGroupIds: [group], cartIds: [cart], bagCount: 2, declaredVolumeCm3: 2000 }
     : leg === "second-mile"
-      ? { secondMileLoadId: "runner-offer-it-load", palletId: "runner-offer-it-pallet", cartIds: [cart], bagCount: 2, declaredVolumeCm3: 2000, referenceWeightKg: 10 }
+      ? { secondMileLoadId: "runner-offer-it-load", palletId: "runner-offer-it-pallet", cartIds: [cart], bagCount: 2, declaredVolumeCm3: 2000, actualWeightKg: 8, actualVolumeCm3: 1800, referenceWeightKg: 10 }
       : { deliveryGroupIds: [group], cartIds: [cart], bagCount: 2, declaredVolumeCm3: 2000 };
-  const capacity = leg === "first-mile" ? { used: 1, limit: 1, unit: "consignments" } : { used: 2, limit: 5, unit: "bags" };
+  const capacity = leg === "first-mile" ? { used: 1, limit: 1, unit: "consignments" } : leg === "second-mile" ? { used: 8, limit: 20, unit: "kg" } : { used: 2, limit: 5, unit: "bags" };
   const calculation = leg === "first-mile"
     ? { fixedConsignmentFeeKobo: 1000, consignmentCount: 1 }
     : leg === "second-mile"
@@ -165,10 +165,10 @@ async function seedSellerContacts() {
       'verified','nin',${`private-document-hash-${suffix}`},${`private-face-${suffix}`}
     )`;
     await client`INSERT INTO stores (
-      id,seller_id,market_id,name,exchange_point,pickup_address,pickup_instructions,shop_items,joined_at
+      id,seller_id,market_id,name,exchange_point,pickup_address,pickup_instructions,joined_at
     ) VALUES (
       ${store},${seller},${market},${`Store ${suffix.toUpperCase()}`},${`Exchange ${suffix.toUpperCase()}`},
-      ${`Pickup address ${suffix.toUpperCase()}`},${`Pickup instructions ${suffix.toUpperCase()}`},'[]'::jsonb,${iso(NOW-5000)}
+      ${`Pickup address ${suffix.toUpperCase()}`},${`Pickup instructions ${suffix.toUpperCase()}`},${iso(NOW-5000)}
     )`;
     const listingCount = suffix === "a" ? 2 : 1;
     for (let index = 1; index <= listingCount; index += 1) {

@@ -48,10 +48,12 @@ export interface RunnerContractConfiguration {
     perMinuteKobo: number;
   };
   bagCapacity?: number | null;
+  weightCapacityKg?: number | null;
 }
 
 export type RunnerContractRecord = Omit<RunnerContractConfiguration, "effectiveFrom"> & {
   effectiveFrom?: number;
+  enabled?: boolean;
 };
 
 export interface PointConfiguration {
@@ -68,6 +70,17 @@ export interface PointConfiguration {
   verification: "pending";
   marketIds: string[];
   organizationId?: string;
+}
+
+export interface DirectedRoutePreview {
+  originPointId: string;
+  destinationPointId: string;
+  marketIds: string[];
+  geometry: { type: "LineString"; coordinates: Array<[number, number]> };
+  distanceMeters: number;
+  durationMs: number;
+  calculatedAt: number;
+  expiresAt: number;
 }
 
 export interface DirectedRouteConfiguration {

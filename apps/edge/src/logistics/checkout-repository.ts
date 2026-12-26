@@ -372,9 +372,13 @@ export class PostgresCheckoutRepository implements CheckoutRepository {
         id: text(row.id), runnerId: text(row.runner_id), channel: text(row.channel) as "internal" | "gig", active: Boolean(row.active),
       };
       if (row.leg === "first-mile") return { ...base, leg: "first-mile", fixedConsignmentFeeKobo: numeric(row.fixed_consignment_fee_kobo) };
+      if (row.leg === "second-mile" && row.weight_capacity_kg === null) {
+        throw new CheckoutError(409, "runner-weight-capacity-unavailable", "Second-Mile Runner Contract requires an actual weight capacity");
+      }
       if (row.leg === "second-mile") return {
         ...base,
         leg: "second-mile",
+        weightCapacityKg: numeric(row.weight_capacity_kg),
         rate: {
           amountKobo: numeric(row.rate_amount_kobo), weightAmount: numeric(row.rate_weight_amount),
           weightUnitKg: numeric(row.rate_weight_unit_kg), distanceKm: numeric(row.rate_distance_km),
@@ -624,33 +628,16 @@ export class PostgresCheckoutRepository implements CheckoutRepository {
         )
       `);
 
-      const loadId = `load:${quote.cartId}`;
-      await tx.execute(sql`
-        INSERT INTO second_mile_loads (
-          id, pallet_id, sortation_point_id, consolidation_point_id, status, bag_capacity, declared_bag_count, created_at
-        ) VALUES (
-          ${loadId}, ${`pallet:${quote.cartId}`}, ${quote.snapshot.sortationPoint.id}, ${quote.snapshot.consolidationPoint.id},
-          'building', ${quote.snapshot.sortationPoint.bagCapacity}, ${quote.snapshot.bagCount}, ${date(input.now)}
-        )
-      `);
-      await tx.execute(sql`INSERT INTO second_mile_load_carts (load_id, cart_id, sequence, added_at) VALUES (${loadId}, ${quote.cartId}, 1, ${date(input.now)})`);
-
-      const routes = [
-        ...(quote.snapshot.firstMileRoute ? [{ route: quote.snapshot.firstMileRoute, secondMileSequence: null }] : []),
-        ...quote.snapshot.cartPath.secondMileLegs.map((leg, index) => ({ route: leg.route, secondMileSequence: index + 1 })),
-      ];
-      for (const entry of routes) {
-        const route = entry.route;
-        const tripId = route.leg === "second-mile" && quote.snapshot.cartPath.secondMileLegs.length > 1
-          ? `trip:second-mile:${quote.cartId}:${entry.secondMileSequence}`
-          : `trip:${route.leg}:${quote.cartId}`;
+      const routes = quote.snapshot.firstMileRoute ? [quote.snapshot.firstMileRoute] : [];
+      for (const route of routes) {
+        const tripId = `trip:${route.leg}:${quote.cartId}`;
         await tx.execute(sql`
           INSERT INTO fulfillment_trips (
             id, plan_id, leg, route_id, route_version, proposed_geometry, proposed_distance_meters,
             proposed_duration_ms, second_mile_load_id, status, created_at
           ) VALUES (
             ${tripId}, ${quote.planId}, ${route.leg}, ${route.id}, ${route.version}, ${JSON.stringify(route.geometry)}::jsonb,
-            ${route.distanceMeters}, ${route.durationMs}, ${route.leg === "second-mile" ? loadId : null}, 'proposed', ${date(input.now)}
+            ${route.distanceMeters}, ${route.durationMs}, null, 'proposed', ${date(input.now)}
           )
         `);
         for (const stop of route.stops) {
@@ -697,8 +684,8 @@ export class PostgresCheckoutRepository implements CheckoutRepository {
           ${`outbox:checkout:${quote.cartId}`}, 'fulfillment-cart', ${quote.cartId}, 'fulfillment.checkout.committed',
           ${`fulfillment.checkout.committed:${quote.cartId}`}, ${JSON.stringify({
             cartId: quote.cartId, deliveryGroupId: quote.deliveryGroupId, planId: quote.planId,
-            paymentRefs: input.paymentRefs, routeIds: routes.map((entry) => entry.route.id), secondMileLoadId: loadId,
-            cartPathId: quote.cartId, secondMileTripCount: quote.snapshot.cartPath.secondMileLegs.length,
+            paymentRefs: input.paymentRefs, routeIds: routes.map((route) => route.id), secondMileLoadId: null,
+            cartPathId: quote.cartId, secondMileTripCount: 0, plannedSecondMileLegCount: quote.snapshot.cartPath.secondMileLegs.length,
           })}::jsonb, 'pending', ${date(input.now)}, ${date(input.now)}
         )
       `);

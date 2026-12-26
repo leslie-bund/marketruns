@@ -116,14 +116,17 @@ test("the dedicated dictionary page includes global curation and Reserved Goods"
   assert.match(html, /Global Shop Item dictionary/);
   assert.match(html, /Reserved Goods/);
   assert.match(html, /new seller entries awaiting review/);
-  const [vocabulary, reservedGoods] = await Promise.all([
+  const [vocabulary, reservedGoods, shopItemOptions] = await Promise.all([
     readFile(new URL("../src/components/VocabularyPanel.tsx", import.meta.url), "utf8"),
     readFile(new URL("../src/components/ReservedGoodsPanel.tsx", import.meta.url), "utf8"),
+    readFile(new URL("../src/components/ShopItemOptionField.tsx", import.meta.url), "utf8"),
   ]);
   assert.match(vocabulary, /<SearchField/);
   assert.match(vocabulary, /<Pager/);
   assert.match(vocabulary, /includesQuery\(\[entry\.id, entry\.name, entry\.normalizedName\], query\)/);
-  assert.match(reservedGoods, /Global Shop Item<select/);
+  assert.match(reservedGoods, /<ShopItemOptionField/);
+  assert.match(shopItemOptions, /usePagedResource<ShopItemDictionaryEntry>/);
+  assert.match(shopItemOptions, /search: query\.trim\(\) \|\| undefined/);
   assert.match(reservedGoods, /createReservedGoodsMapping\(\{ reservedGoodsId, dictionaryId \}\)/);
   assert.doesNotMatch(reservedGoods, /Shop Item name or alias/);
 });

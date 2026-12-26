@@ -28,8 +28,8 @@ const category = {
   maxWeightKg: 20, referenceWeightKg: 10, svgRef: "bag-standard-v1.svg", active: true,
 };
 const contract = {
-  id: "contract:one", runnerId: "runner:one", leg: "second-mile", channel: "internal", active: true,
-  effectiveFrom: 1800000000000, rate: { amountKobo: 10000, weightAmount: 100, weightUnitKg: 100, distanceKm: 1 },
+  id: "contract:one", runnerId: "runner:one", leg: "second-mile", channel: "internal", active: true, enabled: true,
+  effectiveFrom: 1800000000000, effectiveTo: null, rate: { amountKobo: 10000, weightAmount: 100, weightUnitKg: 100, distanceKm: 1 }, weightCapacityKg: 30,
 };
 const point = {
   id: "point:one", kind: "consolidation", name: "Consolidation One", location: { latitude: 6.45, longitude: 3.39 },
@@ -64,15 +64,27 @@ test("Bag Category writes use the exact versioned contract and reject invalid re
   });
 });
 
-test("Runner Contract writes preserve the normalized Second-Mile rate and validate leg requirements", async () => {
+test("Runner Contract create, update, and retirement preserve exact ids and commercial terms", async () => {
   const calls = [];
   await withFetch(async (path, init) => {
     calls.push({ path, init });
-    return Response.json({ ...contract, effectiveFrom: undefined, active: false }, { status: 201 });
-  }, () => api.saveRunnerContractConfiguration(contract));
-  assert.deepEqual(JSON.parse(calls[0].init.body), contract);
+    if (init.method === "DELETE") return Response.json({ contractId: contract.id, active: false });
+    return Response.json(contract, { status: 201 });
+  }, async () => {
+    await api.saveRunnerContractConfiguration(contract);
+    await api.updateRunnerContractConfiguration(contract.id, contract);
+    await api.retireRunnerContractConfiguration(contract.id);
+  });
+  assert.deepEqual(calls.map(({ path, init }) => ({ path, method: init.method, body: init.body ? JSON.parse(init.body) : null })), [
+    { path: "/ops/api/logistics/runner-contracts", method: "POST", body: contract },
+    { path: "/ops/api/logistics/runner-contracts/contract%3Aone", method: "PUT", body: contract },
+    { path: "/ops/api/logistics/runner-contracts/contract%3Aone", method: "DELETE", body: null },
+  ]);
   await withFetch(async () => { throw new Error("fetch must not run"); }, async () => {
     await assert.rejects(api.saveRunnerContractConfiguration({ ...contract, rate: undefined }), /normalized rate/);
+    await assert.rejects(api.saveRunnerContractConfiguration({ ...contract, weightCapacityKg: undefined }), /actual weight capacity/);
+    await assert.rejects(api.saveRunnerContractConfiguration({ ...contract, bagCapacity: 5 }), /not bag capacity/);
+    await assert.rejects(api.updateRunnerContractConfiguration("contract:other", contract), /id cannot change/);
   });
 });
 
@@ -98,6 +110,20 @@ test("Directed Route writes preserve complete OSRM geometry and exact ids", asyn
   });
 });
 
+test("Directed Route preview uses the server OSRM contract and validates the response", async () => {
+  const preview = {
+    originPointId: "point:a", destinationPointId: "point:b", marketIds: ["Balogun"],
+    geometry: { type: "LineString", coordinates: [[3.39, 6.45], [3.4, 6.46]] },
+    distanceMeters: 1400, durationMs: 300000, calculatedAt: 1800000000000, expiresAt: 1800086400000,
+  };
+  const result = await withFetch(async (path, init) => {
+    assert.equal(path, "/ops/api/logistics/routes/preview");
+    assert.deepEqual(JSON.parse(init.body), { originPointId: "point:a", destinationPointId: "point:b" });
+    return Response.json(preview);
+  }, () => api.previewDirectedRoute({ originPointId: "point:a", destinationPointId: "point:b" }));
+  assert.deepEqual(result, preview);
+});
+
 test("Seller Penalty review posts exact evidence and parses the separate ledger", async () => {
   const stored = { ...penalty, discrepancyId: null, idempotent: false, reviewedBy: "ops:finance", reviewedAt: new Date().toISOString(), createdAt: new Date().toISOString() };
   await withFetch(async (path, init) => {
@@ -112,32 +138,101 @@ test("Seller Penalty review posts exact evidence and parses the separate ledger"
   });
 });
 
+test("long option lists render a searchable five-item page with navigation", async () => {
+  const PagedOptionField = (await server.ssrLoadModule("/src/components/PagedOptionField.tsx")).default;
+  const html = renderToStaticMarkup(createElement(PagedOptionField, {
+    label: "Global Shop Item",
+    options: Array.from({ length: 12 }, (_, index) => ({ value: `item:${index + 1}`, label: `Item ${index + 1}` })),
+    value: "",
+    onChange() {},
+  }));
+  assert.match(html, /Search Global Shop Item/);
+  assert.equal((html.match(/class="paged-option"/g) ?? []).length, 5);
+  assert.match(html, /Item 1/);
+  assert.doesNotMatch(html, /Item 6/);
+  assert.match(html, /aria-label="Next page"/);
+});
+
+test("interactive map selections normalize coordinates to four decimals", async () => {
+  const { roundMapCoordinate } = await server.ssrLoadModule("/src/lib/geo.ts");
+  assert.equal(roundMapCoordinate(6.4541999), 6.4542);
+  assert.equal(roundMapCoordinate(3.394755), 3.3948);
+  const [map, onboarding, point] = await Promise.all([
+    readFile(new URL("../src/components/MarketLocationMap.tsx", import.meta.url), "utf8"),
+    readFile(new URL("../src/components/MarketOnboardingDialog.tsx", import.meta.url), "utf8"),
+    readFile(new URL("../src/components/logistics/PointConfigurationForm.tsx", import.meta.url), "utf8"),
+  ]);
+  assert.match(map, /onLocationChange\(roundMapCoordinate\(event\.latlng\.lat\), roundMapCoordinate\(event\.latlng\.lng\)\)/);
+  assert.match(map, /onLocationChange\(roundMapCoordinate\(next\.lat\), roundMapCoordinate\(next\.lng\)\)/);
+  assert.match(onboarding, /nextLatitude\.toFixed\(4\)/);
+  assert.match(onboarding, /nextLongitude\.toFixed\(4\)/);
+  assert.match(point, /<PointLocationMap/);
+  assert.match(point, /label="Network Point location map"/);
+});
+
 test("configuration forms expose leg-specific fields and disable non-authorized roles", async () => {
   const panel = (await server.ssrLoadModule("/src/components/logistics/OperationalConfigurationPanel.tsx")).default;
   const html = renderToStaticMarkup(createElement(panel, {
     markets: [], facilities: [], discrepancies: [], canManage: false, canFinance: false, busy: false,
-    categoryCount: 0, contractCount: 0, penaltyCount: 0,
-    onSaveBagCategory: async () => {}, onSaveRunnerContract: async () => {}, onSavePoint: async () => {},
+    categoryCount: 0, penaltyCount: 0,
+    onSaveBagCategory: async () => {}, onSavePoint: async () => {},
     onSaveRoute: async () => {}, onReviewSellerPenalty: async () => {},
   }));
-  for (const label of ["Bag Categories", "Runner Contracts", "Network Points", "Directed Routes", "Seller Penalty review"]) assert.match(html, new RegExp(label));
+  for (const label of ["Bag Categories", "Network Points", "Directed Routes", "Seller Penalty review"]) assert.match(html, new RegExp(label));
   assert.match(html, /Save Bag Category/);
-  assert.match(html, /Save Runner Contract/);
   assert.match(html, /Record Seller Penalty/);
   assert.match(html, /never deducts Settlement/);
-  assert.match(html, /Runner Participant<select/);
-  assert.match(html, /Seller Participant<select/);
-  assert.match(html, /Market<select/);
-  assert.match(html, /Packaging discrepancy \(optional\)<select/);
+  assert.match(html, /Search Seller Participant/);
+  assert.match(html, /Search Market/);
+  assert.match(html, /Search Packaging discrepancy \(optional\)/);
+  assert.match(html, /Loading map preview/);
   assert.doesNotMatch(html, /Bag Category id|Contract id|Runner Participant id|Point id|Directed Route id|Review id|Seller Participant id|Market id/);
-  assert.equal((html.match(/<button[^>]*disabled=""/g) ?? []).length, 5);
-  const [source, styles] = await Promise.all([
+  assert.equal((html.match(/<button class="primary-button" disabled="" type="submit">/g) ?? []).length, 4);
+  const [source, styles, routeForm] = await Promise.all([
     readFile(new URL("../src/pages/LogisticsPage.tsx", import.meta.url), "utf8"),
     readFile(new URL("../src/pages/LogisticsPage.css", import.meta.url), "utf8"),
+    readFile(new URL("../src/components/logistics/DirectedRouteConfigurationForm.tsx", import.meta.url), "utf8"),
   ]);
+  assert.match(routeForm, /DirectedRoutePreviewMap/);
+  assert.match(routeForm, /previewDirectedRoute/);
+  assert.doesNotMatch(routeForm, /GeoJSON LineString<textarea|OSRM distance \(meters\)|OSRM duration \(milliseconds\)/);
   assert.match(styles, /\.record-panel > \.form-stack \{ padding: 18px; \}/);
   assert.match(source, /id: "configuration"/);
   assert.match(source, /canManage=\{user\.role === "admin"\}/);
   assert.match(source, /await saveBagCategoryConfiguration\(value\)/);
   assert.match(source, /await reviewSellerPenalty\(value\)/);
+});
+
+
+test("dedicated Runner Contracts page supports operational review and editing", async () => {
+  const pageModule = await server.ssrLoadModule("/src/lib/runner-contracts.ts");
+  assert.equal(pageModule.runnerContractStatus({ ...contract, effectiveFrom: 2000, effectiveTo: null }, 1000), "scheduled");
+  assert.equal(pageModule.runnerContractStatus({ ...contract, effectiveFrom: 1000, effectiveTo: 2000 }, 2000), "expired");
+  assert.equal(pageModule.runnerContractStatus({ ...contract, enabled: false, effectiveFrom: 2000 }, 1000), "inactive");
+  assert.equal(pageModule.runnerContractStatus(contract, 1800000000000), "active");
+  assert.equal(pageModule.normalizedSecondMileRate(contract), 1);
+
+  const form = (await server.ssrLoadModule("/src/components/logistics/RunnerContractConfigurationForm.tsx")).default;
+  const html = renderToStaticMarkup(createElement(form, {
+    runners: [{ id: contract.runnerId, poolId: "pool:one", poolName: "Internal Pool", marketId: "Balogun" }],
+    disabled: false,
+    contract,
+    duplicate: false,
+    onSubmit: async () => {},
+  }));
+  assert.match(html, /Update Runner Contract/);
+  assert.match(html, /Enabled contract/);
+  assert.match(html, /Weight unit \(kg\)/);
+  assert.match(html, /Maximum actual load weight \(kg\)/);
+
+  const [page, panel] = await Promise.all([
+    readFile(new URL("../src/pages/RunnerContractsPage.tsx", import.meta.url), "utf8"),
+    readFile(new URL("../src/components/logistics/OperationalConfigurationPanel.tsx", import.meta.url), "utf8"),
+  ]);
+  assert.match(page, /Maximum actual load weight/);
+  for (const label of ["Contract register", "Contract inspector", "Create contract", "Edit contract", "Duplicate contract", "Retire contract", "Commercial alignment alerts"]) {
+    assert.match(page, new RegExp(label));
+  }
+  for (const action of ["saveRunnerContractConfiguration", "updateRunnerContractConfiguration", "retireRunnerContractConfiguration"]) assert.match(page, new RegExp(action));
+  assert.doesNotMatch(panel, /RunnerContractConfigurationForm|onSaveRunnerContract|contractCount/);
 });

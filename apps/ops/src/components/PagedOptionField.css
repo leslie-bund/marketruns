@@ -1,0 +1,19 @@
+.paged-option-wrapper { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.paged-option-field { display: flex; flex-direction: column; gap: 9px; min-width: 0; margin: 0; padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-subtle); }
+.paged-option-field > legend { padding: 0 4px; color: var(--ink); font-size: 11px; font-weight: 750; }
+.paged-option-field > .search-field { min-width: 0; min-height: 40px; }
+.paged-option-field > .search-field input { min-height: 38px; }
+.paged-option-list { display: flex; flex-direction: column; gap: 6px; }
+.paged-option { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; min-height: 48px; margin: 0; padding: 9px 11px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-raised); color: var(--ink); text-align: left; }
+.paged-option:hover { border-color: var(--green); }
+.paged-option.selected { border-color: var(--green); background: #edf3e7; }
+.paged-option > span { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.paged-option strong { font-size: 12px; overflow-wrap: anywhere; }
+.paged-option small { color: var(--muted); font-size: 10px; font-weight: 400; overflow-wrap: anywhere; }
+.paged-option > svg { flex: none; color: var(--green); }
+.paged-option-empty { margin: 0; padding: 12px; color: var(--muted); font-size: 11px; text-align: center; }
+.paged-option-current { display: flex; align-items: center; gap: 7px; min-width: 0; color: var(--muted); font-size: 10px; }
+.paged-option-current > span { flex: none; font-weight: 750; text-transform: uppercase; }
+.paged-option-current > strong { min-width: 0; color: var(--ink); font-size: 11px; overflow-wrap: anywhere; }
+.paged-option-current > button { margin: 0 0 0 auto; padding: 3px 6px; border: 0; background: transparent; color: var(--green); font-size: 10px; font-weight: 750; }
+.paged-option-field > .pager { min-height: 38px; padding: 3px 0 0; border-top: 0; }

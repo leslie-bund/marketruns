@@ -3,6 +3,7 @@ import type { SellerPenaltyReviewInput, SellerOption } from "./configuration-typ
 import type { LogisticsMarket, PackagingDiscrepancy } from "./types";
 import ConfigurationField from "./ConfigurationField";
 import useConfigurationForm from "./useConfigurationForm";
+import PagedOptionField from "../PagedOptionField";
 
 const initial = { sellerId: "", marketId: "", discrepancyId: "", amountKobo: 0, reason: "", evidence: "" };
 
@@ -22,15 +23,14 @@ export default function SellerPenaltyReviewForm({ sellers, markets, discrepancie
   return <form className="form-stack" onSubmit={(event) => void submit(event)}>
     <p className="muted-copy">Creates a separate reviewed ledger entry. It never deducts Settlement, changes a buyer quote, or creates provider Dispatch.</p>
     <div className="form-grid two">
-      <label>Seller Participant<select required value={value.sellerId} onChange={(event) => {
-        const sellerId = event.target.value;
+      <PagedOptionField label="Seller Participant" options={sellers.map((seller) => ({ value: seller.id, label: seller.storeName, description: `${seller.id} · ${seller.marketId}` }))} value={value.sellerId} onChange={(sellerId) => {
         const seller = sellers.find((entry) => entry.id === sellerId);
         update("sellerId", sellerId);
         if (seller && markets.some((market) => market.id === seller.marketId)) update("marketId", seller.marketId);
-      }}><option value="">{sellers.length === 0 ? "No seller Stores available" : "Choose a seller"}</option>{sellers.map((seller) => <option key={seller.storeId} value={seller.id}>{seller.storeName} · {seller.id} · {seller.marketId}</option>)}</select></label>
-      <label>Market<select required value={value.marketId} onChange={(event) => update("marketId", event.target.value)}><option value="">Choose a Market</option>{markets.map((market) => <option key={market.id} value={market.id}>{market.name}</option>)}</select></label>
+      }} disabled={disabled} emptyLabel="No seller Stores are available." />
+      <PagedOptionField label="Market" options={markets.map((market) => ({ value: market.id, label: market.name }))} value={value.marketId} onChange={(marketId) => update("marketId", marketId)} disabled={disabled} emptyLabel="No Markets are available." />
     </div>
-    <label>Packaging discrepancy (optional)<select value={value.discrepancyId} onChange={(event) => update("discrepancyId", event.target.value)}><option value="">No linked discrepancy</option>{discrepancies.map((discrepancy) => <option key={discrepancy.id} value={discrepancy.id}>{discrepancy.label ?? discrepancy.subjectId} · {discrepancy.id}</option>)}</select></label>
+    <PagedOptionField label="Packaging discrepancy (optional)" options={discrepancies.map((discrepancy) => ({ value: discrepancy.id, label: discrepancy.label ?? discrepancy.subjectId, description: discrepancy.id }))} value={value.discrepancyId} onChange={(discrepancyId) => update("discrepancyId", discrepancyId)} disabled={disabled} clearLabel="No linked discrepancy" emptyLabel="No packaging discrepancies are available." />
     <ConfigurationField label="Penalty amount (kobo)" required type="number" min={1} step={1} value={value.amountKobo} onChange={(event) => update("amountKobo", Number(event.target.value))} />
     <label>Review reason<textarea required rows={3} maxLength={2000} value={value.reason} onChange={(event) => update("reason", event.target.value)} /></label>
     <label>Evidence references (one per line)<textarea required rows={3} value={value.evidence} onChange={(event) => update("evidence", event.target.value)} /></label>

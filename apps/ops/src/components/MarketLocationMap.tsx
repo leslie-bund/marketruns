@@ -5,6 +5,7 @@ import markerIconRetinaUrl from "leaflet/dist/images/marker-icon-2x.png";
 import markerIconUrl from "leaflet/dist/images/marker-icon.png";
 import markerShadowUrl from "leaflet/dist/images/marker-shadow.png";
 import "leaflet/dist/leaflet.css";
+import { roundMapCoordinate } from "../lib/geo";
 
 const markerIcon = new Icon({
   iconUrl: markerIconUrl,
@@ -19,7 +20,7 @@ const markerIcon = new Icon({
 interface MarketLocationMapProps {
   latitude: number;
   longitude: number;
-  radiusMeters: number;
+  radiusMeters?: number;
   onLocationChange: (latitude: number, longitude: number) => void;
   marker?: { latitude: number; longitude: number };
   label?: string;
@@ -28,7 +29,7 @@ interface MarketLocationMapProps {
 function LocationEvents({ onLocationChange }: Pick<MarketLocationMapProps, "onLocationChange">) {
   useMapEvents({
     click(event) {
-      onLocationChange(event.latlng.lat, event.latlng.lng);
+      onLocationChange(roundMapCoordinate(event.latlng.lat), roundMapCoordinate(event.latlng.lng));
     },
   });
   return null;
@@ -37,11 +38,15 @@ function LocationEvents({ onLocationChange }: Pick<MarketLocationMapProps, "onLo
 function FitGeofence({ latitude, longitude, radiusMeters }: Omit<MarketLocationMapProps, "onLocationChange">) {
   const map = useMap();
   useEffect(() => {
-    map.fitBounds(latLng(latitude, longitude).toBounds(radiusMeters * 2), {
-      animate: false,
-      maxZoom: 16,
-      padding: [28, 28],
-    });
+    if (radiusMeters !== undefined && radiusMeters > 0) {
+      map.fitBounds(latLng(latitude, longitude).toBounds(radiusMeters * 2), {
+        animate: false,
+        maxZoom: 16,
+        padding: [28, 28],
+      });
+    } else {
+      map.setView([latitude, longitude], 16, { animate: false });
+    }
   }, [latitude, longitude, map, radiusMeters]);
   return null;
 }
@@ -58,7 +63,7 @@ export default function MarketLocationMap({ latitude, longitude, radiusMeters, o
         />
         <LocationEvents onLocationChange={onLocationChange} />
         <FitGeofence latitude={latitude} longitude={longitude} radiusMeters={radiusMeters} />
-        <Circle center={center} radius={radiusMeters} pathOptions={{ color: "#176345", fillColor: "#d8ef72", fillOpacity: 0.24, weight: 2 }} />
+        {radiusMeters !== undefined && radiusMeters > 0 && <Circle center={center} radius={radiusMeters} pathOptions={{ color: "#176345", fillColor: "#d8ef72", fillOpacity: 0.24, weight: 2 }} />}
         <Marker
           draggable
           icon={markerIcon}
@@ -66,7 +71,7 @@ export default function MarketLocationMap({ latitude, longitude, radiusMeters, o
           eventHandlers={{
             dragend(event) {
               const next = event.target.getLatLng();
-              onLocationChange(next.lat, next.lng);
+              onLocationChange(roundMapCoordinate(next.lat), roundMapCoordinate(next.lng));
             },
           }}
         />

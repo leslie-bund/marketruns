@@ -6,6 +6,7 @@ import { edgeRedis } from "../config/redis.js";
 import { errorResponse, jsonResponse } from "../do/runtime/index.js";
 import { createLogisticsDatabase, type LogisticsDatabase } from "./db.js";
 import { operatorProxyAuth, operatorProxyIdentity } from "./operator-auth.js";
+import { planSecondMileLoadsAtPoint } from "./second-mile-planner.js";
 import {
   afterLogisticsCommit,
   LogisticsError,
@@ -29,8 +30,6 @@ const ObservedPackagingSchema = z.object({
 }).strict();
 
 export const SecondMileSealMutationSchema = z.object({
-  actualWeightKg: z.number().finite().positive(),
-  actualVolumeCm3: z.number().finite().positive(),
   evidence: z.array(EvidenceSchema).min(1).max(20),
   discrepancies: z.array(z.object({
     id: IdSchema,
@@ -57,6 +56,17 @@ export const SecondMileSealMutationSchema = z.object({
 });
 
 export type SecondMileSealInput = z.infer<typeof SecondMileSealMutationSchema>;
+
+export const SortationCartMeasurementMutationSchema = z.object({
+  actualWeightKg: z.number().finite().positive(),
+  actualVolumeCm3: z.number().finite().positive(),
+  evidence: z.array(EvidenceSchema).min(1).max(20),
+}).strict().superRefine((input, context) => {
+  if (new Set(input.evidence.map((item) => item.ref)).size !== input.evidence.length) {
+    context.addIssue({ code: z.ZodIssueCode.custom, message: "Measurement evidence references must be unique" });
+  }
+});
+export type SortationCartMeasurementInput = z.infer<typeof SortationCartMeasurementMutationSchema>;
 type Row = Record<string, unknown>;
 type Transaction = Parameters<Parameters<LogisticsDatabase["transaction"]>[0]>[0];
 type Executor = LogisticsDatabase | Transaction;
@@ -129,6 +139,174 @@ function sealProjection(load: Row, discrepancyIds: string[], idempotent: boolean
   };
 }
 
+async function assertMeasurementScope(executor: Executor, scope: OperatorScope, pointId: string): Promise<void> {
+  if (scope.pointId !== pointId || !["owner", "manager", "receiver"].includes(scope.role)) {
+    throw new LogisticsError(403, "forbidden", "Owner, manager, or receiver scope at the Sortation Point is required");
+  }
+  const membership = await one(executor, sql`
+    SELECT member.role
+    FROM participant_auth_participant_link link
+    JOIN operator_member member ON member.user_id = link.user_id AND member.id = ${scope.memberId}
+    JOIN logistics_network_points point ON point.organization_id = member.organization_id
+    WHERE link.participant_id = ${scope.participantId} AND link.user_id = ${scope.userId}
+      AND member.organization_id = ${scope.organizationId} AND point.id = ${pointId}
+  `);
+  if (!membership || !["owner", "manager", "receiver"].includes(text(membership.role))) {
+    throw new LogisticsError(403, "forbidden", "A current owner, manager, or receiver Point Role is required");
+  }
+}
+
+function measurementProjection(measurement: Row, idempotent: boolean, plannedLoadIds: string[] = []) {
+  const snapshot = parseJson(measurement.evidence_snapshot as { evidence?: Array<{ ref: string }> });
+  return {
+    cartId: text(measurement.cart_id),
+    pointId: text(measurement.point_id),
+    actualWeightKg: numeric(measurement.actual_weight_kg),
+    actualVolumeCm3: numeric(measurement.actual_volume_cm3),
+    measuredBy: text(measurement.measured_by),
+    measuredAt: millis(measurement.measured_at),
+    evidenceRefs: (snapshot.evidence ?? []).map((item) => item.ref),
+    plannedLoadIds,
+    idempotent,
+  };
+}
+
+export async function listSecondMileCarts(
+  db: LogisticsDatabase,
+  scope: OperatorScope,
+  pointId: string,
+): Promise<Record<string, unknown>> {
+  return db.transaction(async (tx) => {
+    await assertMeasurementScope(tx, scope, pointId);
+    const carts = await rows(tx, sql`
+      SELECT c.cart_id, c.delivery_group_id, c.market_id, c.bag_count,
+        measurement.actual_weight_kg, measurement.actual_volume_cm3, measurement.evidence_snapshot,
+        measurement.measured_by, measurement.measured_at, receipt.sortation_received_at
+      FROM fulfillment_carts c
+      JOIN LATERAL (
+        SELECT MAX(event.occurred_at) AS sortation_received_at
+        FROM custody_event_subjects subject
+        JOIN custody_events event ON event.id = subject.event_id
+        JOIN custody_challenges challenge ON challenge.id = event.challenge_id
+        WHERE subject.subject_type = 'cart' AND subject.subject_id = c.cart_id
+          AND event.action = 'sortation-receipt' AND event.confirmation_state = 'confirmed'
+          AND challenge.subjects->>'pointId' = ${pointId}
+      ) receipt ON true
+      LEFT JOIN sortation_cart_measurements measurement ON measurement.cart_id = c.cart_id AND measurement.point_id = ${pointId}
+      WHERE c.payment_status = 'paid' AND receipt.sortation_received_at IS NOT NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM second_mile_load_carts membership
+          JOIN second_mile_loads load ON load.id = membership.load_id
+          WHERE membership.cart_id = c.cart_id AND load.status IN ('building', 'sealed', 'in-transit')
+        )
+      ORDER BY receipt.sortation_received_at, c.cart_id
+    `);
+    return {
+      carts: carts.map((cart) => ({
+        cartId: text(cart.cart_id),
+        deliveryGroupId: text(cart.delivery_group_id),
+        marketId: text(cart.market_id),
+        declaredBagCount: numeric(cart.bag_count),
+        sortationReceivedAt: millis(cart.sortation_received_at),
+        actualWeightKg: cart.actual_weight_kg === null ? null : numeric(cart.actual_weight_kg),
+        actualVolumeCm3: cart.actual_volume_cm3 === null ? null : numeric(cart.actual_volume_cm3),
+        measuredBy: cart.measured_by === null ? null : text(cart.measured_by),
+        measuredAt: cart.measured_at === null ? null : millis(cart.measured_at),
+        evidenceRefs: cart.evidence_snapshot === null ? [] : (parseJson(cart.evidence_snapshot as { evidence?: Array<{ ref: string }> }).evidence ?? []).map((item) => item.ref),
+      })),
+    };
+  });
+}
+
+export async function measureSortationCart(
+  db: LogisticsDatabase,
+  scope: OperatorScope,
+  pointId: string,
+  cartId: string,
+  input: SortationCartMeasurementInput,
+  now: number,
+  redis?: LogisticsInvalidationRuntime | null,
+): Promise<Record<string, unknown>> {
+  let groupIds: string[] = [];
+  return afterLogisticsCommit(redis, () => db.transaction(async (tx) => {
+    await assertMeasurementScope(tx, scope, pointId);
+    const cart = required(await one(tx, sql`
+      SELECT * FROM fulfillment_carts WHERE cart_id = ${cartId} FOR UPDATE
+    `), "Cart not found");
+    groupIds = [text(cart.delivery_group_id)];
+    if (cart.payment_status !== "paid") throw new LogisticsError(409, "cart-not-paid", "Only a paid Cart can enter Second-Mile planning");
+    const receipt = required(await one(tx, sql`
+      SELECT MAX(event.occurred_at) AS sortation_received_at
+      FROM custody_event_subjects subject
+      JOIN custody_events event ON event.id = subject.event_id
+      JOIN custody_challenges challenge ON challenge.id = event.challenge_id
+      WHERE subject.subject_type = 'cart' AND subject.subject_id = ${cartId}
+        AND event.action = 'sortation-receipt' AND event.confirmation_state = 'confirmed'
+        AND challenge.subjects->>'pointId' = ${pointId}
+    `), "Confirmed Sortation receipt at this Point is required before measurement");
+    if (receipt.sortation_received_at === null) {
+      throw new LogisticsError(409, "sortation-custody-required", "Confirmed Sortation receipt at this Point is required before measurement");
+    }
+    const existing = await one(tx, sql`
+      SELECT * FROM sortation_cart_measurements WHERE cart_id = ${cartId} AND point_id = ${pointId}
+    `);
+    if (existing) {
+      const snapshot = parseJson(existing.evidence_snapshot as { command?: unknown });
+      if (numeric(existing.actual_weight_kg) !== input.actualWeightKg || numeric(existing.actual_volume_cm3) !== input.actualVolumeCm3 ||
+          text(existing.measured_by) !== scope.participantId || canonicalJson(snapshot.command) !== canonicalJson(input)) {
+        throw new LogisticsError(409, "idempotency-conflict", "A Cart measurement cannot be replayed with different actuals, evidence, or operator");
+      }
+      return measurementProjection(existing, true);
+    }
+    const activeLoad = await one(tx, sql`
+      SELECT load.id FROM second_mile_load_carts membership
+      JOIN second_mile_loads load ON load.id = membership.load_id
+      WHERE membership.cart_id = ${cartId} AND load.status IN ('building', 'sealed', 'in-transit')
+      LIMIT 1
+    `);
+    if (activeLoad) throw new LogisticsError(409, "cart-already-planned", "A Cart in an active Second-Mile load cannot be measured again");
+    const receivedAt = millis(receipt.sortation_received_at);
+    if (input.evidence.some((item) => item.capturedAt < receivedAt || item.capturedAt > now || now - item.capturedAt > SEAL_EVIDENCE_FRESHNESS_MS)) {
+      throw new LogisticsError(409, "stale-evidence", "Measurement evidence must be captured after Sortation receipt and within 15 minutes of the command");
+    }
+    const refs = input.evidence.map((item) => item.ref);
+    const reused = await one(tx, sql`
+      SELECT measurement.cart_id FROM sortation_cart_measurements measurement
+      WHERE EXISTS (
+        SELECT 1 FROM jsonb_array_elements(measurement.evidence_snapshot->'evidence') AS prior
+        WHERE prior->>'ref' = ANY(${textArray(refs)}::text[])
+      ) LIMIT 1
+    `);
+    if (reused) throw new LogisticsError(409, "evidence-reused", "Measurement evidence cannot be reused across Carts or Points");
+    const evidenceSnapshot = { command: input, evidence: input.evidence };
+    await tx.execute(sql`
+      INSERT INTO sortation_cart_measurements (
+        cart_id, point_id, actual_weight_kg, actual_volume_cm3, evidence_snapshot, measured_by, measured_at, created_at
+      ) VALUES (
+        ${cartId}, ${pointId}, ${input.actualWeightKg}, ${input.actualVolumeCm3}, ${JSON.stringify(evidenceSnapshot)}::jsonb,
+        ${scope.participantId}, ${date(now)}, ${date(now)}
+      )
+    `);
+    const measurement = required(await one(tx, sql`
+      SELECT * FROM sortation_cart_measurements WHERE cart_id = ${cartId} AND point_id = ${pointId}
+    `), "Cart measurement was not stored");
+    await outbox(tx, {
+      id: `outbox:sortation-cart-measured:${cartId}:${pointId}`,
+      aggregateType: "fulfillment-cart",
+      aggregateId: cartId,
+      eventType: "logistics.sortation-cart.measured",
+      dedupeKey: `logistics.sortation-cart.measured:${cartId}:${pointId}`,
+      payload: {
+        cartId, pointId, deliveryGroupId: text(cart.delivery_group_id), actualWeightKg: input.actualWeightKg,
+        actualVolumeCm3: input.actualVolumeCm3, measuredBy: scope.participantId, measuredAt: now, evidence: input.evidence,
+      },
+      now,
+    });
+    const plannedLoadIds = await planSecondMileLoadsAtPoint(tx, pointId, now);
+    return measurementProjection(measurement, false, plannedLoadIds);
+  }), () => ({ groupIds }));
+}
+
 export async function sealSecondMileLoad(
   db: LogisticsDatabase,
   scope: OperatorScope,
@@ -164,20 +342,19 @@ export async function sealSecondMileLoad(
     if (load.status !== "building") {
       const original = snapshot?.command;
       const sameCommand = original !== undefined && canonicalJson(original) === canonicalJson(input);
-      if (!sameCommand || text(load.sortation_verified_by) !== scope.participantId ||
-          numeric(load.actual_weight_kg) !== input.actualWeightKg || numeric(load.actual_volume_cm3) !== input.actualVolumeCm3) {
-        throw new LogisticsError(409, "idempotency-conflict", "A sealed load cannot be replayed with different measurements, evidence, discrepancies, or operator");
+      if (!sameCommand || text(load.sortation_verified_by) !== scope.participantId) {
+        throw new LogisticsError(409, "idempotency-conflict", "A sealed load cannot be replayed with different evidence, discrepancies, or operator");
       }
       const discrepancyIds = ((snapshot?.discrepancyIds ?? []) as string[]).map(String);
       return sealProjection(load, discrepancyIds, true);
     }
 
     const declaredBagCount = numeric(load.declared_bag_count);
-    if (!Number.isSafeInteger(declaredBagCount) || declaredBagCount <= 0 || declaredBagCount > numeric(load.bag_capacity)) {
-      throw new LogisticsError(409, "capacity-exceeded", "Declared bags must be positive and within load capacity");
+    if (!Number.isSafeInteger(declaredBagCount) || declaredBagCount <= 0) {
+      throw new LogisticsError(409, "invalid-load-manifest", "Declared bags must be positive");
     }
     const carts = await rows(tx, sql`
-      SELECT c.*, lc.sequence,
+      SELECT c.*, lc.sequence, measurement.actual_weight_kg, measurement.actual_volume_cm3,
         (
           SELECT MAX(event.occurred_at)
           FROM custody_event_subjects subject
@@ -189,6 +366,7 @@ export async function sealSecondMileLoad(
         ) AS sortation_received_at
       FROM second_mile_load_carts lc
       JOIN fulfillment_carts c ON c.cart_id = lc.cart_id
+      LEFT JOIN sortation_cart_measurements measurement ON measurement.cart_id = lc.cart_id AND measurement.point_id = ${pointId}
       WHERE lc.load_id = ${loadId}
       ORDER BY lc.sequence, c.cart_id
       FOR UPDATE OF c
@@ -205,6 +383,15 @@ export async function sealSecondMileLoad(
     }
     if (carts.some((cart) => cart.sortation_received_at === null)) {
       throw new LogisticsError(409, "sortation-custody-required", "Every load member Cart requires confirmed sortation-receipt custody at this Point");
+    }
+    if (carts.some((cart) => cart.actual_weight_kg === null || cart.actual_volume_cm3 === null)) {
+      throw new LogisticsError(409, "cart-measurement-required", "Every load member Cart requires an evidence-backed actual measurement at this Point");
+    }
+    const actualWeightKg = carts.reduce((sum, cart) => sum + numeric(cart.actual_weight_kg), 0);
+    const actualVolumeCm3 = carts.reduce((sum, cart) => sum + numeric(cart.actual_volume_cm3), 0);
+    const weightCapacityKg = numeric(load.weight_capacity_kg);
+    if (!Number.isFinite(weightCapacityKg) || weightCapacityKg <= 0 || actualWeightKg > weightCapacityKg) {
+      throw new LogisticsError(409, "weight-capacity-exceeded", "Measured load weight must fit the planned Second-Mile Runner weight capacity");
     }
     const latestReceiptAt = Math.max(...carts.map((cart) => millis(cart.sortation_received_at)));
     const createdAt = millis(load.created_at);
@@ -284,7 +471,7 @@ export async function sealSecondMileLoad(
     };
     const sealed = await rows(tx, sql`
       UPDATE second_mile_loads SET
-        status = 'sealed', actual_weight_kg = ${input.actualWeightKg}, actual_volume_cm3 = ${input.actualVolumeCm3},
+        status = 'sealed', actual_weight_kg = ${actualWeightKg}, actual_volume_cm3 = ${actualVolumeCm3},
         sortation_evidence_snapshot = ${JSON.stringify(evidenceSnapshot)}::jsonb,
         sortation_verified_by = ${scope.participantId}, sortation_verified_at = ${date(now)}, sealed_at = ${date(now)}
       WHERE id = ${loadId} AND status = 'building'
@@ -303,8 +490,8 @@ export async function sealSecondMileLoad(
         pointId,
         cartIds: [...memberCartIds],
         declaredBagCount,
-        actualWeightKg: input.actualWeightKg,
-        actualVolumeCm3: input.actualVolumeCm3,
+        actualWeightKg,
+        actualVolumeCm3,
         measuredBy: scope.participantId,
         evidence: input.evidence,
         discrepancyIds,
@@ -328,11 +515,75 @@ export interface SecondMileOperatorRouteOptions {
     input: SecondMileSealInput,
     now: number,
   ) => Promise<Record<string, unknown>>;
+  listCarts?: (env: Env, scope: OperatorScope, pointId: string) => Promise<Record<string, unknown>>;
+  measureCart?: (
+    env: Env,
+    scope: OperatorScope,
+    pointId: string,
+    cartId: string,
+    input: SortationCartMeasurementInput,
+    now: number,
+  ) => Promise<Record<string, unknown>>;
 }
 
 export function secondMileOperatorRoutes(options: SecondMileOperatorRouteOptions = {}): Hono<{ Bindings: Env }> {
   const app = new Hono<{ Bindings: Env }>();
   app.use("*", operatorProxyAuth(options.musterInternalToken !== undefined ? { token: options.musterInternalToken } : {}));
+  app.get("/points/:pointId/second-mile-carts", async (c) => {
+    let resources: ReturnType<typeof createLogisticsDatabase> | undefined;
+    try {
+      const pointId = IdSchema.parse(c.req.param("pointId"));
+      const identity = operatorProxyIdentity(c);
+      if (identity.pointId !== pointId) {
+        throw new LogisticsError(403, "proxy-scope-mismatch", "Authenticated proxy Point must match the requested Sortation Point");
+      }
+      const scope = options.resolveScope
+        ? await options.resolveScope(c.env, identity.userId, identity.organizationId, pointId)
+        : await (async () => {
+            resources = createLogisticsDatabase(c.env);
+            return new PostgresLogisticsRepository(resources.db).resolveOperatorScope(identity.userId, identity.organizationId, pointId);
+          })();
+      const result = options.listCarts
+        ? await options.listCarts(c.env, scope, pointId)
+        : await listSecondMileCarts(resources!.db, scope, pointId);
+      return jsonResponse(result);
+    } catch (error) {
+      if (error instanceof LogisticsError) return errorResponse(error.status, error.code, error.message);
+      if (error instanceof z.ZodError) return errorResponse(400, "invalid-request", "Request failed validation", { issues: error.issues });
+      return errorResponse(503, "logistics-unavailable", error instanceof Error ? error.message : String(error));
+    } finally {
+      if (resources) await resources.client.end().catch(() => undefined);
+    }
+  });
+  app.post("/points/:pointId/carts/:cartId/measurement", async (c) => {
+    let resources: ReturnType<typeof createLogisticsDatabase> | undefined;
+    try {
+      const pointId = IdSchema.parse(c.req.param("pointId"));
+      const cartId = IdSchema.parse(c.req.param("cartId"));
+      const identity = operatorProxyIdentity(c);
+      if (identity.pointId !== pointId) {
+        throw new LogisticsError(403, "proxy-scope-mismatch", "Authenticated proxy Point must match the requested Sortation Point");
+      }
+      const input = SortationCartMeasurementMutationSchema.parse(await c.req.json().catch(() => null));
+      const scope = options.resolveScope
+        ? await options.resolveScope(c.env, identity.userId, identity.organizationId, pointId)
+        : await (async () => {
+            resources = createLogisticsDatabase(c.env);
+            return new PostgresLogisticsRepository(resources.db).resolveOperatorScope(identity.userId, identity.organizationId, pointId);
+          })();
+      const now = (options.now ?? Date.now)();
+      const result = options.measureCart
+        ? await options.measureCart(c.env, scope, pointId, cartId, input, now)
+        : await measureSortationCart(resources!.db, scope, pointId, cartId, input, now, edgeRedis(c.env));
+      return jsonResponse(result);
+    } catch (error) {
+      if (error instanceof LogisticsError) return errorResponse(error.status, error.code, error.message);
+      if (error instanceof z.ZodError) return errorResponse(400, "invalid-request", "Request failed validation", { issues: error.issues });
+      return errorResponse(503, "logistics-unavailable", error instanceof Error ? error.message : String(error));
+    } finally {
+      if (resources) await resources.client.end().catch(() => undefined);
+    }
+  });
   app.post("/points/:pointId/loads/:loadId/seal", async (c) => {
     let resources: ReturnType<typeof createLogisticsDatabase> | undefined;
     try {

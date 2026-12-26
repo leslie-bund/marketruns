@@ -11,6 +11,7 @@ import {
   InventoryMovementInputSchema,
   PackagingDiscrepancyInputSchema,
   SecondMileSealInputSchema,
+  SortationCartMeasurementInputSchema,
 } from "../../../../src/lib/logistics";
 import {
   PremisesEvidenceCreateInputSchema,
@@ -25,6 +26,7 @@ const ScopeSchema = z.object({
 const MutationSchemas: Partial<Record<OperatorOperation, z.ZodTypeAny>> = {
   "inventory-movements": InventoryMovementInputSchema,
   "second-mile-load-seal": SecondMileSealInputSchema,
+  "sortation-cart-measurement": SortationCartMeasurementInputSchema,
   "dispatch-offers": DispatchOfferInputSchema,
   "discrepancy-record": PackagingDiscrepancyInputSchema,
   "delivery-group-lock": DeliveryGroupLockInputSchema,
@@ -88,6 +90,11 @@ async function handle(request: Request, context: { params: Promise<{ operation: 
         const { loadId, ...seal } = data;
         pathParameters = { loadId: loadId as string };
         body = JSON.stringify(seal);
+        contentType = "application/json";
+      } else if (operation === "sortation-cart-measurement") {
+        const { cartId, ...measurement } = data;
+        pathParameters = { cartId: cartId as string };
+        body = JSON.stringify(measurement);
         contentType = "application/json";
       } else {
         body = JSON.stringify(BodyIdempotencyOperations.has(operation) ? { ...data, idempotencyKey } : data);

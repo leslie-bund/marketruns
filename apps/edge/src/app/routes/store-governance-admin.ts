@@ -290,8 +290,20 @@ export function storeGovernanceAdminRoutes(): Hono<{ Bindings: Env }> {
   });
 
   app.get("/admin/shop-item-dictionary", async (c) => {
+    const parsed = z.object({
+      search: z.string().trim().max(200).optional(),
+      limit: z.coerce.number().int().min(1).max(100).optional(),
+      offset: z.coerce.number().int().nonnegative().optional(),
+    }).strict().safeParse(c.req.query());
+    if (!parsed.success) return errorResponse(400, "invalid-query", "Dictionary search and pagination parameters are invalid");
     const items = await coreRegistry(c.env).listShopItemDictionary();
-    return jsonResponse({ items, alerts: items.filter((entry) => entry.reviewedAt == null) });
+    const search = parsed.data.search?.toLowerCase();
+    const filtered = search ? items.filter((entry) => [entry.id, entry.name, entry.normalizedName].some((value) => value.toLowerCase().includes(search))) : items;
+    if (parsed.data.search !== undefined || parsed.data.limit !== undefined || parsed.data.offset !== undefined) {
+      const offset = parsed.data.offset ?? 0;
+      return jsonResponse({ items: filtered.slice(offset, offset + (parsed.data.limit ?? 50)), total: filtered.length });
+    }
+    return jsonResponse({ items, total: items.length, alerts: items.filter((entry) => entry.reviewedAt == null) });
   });
 
   app.post("/admin/shop-item-dictionary", async (c) => {

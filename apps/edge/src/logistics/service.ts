@@ -194,7 +194,15 @@ export const RunnerContractMutationSchema = z.object({
   rate: RunnerRateSchema.optional(),
   floorRate: FloorRateSchema.optional(),
   bagCapacity: z.number().int().positive().nullish(),
-}).strict();
+  weightCapacityKg: z.number().finite().positive().nullish(),
+}).strict().superRefine((contract, context) => {
+  if (contract.leg === "second-mile" && contract.weightCapacityKg == null) {
+    context.addIssue({ code: z.ZodIssueCode.custom, message: "Second-Mile Runner Contract requires an actual weight capacity", path: ["weightCapacityKg"] });
+  }
+  if (contract.leg === "second-mile" && contract.bagCapacity != null) {
+    context.addIssue({ code: z.ZodIssueCode.custom, message: "Second-Mile Runner Contract uses actual weight capacity, not bag capacity", path: ["bagCapacity"] });
+  }
+});
 
 export const RunnerPreferenceMutationSchema = z.object({ channel: RunnerChannelSchema }).strict();
 export const OfferDeclineSchema = z.object({ reason: z.string().trim().min(1).max(1000).optional() }).strict();
@@ -439,6 +447,7 @@ export class LogisticsService {
       ...(input.rate !== undefined ? { rate: input.rate } : {}),
       ...(input.floorRate !== undefined ? { floorRate: input.floorRate } : {}),
       bagCapacity: input.bagCapacity ?? null,
+      weightCapacityKg: input.weightCapacityKg ?? null,
     };
     return this.options.repository.saveRunnerContract(this.ops(operatorId), value, this.now());
   }
