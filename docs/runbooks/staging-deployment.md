@@ -296,23 +296,20 @@ npx wrangler deploy --config apps/ops/wrangler.toml --env staging
 
 ### Muster operator BFF (Vercel)
 
-Muster is a separate Next.js application deployed from `apps/muster` to Vercel; it is not a Cloudflare Worker. The staging project is `market-runs-muster-staging`. Unlike `apps/site`, the CLI deployment uploads only `apps/muster`, so `apps/muster/tsconfig.json` is self-contained and does not extend `../../tsconfig.base.json`. Keep the Vercel project root directory `.` when linked from `apps/muster`, framework preset `Next.js`, and ensure the production URL is publicly reachable (identity magic links and invitations point at it).
+Muster is a separate Next.js application deployed from `apps/muster` to Vercel; it is not a Cloudflare Worker. The staging project is `market-runs-muster-staging`. Its Vercel root directory is `apps/muster`, with source files outside that root enabled for the pnpm workspace and `packages/proto`. The root `.vercelignore` allowlists only workspace metadata, `apps/muster`, `apps/site`, and `packages/proto`, then excludes generated files, dependencies, local state, and credentials. Keep the framework preset `Next.js` and ensure the production URL is reachable for identity magic links and invitations.
 
-After sourcing the staging state (never echo or paste secret values into tracked files or shell output), configure the Vercel production environment and deploy:
+After sourcing the staging state (never echo or paste secret values into tracked files or shell output), configure the Vercel production environment and deploy from the repository root:
 
 ```bash
 set -a
 source infra/.staging/.dev.vars
 set +a
-cd apps/muster
-vercel project create market-runs-muster-staging   # once, if it does not already exist
-vercel link --yes --project market-runs-muster-staging
-vercel project update market-runs-muster-staging --framework nextjs
-printf '%s' "$IDENTITY_PUBLIC_URL" | vercel env add IDENTITY_URL production --sensitive --force
-printf '%s' "$EDGE_PUBLIC_URL" | vercel env add EDGE_API_URL production --sensitive --force
-printf '%s' "$MUSTER_PUBLIC_URL" | vercel env add MUSTER_PUBLIC_URL production --sensitive --force
-printf '%s' "$MUSTER_INTERNAL_TOKEN" | vercel env add MUSTER_EDGE_SHARED_SECRET production --sensitive --force
-vercel --prod --yes
+vercel project update market-runs-muster-staging --framework nextjs --root-directory apps/muster --source-files-outside-root-directory --install-command "pnpm install --frozen-lockfile"
+printf '%s' "$IDENTITY_PUBLIC_URL" | vercel env add IDENTITY_URL production --sensitive --force --project market-runs-muster-staging
+printf '%s' "$EDGE_PUBLIC_URL" | vercel env add EDGE_API_URL production --sensitive --force --project market-runs-muster-staging
+printf '%s' "$MUSTER_PUBLIC_URL" | vercel env add MUSTER_PUBLIC_URL production --sensitive --force --project market-runs-muster-staging
+printf '%s' "$MUSTER_INTERNAL_TOKEN" | vercel env add MUSTER_EDGE_SHARED_SECRET production --sensitive --force --project market-runs-muster-staging
+vercel deploy --prod --yes --project market-runs-muster-staging --archive=tgz
 ```
 
 `EDGE_API_URL` is the edge **origin only**; the BFF appends `/operator/logistics/...` itself. `MUSTER_EDGE_SHARED_SECRET` must be exactly the same value as edge `MUSTER_INTERNAL_TOKEN`. Verify:

@@ -91,6 +91,8 @@ OPS_ARCHIVE_URL = "https://market-runs-archive-staging.leslie-bund.workers.dev"
 IDENTITY_URL = "https://market-runs-identity-staging.leslie-bund.workers.dev"
 PAYMENTS_URL = "https://market-runs-payments-staging.leslie-bund.workers.dev"
 NOTIFICATIONS_URL = "https://market-runs-notifications-staging.leslie-bund.workers.dev"
+# Functional staging only: no SLA; not replacement acceptance or production routing.
+OSRM_BASE_URL = "https://router.project-osrm.org"
 
 [env.staging.durable_objects]
 bindings = [
@@ -102,11 +104,15 @@ bindings = [
 
 [[env.staging.migrations]]
 tag = "v1"
-new_sqlite_classes = ["MarketDO", "ProductDO", "CartDO"]
+new_sqlite_classes = ["MarketDO", "ProductDO", "CartDO", "RunDO"]
 
 [[env.staging.migrations]]
 tag = "v2"
 new_sqlite_classes = ["ParticipantDO"]
+
+[[env.staging.migrations]]
+tag = "v3"
+deleted_classes = ["RunDO"]
 
 [[env.staging.queues.producers]]
 binding = "ARCHIVE_QUEUE"

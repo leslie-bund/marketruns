@@ -17,7 +17,7 @@ The demo server has no SLA and is used only when explicitly requested. The defau
 
 The legacy RunDO flow called routing once at checkout and cached per-stop legs and trip totals in RunDO. Its local dev config points at the free public demo server — `https://router.project-osrm.org`, no key, demo usage policy — via `OSRM_BASE_URL` in `infra/wrangler.edge.toml`. The legacy flow can fall back to `MarketConfig.floorRate`; that behavior is not replacement acceptance.
 
-Production must use a self-hosted deployment and set `OSRM_BASE_URL` accordingly.
+Staging may explicitly use `https://router.project-osrm.org` for limited functional testing, subject to its demo usage policy and without SLA. That choice sends route coordinates to the public demo and does not establish replacement acceptance. Production must use a self-hosted deployment and set `OSRM_BASE_URL` accordingly.
 
 ## Legacy coordinates
 
