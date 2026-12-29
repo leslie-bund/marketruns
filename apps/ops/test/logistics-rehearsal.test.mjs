@@ -168,7 +168,7 @@ for (const [failureCode, failedCheck, message] of failures) {
     assert.match(html, new RegExp(message));
     assert.match(html, /Fail/);
     if (failureCode === "missing-consolidation") assert.match(html, /No eligible Consolidation Points/);
-    if (failureCode === "missing-route") assert.match(html, /No active Second-Mile Route versions/);
+    if (failureCode === "missing-route") assert.match(html, /No generated Second-Mile route versions/);
   });
 }
 

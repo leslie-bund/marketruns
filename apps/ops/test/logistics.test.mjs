@@ -133,9 +133,7 @@ test("route plan surfaces capacity and cutoff warnings plus carts, pallets, grou
   assert.match(html, /Group C/);
   assert.match(html, /Full geometry · 3 points/);
   assert.match(html, /6\.455000, 3\.395000/);
-  assert.match(html, /Runner assignment preference/);
-  assert.match(html, /Internal Runner/);
-  assert.match(html, /Gig Runner/);
+  assert.doesNotMatch(html, /Runner assignment preference/);
 });
 
 test("packaging discrepancies compare product, cart, and pallet actuals with evidence and exposure only", () => {
@@ -157,27 +155,33 @@ test("packaging discrepancies compare product, cart, and pallet actuals with evi
   assert.equal(logistics.comparePackagingMeasurements({ weightGrams: 1000 }, { weightGrams: 1250 })[0].delta, 250);
 });
 
-test("manual worksheet uses calculated source fields and requires complete approval and external evidence", () => {
+test("Second-Mile review requires approval evidence and omits external payment fields", () => {
   const submission = logistics.createManualPayoutSubmission(worksheet, Object.fromEntries(Object.entries(draft).map(([key, value]) => [key, `  ${value}  `])));
   assert.equal(submission.calculatedAmountKobo, 364000);
   assert.equal(submission.category, "second-mile");
   assert.equal(submission.approvalEvidenceRef, "evidence:approval");
-  assert.equal(submission.externalEvidenceRef, "evidence:transfer");
+  assert.equal(submission.externalReference, undefined);
+  assert.equal(submission.externalEvidenceRef, undefined);
   assert.throws(() => logistics.createManualPayoutSubmission(worksheet, { ...draft, approvalEvidenceRef: " " }), /required/);
+  assert.throws(() => logistics.createManualPayoutSubmission({ ...worksheet, category: "consolidation" }, { ...draft, externalReference: " " }), /external reference and evidence/);
   assert.throws(() => logistics.createManualPayoutSubmission({ ...worksheet, category: "sortation" }, draft), /second-mile and consolidation/);
 });
 
-test("manual worksheet never offers sortation payable or automated Dispatch actions", () => {
+test("Second-Mile worksheet preserves the accepted payable and same-day Settlement boundary", () => {
   const html = renderToStaticMarkup(createElement(logistics.ManualPayoutWorksheet, { worksheet, onSubmit() {} }));
   assert.match(html, /Calculated source fields/);
   assert.match(html, /₦2,000 base/);
+  assert.match(html, /Accepted whole-trip payable/);
   assert.match(html, /Adjustment reason/);
   assert.match(html, /Approval reference/);
   assert.match(html, /Approval evidence reference/);
-  assert.match(html, /External payment reference/);
-  assert.match(html, /External payment evidence reference/);
+  assert.match(html, /automatic same-day provider Dispatch/);
   assert.match(html, /Sortation has no payable or Dispatch action/);
+  assert.doesNotMatch(html, /External payment reference|External payment evidence reference/);
   assert.doesNotMatch(html, /Pay now|Send payout|Create Dispatch|Execute Dispatch|Sortation amount/);
+  const consolidation = renderToStaticMarkup(createElement(logistics.ManualPayoutWorksheet, { worksheet: { ...worksheet, category: "consolidation" }, onSubmit() {} }));
+  assert.match(consolidation, /External payment reference/);
+  assert.match(consolidation, /without creating provider Dispatch/);
 });
 
 test("Runner policy exposes each Market and leg with controlled channel and windows", () => {

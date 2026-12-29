@@ -47,8 +47,10 @@ function WorksheetForm({ worksheet, onSubmit }: { worksheet: ManualPayoutWorkshe
   };
 
   return <section className="record-panel logistics-panel logistics-payout-worksheet">
-    <div className="panel-heading"><div><h2>Manual payout worksheet</h2><span>{titleCase(worksheet.category)} · calculated source review</span></div><StatusBadge status="manual" label="Manual only" /></div>
-    <div className="logistics-panel-note"><ShieldCheck size={17} /><p>Only second-mile and consolidation work is supported. Sortation has no payable or Dispatch action here. Submission records review data through the parent; it does not claim payment or provider execution.</p></div>
+    <div className="panel-heading"><div><h2>Runner and consolidation worksheet</h2><span>{titleCase(worksheet.category)} · calculated source review</span></div><StatusBadge status="manual" label={worksheet.category === "second-mile" ? "Same-day payout" : "Manual only"} /></div>
+    <div className="logistics-panel-note"><ShieldCheck size={17} /><p>{worksheet.category === "second-mile"
+      ? "Review preserves the accepted whole-trip Runner payable. Eligible approval creates canonical Settlement for automatic same-day provider Dispatch; actual differences remain reconciliation facts."
+      : "Consolidation review records write-once external payment evidence without creating provider Dispatch."} Sortation has no payable or Dispatch action here.</p></div>
     <div className="detail-stack">
       <div className="detail-title-row"><div><span className="subtle-label">Worksheet</span><CopyValue value={worksheet.id} display={worksheet.id} /></div><StatusBadge status={worksheet.category} label={titleCase(worksheet.category)} /></div>
       <DetailGrid>
@@ -56,7 +58,7 @@ function WorksheetForm({ worksheet, onSubmit }: { worksheet: ManualPayoutWorkshe
         <DetailRow label="Recipient">{worksheet.recipientLabel}<CopyValue value={worksheet.recipientId} /></DetailRow>
         <DetailRow label="Route">{worksheet.routeId ?? "—"}</DetailRow>
         <DetailRow label="Leg">{worksheet.legId ?? "—"}</DetailRow>
-        <DetailRow label="Calculated amount" wide><strong className="logistics-calculated-amount">{money(worksheet.calculation.calculatedAmountKobo)}</strong></DetailRow>
+        <DetailRow label={worksheet.category === "second-mile" ? "Accepted whole-trip payable" : "Calculated amount"} wide><strong className="logistics-calculated-amount">{money(worksheet.calculation.calculatedAmountKobo)}</strong></DetailRow>
       </DetailGrid>
       <section className="detail-section"><div className="detail-section-heading"><h3>Calculated source fields</h3><FileCheck2 size={16} /></div>
         <DetailGrid>{worksheet.calculation.sourceFields.map((field) => <DetailRow key={field.label} label={field.label}>{field.value ?? "—"}{field.unit && field.value !== null ? ` ${field.unit}` : ""}</DetailRow>)}</DetailGrid>
@@ -69,8 +71,10 @@ function WorksheetForm({ worksheet, onSubmit }: { worksheet: ManualPayoutWorkshe
           <div className="form-grid two">
             <label>Approval reference<input required maxLength={255} value={draft.approvalReference} onChange={(event) => set("approvalReference", event.target.value)} /></label>
             <label>Approval evidence reference<input required maxLength={2048} value={draft.approvalEvidenceRef} onChange={(event) => set("approvalEvidenceRef", event.target.value)} /></label>
-            <label>External payment reference<input required maxLength={255} value={draft.externalReference} onChange={(event) => set("externalReference", event.target.value)} /></label>
-            <label>External payment evidence reference<input required maxLength={2048} value={draft.externalEvidenceRef} onChange={(event) => set("externalEvidenceRef", event.target.value)} /></label>
+            {worksheet.category === "consolidation" && <>
+              <label>External payment reference<input required maxLength={255} value={draft.externalReference} onChange={(event) => set("externalReference", event.target.value)} /></label>
+              <label>External payment evidence reference<input required maxLength={2048} value={draft.externalEvidenceRef} onChange={(event) => set("externalEvidenceRef", event.target.value)} /></label>
+            </>}
           </div>
         </fieldset>
         {error && <p className="form-error" role="alert">{error}</p>}

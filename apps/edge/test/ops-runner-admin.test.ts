@@ -7,7 +7,7 @@ import { requestId } from "../src/app/middleware/request-id.js";
 import { opsParticipantCapabilityRoute } from "../src/app/routes/command.js";
 import { participantObjectName } from "../src/do/participant-do.js";
 import { STATE_KEY } from "../src/do/state.js";
-import { internalPost, runStub } from "./helpers.js";
+import { internalPost } from "./helpers.js";
 import { developmentDemoPoolAccount, runnerAdminRoutes } from "../src/ops-console/runner-admin.js";
 import { runnerOversightRoutes } from "../src/ops-console/runner-oversight.js";
 import { coreRegistry } from "../src/registry/index.js";
@@ -342,88 +342,5 @@ describe("Pool Settlement Account privacy and provider resolution", () => {
     });
     expect(response.status).toBe(502);
     expect(await coreRegistry(bindings).currentPoolSettlementAccount(poolId)).toBeNull();
-  });
-});
-
-describe("Ops auction and Runner Contribution reads", () => {
-  it("returns all offers to Ops without recipient banking and exposes only the operational snapshot", async () => {
-    const suffix = crypto.randomUUID();
-    const runId = `run:${suffix}`;
-    const runnerId = `runner:${suffix}`;
-    const otherRunnerId = `runner:other:${suffix}`;
-    const accountNumber = "0690000031";
-    const status = (id: string) => ({
-      runnerId: id, available: true, transportMode: "walking" as const, mobilityVerification: "not-required" as const,
-      reputationBps: 8_000, completedRunCount: 3, currentWorkload: 0,
-    });
-    const seeded = await runStub(runId).fetch(internalPost("/seed", {
-      run: {
-        id: runId, market: "Governance Market", status: "assigned", kind: "buyer-location", floorRateKobo: 100_000,
-        auctionExpiresAt: at + 600_000, delivery: { kind: "plus-code", plusCode: "6FR5+8X Lagos" },
-        stops: [], handoffs: [], buyerId: `buyer:${suffix}`, runnerId, runnerKind: "gig",
-      },
-      legs: [{ sellerId: `seller:${suffix}`, amountKobo: 80_000 }], settlement: { goodsCommissionBps: 1_000, deliveryMarginKobo: 10_000 },
-      buyerId: `buyer:${suffix}`, runnerId,
-    }));
-    expect(seeded.status).toBe(200);
-    const registry = coreRegistry(bindings);
-    for (const [id, runner] of [[`offer:${suffix}`, runnerId], [`offer:other:${suffix}`, otherRunnerId]] as const) {
-      await registry.saveTripAuctionOffer({
-        id, runId, runnerId: runner, runnerKind: "gig", deliveryPriceKobo: 100_000,
-        operationalStatus: status(runner), status: "open", createdAt: at, expiresAt: at + 120_000,
-      }, at + 600_000);
-    }
-    await registry.saveTripAuctionSelection({
-      runId, offerId: `offer:${suffix}`, buyerId: `buyer:${suffix}`, runnerId, runnerKind: "gig", deliveryPriceKobo: 100_000,
-      funding: auctionFundingRequirement(100_000, 100_000),
-      recipient: {
-        kind: "participant", runnerKind: "gig", runnerId,
-        payoutAccount: { bankCode: "044", accountNumber, accountName: "Runner", verifiedAt: at },
-      },
-      selectedAt: at + 1_000,
-    });
-    const auction = await request(opsApp("viewer"), `/ops/api/runs/${encodeURIComponent(runId)}/auction`);
-    expect(auction.status, await auction.clone().text()).toBe(200);
-    const body = await readJson(auction);
-    expect(body.offers).toHaveLength(2);
-    expect(body.selection).toMatchObject({ runnerId, offerId: `offer:${suffix}` });
-    expect(JSON.stringify(body)).not.toContain(accountNumber);
-    expect(JSON.stringify(body)).not.toContain("payoutAccount");
-    const operational = await readJson(await request(opsApp("viewer"), `/ops/api/runs/${encodeURIComponent(runId)}/runners/${encodeURIComponent(runnerId)}/operational-status`));
-    expect(operational.operationalStatus).toEqual(status(runnerId));
-    expect(JSON.stringify(operational)).not.toMatch(/battery|location|accountNumber/);
-    expect((await request(opsApp("viewer"), `/ops/api/runs/${encodeURIComponent(runId)}/offers/offer:unknown`)).status).toBe(404);
-  });
-
-  it("proxies only Runner Contributions with service auth and pool filtering", async () => {
-    const suffix = crypto.randomUUID();
-    let seen = new URL("http://unused");
-    let token: string | null = null;
-    const contribution = {
-      runId: `run:${suffix}`, poolId: `pool:${suffix}`, runnerId: `runner:${suffix}`, amountKobo: 90_000,
-      settlementRecordId: `settlement:${suffix}`, dispatchStatus: "completed", platformDeliveryPayableId: null,
-      platformDeliveryPayableStatus: null, closedAt: at,
-    };
-    const env = new Proxy(bindings, {
-      get: (target, property, receiver) => {
-        if (property === "OPS_ARCHIVE_URL") return "https://archive.example.test";
-        if (property === "ARCHIVE_INTERNAL_TOKEN") return "contribution-token";
-        if (property === "ARCHIVE_SERVICE") return {
-          fetch: async (input: Request | URL, init?: RequestInit) => {
-            seen = new URL(input instanceof Request ? input.url : input);
-            token = input instanceof Request ? input.headers.get("x-archive-internal") : new Headers(init?.headers).get("x-archive-internal");
-            return Response.json({ carts: [], sales: [], runs: [], runnerContributions: [contribution, { ...contribution, runId: `run:other:${suffix}`, poolId: "pool:other" }] });
-          },
-        } as Fetcher;
-        return Reflect.get(target, property, receiver);
-      },
-    }) as Env;
-    expect((await request(opsApp("viewer"), "/ops/api/runner-contributions", { env })).status).toBe(400);
-    const response = await request(opsApp("viewer"), `/ops/api/runner-contributions?runnerId=${encodeURIComponent(`runner:${suffix}`)}&poolId=${encodeURIComponent(`pool:${suffix}`)}`, { env });
-    expect(response.status).toBe(200);
-    expect(await readJson(response)).toEqual({ items: [contribution], total: 1 });
-    expect(seen.pathname).toBe("/participant/history");
-    expect(seen.searchParams.get("role")).toBe("runner");
-    expect(token).toBe("contribution-token");
   });
 });

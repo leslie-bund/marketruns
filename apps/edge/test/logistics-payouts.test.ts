@@ -183,13 +183,15 @@ describe("canonical fulfillment Runner leg Settlement", () => {
     expect(ledger.every((entry) => (entry.debitKobo > 0) !== (entry.creditKobo > 0))).toBe(true);
   });
 
-  it("keeps pool and gig recipients distinct and excludes manual finance types", () => {
+  it("keeps pool and gig recipients distinct and settles fixed Second-Mile trips", () => {
     const pool = buildRunnerLegSettlement(assignment());
     const gig = buildRunnerLegSettlement(assignment({ runnerChannel: "gig", recipient: recipient("gig") }));
+    const secondMile = buildRunnerLegSettlement(assignment({ leg: "second-mile", acceptedRunnerPayableKobo: 7_500 }));
     expect(pool.recipientSnapshot).toMatchObject({ kind: "pool", poolId: "pool:lagos" });
     expect(pool.recipientId).toBe("pool:lagos");
     expect(gig.recipientSnapshot).toMatchObject({ kind: "participant", runnerId: "runner:1" });
-    expect(() => buildRunnerLegSettlement(assignment({ leg: "second-mile" } as CompletedRunnerAssignment))).toThrow("Only First/Last-Mile");
+    expect(secondMile.outcome.runnerKobo).toBe(7_500);
+    expect(secondMile.providerLeg.memo).toBe("Second-Mile Runner Trip same-day settlement");
   });
 });
 

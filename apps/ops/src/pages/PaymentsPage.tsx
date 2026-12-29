@@ -2,7 +2,6 @@ import { useState } from "react";
 import { AlertTriangle, ArrowRight, CheckCircle2, CreditCard, Landmark, RefreshCcw, RotateCcw, WalletCards } from "lucide-react";
 import ConfirmDialog from "../components/ConfirmDialog";
 import RefundResolutionDialog from "../components/RefundResolutionDialog";
-import PlatformPayablesPanel from "../components/PlatformPayablesPanel";
 import { ActionNotice, CopyValue, DetailGrid, DetailRow, EmptyState, ErrorState, LoadingState, PageHeader, Pager, RefreshButton, SearchField, StatusBadge, TabList } from "../components/ops";
 import { dateTime, includesQuery, money, relativeTime, titleCase } from "../lib/format";
 import { executeRecoveryAction, replayDispatch, syncDispatch } from "../lib/ops-api";
@@ -10,15 +9,14 @@ import { useOpsUser } from "../lib/ops-context";
 import { usePagedResource } from "../hooks/use-resource";
 import type { PaymentDispatch, PaymentHold, PaymentRefund, RecoveryAction, RecoveryItem } from "../lib/types";
 
-type PaymentTab = "dispatches" | "holds" | "refunds" | "payables" | "recovery";
+type PaymentTab = "dispatches" | "holds" | "refunds" | "recovery";
 
 export default function PaymentsPage() {
-  const user = useOpsUser();
   const [tab, setTab] = useState<PaymentTab>("dispatches");
   return <div className="page-stack">
     <PageHeader title="Payments" />
-    <TabList label="Payment workflows" value={tab} onChange={(value) => setTab(value as PaymentTab)} tabs={[{ id: "dispatches", label: "Dispatches" }, { id: "holds", label: "Buyer holds" }, { id: "refunds", label: "Refunds" }, { id: "payables", label: "Delivery payables" }, { id: "recovery", label: "Recovery queue" }]} />
-    {tab === "dispatches" && <DispatchPanel />}{tab === "holds" && <HoldsPanel />}{tab === "refunds" && <RefundsPanel />}{tab === "payables" && <PlatformPayablesPanel isAdmin={user.role === "admin"} />}{tab === "recovery" && <RecoveryPanel />}
+    <TabList label="Payment workflows" value={tab} onChange={(value) => setTab(value as PaymentTab)} tabs={[{ id: "dispatches", label: "Dispatches" }, { id: "holds", label: "Buyer holds" }, { id: "refunds", label: "Refunds" }, { id: "recovery", label: "Recovery queue" }]} />
+    {tab === "dispatches" && <DispatchPanel />}{tab === "holds" && <HoldsPanel />}{tab === "refunds" && <RefundsPanel />}{tab === "recovery" && <RecoveryPanel />}
   </div>;
 }
 

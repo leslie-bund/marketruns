@@ -9,13 +9,11 @@ import {
   type RehearsalPointState,
   type RehearsalProvisioningRequest,
   type RehearsalProvisioningSnapshot,
-  type RehearsalRouteState,
 } from "../src/logistics/provisioning.js";
 import {
   PostgresLogisticsRepository,
   type LogisticsRepository,
   type PointWrite,
-  type RouteWrite,
 } from "../src/logistics/repository.js";
 import {
   LogisticsPointWriteSchema,
@@ -50,23 +48,18 @@ function point(id: string, kind: RehearsalPointState["kind"], marketIds: readonl
   };
 }
 
-function route(overrides: Partial<RehearsalRouteState> = {}): RehearsalRouteState {
-  return {
-    id: "route:second-mile",
-    version: 3,
-    leg: "second-mile",
-    originPointId: SORTATION,
-    destinationPointId: CONSOLIDATION,
-    active: true,
-    ...overrides,
-  };
-}
-
 function snapshot(): RehearsalProvisioningSnapshot {
   return {
     markets: MARKETS.map((id) => ({ id, active: true })),
     points: [point(SORTATION, "sortation"), point(CONSOLIDATION, "consolidation")],
-    routes: [route()],
+    routeRestrictions: [],
+    palletPolicies: MARKETS.map((marketId) => ({
+      marketId,
+      maxWeightKg: 500,
+      maxVolumeCm3: 100_000,
+      maxCartCount: null,
+      maxBagCount: null,
+    })),
   };
 }
 
@@ -84,25 +77,6 @@ function pointWrite(id: string, kind: PointWrite["kind"], marketIds: string[] = 
     verifiedAt: NOW - 60_000,
     verificationDueAt: NOW + 60 * 60_000,
     marketIds,
-  };
-}
-
-function routeWrite(): RouteWrite {
-  return {
-    id: "route:second-mile",
-    version: 3,
-    leg: "second-mile",
-    originPointId: SORTATION,
-    destinationPointId: CONSOLIDATION,
-    geometry: { type: "LineString", coordinates: [[3.39, 6.45], [3.4, 6.46]] },
-    distanceMeters: 10_000,
-    durationMs: 600_000,
-    stops: [
-      { id: "stop:sortation", sequence: 1, kind: "sortation", pointId: SORTATION, location: { latitude: 6.45, longitude: 3.39 } },
-      { id: "stop:consolidation", sequence: 2, kind: "consolidation", pointId: CONSOLIDATION, location: { latitude: 6.46, longitude: 3.4 } },
-    ],
-    active: true,
-    marketIds: [...MARKETS],
   };
 }
 
@@ -126,29 +100,6 @@ function pointRow(id: string, kind: string, marketIds: string[]) {
   };
 }
 
-function routeRow(): Record<string, unknown> {
-  const value = routeWrite();
-  return {
-    id: value.id,
-    version: value.version,
-    leg: value.leg,
-    origin_point_id: SORTATION,
-    destination_point_id: CONSOLIDATION,
-    origin_name: SORTATION,
-    origin_latitude: 6.45,
-    origin_longitude: 3.39,
-    destination_name: CONSOLIDATION,
-    destination_latitude: 6.46,
-    destination_longitude: 3.4,
-    geometry: value.geometry,
-    distance_meters: value.distanceMeters,
-    duration_ms: value.durationMs,
-    stops: value.stops,
-    active: true,
-    market_ids: [...MARKETS],
-  };
-}
-
 function expectFailure(result: ReturnType<typeof evaluateRehearsalProvisioning>, code: string) {
   expect(result.ready).toBe(false);
   expect(result.failureCodes).toContain(code);
@@ -162,7 +113,11 @@ describe("two-Market rehearsal provisioning checklist", () => {
     expect(result.failureCodes).toEqual([]);
     expect(result.marketIds).toEqual(MARKETS);
     expect(result.consolidationPointIds).toEqual([CONSOLIDATION]);
-    expect(result.routeVersions).toEqual([{ routeId: "route:second-mile", version: 3, consolidationPointId: CONSOLIDATION }]);
+    expect(result.routeVersions).toEqual(MARKETS.map((marketId) => ({
+      routeId: `derived:rehearsal:${marketId}:${SORTATION}:${CONSOLIDATION}`,
+      version: 1,
+      consolidationPointId: CONSOLIDATION,
+    })));
     expect(result.checks.every((candidate) => candidate.status === "pass")).toBe(true);
   });
 
@@ -177,7 +132,6 @@ describe("two-Market rehearsal provisioning checklist", () => {
   it("fails explicitly when the expected shared Sortation Point does not exist", () => {
     const state = snapshot();
     state.points = [state.points[1]!];
-    state.routes = [];
     expectFailure(evaluateRehearsalProvisioning(request(), state), "missing-sortation");
   });
 
@@ -199,14 +153,13 @@ describe("two-Market rehearsal provisioning checklist", () => {
     expectFailure(evaluateRehearsalProvisioning(request(), state), "missing-consolidation");
   });
 
-  it("fails explicitly when the required active Second-Mile Route version is absent", () => {
+  it("fails explicitly for a restricted derived path or missing Pallet policy", () => {
     const state = snapshot();
-    state.routes = [];
+    state.routeRestrictions.push({ originPointId: SORTATION, destinationPointId: CONSOLIDATION });
     expectFailure(evaluateRehearsalProvisioning(request(), state), "missing-route");
-    state.routes = [route({ active: false })];
-    expectFailure(evaluateRehearsalProvisioning(request(), state), "missing-route");
-    state.routes = [route({ version: 0 })];
-    expectFailure(evaluateRehearsalProvisioning(request(), state), "missing-route");
+    const missingPolicy = snapshot();
+    missingPolicy.palletPolicies.pop();
+    expectFailure(evaluateRehearsalProvisioning(request(), missingPolicy), "missing-pallet-policy");
   });
 
   it("requires both Markets to exist and be active", () => {
@@ -226,88 +179,56 @@ describe("two-Market rehearsal provisioning checklist", () => {
           pointRow(SORTATION, "sortation", [...MARKETS]),
           pointRow(CONSOLIDATION, "consolidation", [...MARKETS]),
         ];
-        if (text.includes("FROM logistics_routes")) return [{
-          id: "route:second-mile",
-          version: 3,
-          leg: "second-mile",
-          origin_point_id: SORTATION,
-          destination_point_id: CONSOLIDATION,
-          active: true,
-        }];
+        if (text.includes("FROM logistics_route_restrictions")) return [];
+        if (text.includes("FROM market_pallet_policies")) return MARKETS.map((marketId) => ({
+          market_id: marketId,
+          max_weight_kg: 500,
+          max_volume_cm3: 100_000,
+          max_cart_count: null,
+          max_bag_count: null,
+        }));
         throw new Error(`Unexpected query: ${text}`);
       },
     } as unknown as LogisticsDatabase;
 
     const result = await readRehearsalProvisioningChecklist(db, request());
     expect(result.ready).toBe(true);
-    expect(queries).toHaveLength(3);
+    expect(queries).toHaveLength(4);
     expect(queries.every((query) => query.startsWith("SELECT"))).toBe(true);
     expect(queries[1]).toContain("LEFT JOIN logistics_market_points");
   });
 });
 
-describe("per-Market graph path readiness", () => {
+describe("per-Market derived path readiness", () => {
   const SORT_A = "point:sort-a";
   const SORT_B = "point:sort-b";
 
   function separateSnapshot(): RehearsalProvisioningSnapshot {
     return {
-      markets: MARKETS.map((id) => ({ id, active: true })),
+      ...snapshot(),
       points: [
         point(SORT_A, "sortation", ["market:a"]),
         point(SORT_B, "sortation", ["market:b"]),
         point(CONSOLIDATION, "consolidation"),
       ],
-      routes: [
-        route({ id: "route:a:final", originPointId: SORT_A, destinationPointId: CONSOLIDATION }),
-        route({ id: "route:b:a", originPointId: SORT_B, destinationPointId: SORT_A }),
-      ],
     };
   }
 
-  it("accepts direct A and multi-hop B without requiring shared sortation", () => {
+  it("derives direct paths without requiring shared sortation or stored routes", () => {
     const result = evaluateRehearsalProvisioning({ marketIds: MARKETS, sortationPointIds: [SORT_A, SORT_B], now: NOW }, separateSnapshot());
     expect(result.ready).toBe(true);
-    expect(result.expectedSharedSortationPointId).toBeNull();
-    expect(result.pathPlans).toEqual([
-      expect.objectContaining({ marketId: "market:a", sortationPointId: SORT_A, edgeIds: [`first-mile:market:a:${SORT_A}`, "route:a:final"] }),
-      expect.objectContaining({
-        marketId: "market:b",
-        sortationPointId: SORT_B,
-        pointIds: ["market:b", SORT_B, SORT_A, CONSOLIDATION],
-        edgeIds: [`first-mile:market:b:${SORT_B}`, "route:b:a", "route:a:final"],
-        routeVersions: [{ routeId: "route:b:a", version: 3 }, { routeId: "route:a:final", version: 3 }],
-      }),
+    expect(result.pathPlans).toMatchObject([
+      { marketId: "market:a", sortationPointId: SORT_A, pointIds: ["market:a", SORT_A, CONSOLIDATION] },
+      { marketId: "market:b", sortationPointId: SORT_B, pointIds: ["market:b", SORT_B, CONSOLIDATION] },
     ]);
   });
 
-  it("rejects nonoperational, over-capacity, cyclic, and hop-limited paths with reasons", () => {
-    const nonoperational = separateSnapshot();
-    nonoperational.points[0] = { ...nonoperational.points[0]!, operationalState: "paused" };
-    const nonoperationalResult = evaluateRehearsalProvisioning({ marketIds: MARKETS, sortationPointIds: [SORT_A, SORT_B], now: NOW }, nonoperational);
-    expectFailure(nonoperationalResult, "no-feasible-path");
-    expect(nonoperationalResult.pathPlans[1]?.reasons).toContainEqual({ code: "point-not-operational", pointId: SORT_A });
-
-    const capacity = separateSnapshot();
-    capacity.points[0] = { ...capacity.points[0]!, bagCapacity: 0 };
-    const capacityResult = evaluateRehearsalProvisioning({ marketIds: MARKETS, sortationPointIds: [SORT_A, SORT_B], now: NOW }, capacity);
-    expect(capacityResult.pathPlans[1]?.reasons).toContainEqual({ code: "point-over-capacity", pointId: SORT_A });
-
-    const cycle = separateSnapshot();
-    cycle.routes = [route({ originPointId: SORT_A, destinationPointId: SORT_B }), route({ id: "route:b:a", originPointId: SORT_B, destinationPointId: SORT_A })];
-    expectFailure(evaluateRehearsalProvisioning({ marketIds: MARKETS, sortationPointIds: [SORT_A, SORT_B], now: NOW }, cycle), "no-feasible-path");
-
-    const hops = separateSnapshot();
-    hops.points.push(...[1, 2, 3, 4].map((sequence) => point(`point:hop-${sequence}`, "sortation", [])));
-    hops.routes = [
-      route({ id: "route:b:1", originPointId: SORT_B, destinationPointId: "point:hop-1" }),
-      ...[1, 2, 3].map((sequence) => route({ id: `route:${sequence}:${sequence + 1}`, originPointId: `point:hop-${sequence}`, destinationPointId: `point:hop-${sequence + 1}` })),
-      route({ id: "route:4:a", originPointId: "point:hop-4", destinationPointId: SORT_A }),
-      route({ id: "route:a:final", originPointId: SORT_A, destinationPointId: CONSOLIDATION }),
-    ];
-    const hopResult = evaluateRehearsalProvisioning({ marketIds: MARKETS, sortationPointIds: [SORT_A, SORT_B], now: NOW }, hops);
-    expect(hopResult.pathPlans[1]?.status).toBe("no-path");
-    expect(hopResult.pathPlans[1]?.reasons).toContainEqual(expect.objectContaining({ code: "hop-limit-exceeded" }));
+  it("rejects a restricted derived path", () => {
+    const state = separateSnapshot();
+    state.routeRestrictions.push({ originPointId: SORT_B, destinationPointId: CONSOLIDATION });
+    const result = evaluateRehearsalProvisioning({ marketIds: MARKETS, sortationPointIds: [SORT_A, SORT_B], now: NOW }, state);
+    expectFailure(result, "missing-route");
+    expect(result.pathPlans[1]?.reasons).toContainEqual({ code: "route-restricted", pointId: SORT_B });
   });
 });
 
@@ -354,45 +275,6 @@ describe("explicit Market mapping persistence", () => {
     );
   });
 
-  it("persists and lists a Second-Mile Route serving both endpoint mappings", async () => {
-    const queries: string[] = [];
-    const tx = {
-      execute: async (query: SQL) => {
-        const text = sqlText(query);
-        queries.push(text);
-        if (text.includes("SELECT p.id, COALESCE")) return [
-          { id: SORTATION, market_ids: [...MARKETS] },
-          { id: CONSOLIDATION, market_ids: [...MARKETS] },
-        ];
-        if (text.includes("SELECT id, operational_state, verification, verification_due_at")) return [
-          { id: SORTATION, operational_state: "active", verification: "verified", verification_due_at: new Date(NOW + 60_000) },
-          { id: CONSOLIDATION, operational_state: "active", verification: "verified", verification_due_at: new Date(NOW + 60_000) },
-        ];
-        if (text.includes("SELECT r.*")) return [routeRow()];
-        return [];
-      },
-    };
-    const db = {
-      transaction: async <T>(callback: (executor: typeof tx) => Promise<T>) => callback(tx),
-      execute: async (query: SQL) => {
-        const text = sqlText(query);
-        queries.push(text);
-        if (text.includes("FROM fulfillment_plans")) return [];
-        if (text.includes("FROM logistics_routes")) return [routeRow()];
-        return [];
-      },
-    } as unknown as LogisticsDatabase;
-    const repository = new PostgresLogisticsRepository(db);
-
-    const saved = await repository.saveRoute({ kind: "ops", id: "ops:admin" }, routeWrite(), NOW);
-    expect(saved).toMatchObject({ routeId: "route:second-mile", version: 3, marketIds: MARKETS });
-    expect(queries.some((query) => query.includes("INSERT INTO logistics_routes"))).toBe(true);
-    const listed = await repository.listRoutes(NOW);
-    expect(listed).toHaveLength(1);
-    expect(listed[0]).toMatchObject({ routeId: "route:second-mile", marketIds: MARKETS });
-    expect(queries.some((query) => query.includes("FROM logistics_market_points mapping WHERE mapping.point_id = origin.id"))).toBe(true);
-  });
-
   it("keeps single-Market legacy writes and primary-market read fallback valid", async () => {
     const parsed = LogisticsPointWriteSchema.parse(pointWrite("point:legacy", "sortation", ["market:a"]));
     expect(parsed.marketIds).toEqual(["market:a"]);
@@ -415,91 +297,76 @@ describe("explicit Market mapping persistence", () => {
 });
 
 describe("admin rehearsal fixture service", () => {
-  it("uses only the authorized savePoint/saveRoute methods and then evaluates the gate", async () => {
+  const policies = () => MARKETS.map((marketId) => ({
+    marketId,
+    maxWeightKg: 500,
+    maxVolumeCm3: 100_000,
+    maxCartCount: null,
+    maxBagCount: null,
+  })) as [{ marketId: string; maxWeightKg: number; maxVolumeCm3: number; maxCartCount: null; maxBagCount: null }, { marketId: string; maxWeightKg: number; maxVolumeCm3: number; maxCartCount: null; maxBagCount: null }];
+
+  it("saves Points and Pallet policies without route configuration", async () => {
     const savePoint = vi.fn(async (_actor: unknown, value: PointWrite) => ({ id: value.id, marketIds: value.marketIds }));
-    const saveRoute = vi.fn(async (_actor: unknown, value: RouteWrite) => ({ id: value.id, marketIds: value.marketIds }));
+    const saveMarketPalletPolicy = vi.fn(async (_actor: unknown, value: { marketId: string }) => value);
     const rehearsalProvisioning = vi.fn(async (_input: RehearsalProvisioningRequest) => evaluateRehearsalProvisioning(request(), snapshot()));
-    const repository = { savePoint, saveRoute, rehearsalProvisioning } as unknown as LogisticsRepository;
+    const repository = { savePoint, saveMarketPalletPolicy, rehearsalProvisioning } as unknown as LogisticsRepository;
     const service = new LogisticsService({ repository, now: () => NOW });
-    const command = RehearsalFixtureCommandSchema.parse({
+    const result = await service.provisionRehearsalFixture("ops:admin", {
       marketIds: MARKETS,
       expectedSharedSortationPointId: SORTATION,
       sharedSortationPoint: pointWrite(SORTATION, "sortation"),
       consolidationPoint: pointWrite(CONSOLIDATION, "consolidation"),
-      secondMileRoute: routeWrite(),
+      palletPolicies: policies(),
     });
-
-    const result = await service.provisionRehearsalFixture("ops:admin", command);
     expect(savePoint).toHaveBeenCalledTimes(2);
-    expect(savePoint.mock.calls.map((call) => call[0])).toEqual([
-      { kind: "ops", id: "ops:admin" },
-      { kind: "ops", id: "ops:admin" },
-    ]);
-    expect(saveRoute).toHaveBeenCalledOnce();
-    expect(saveRoute.mock.calls[0]?.[0]).toEqual({ kind: "ops", id: "ops:admin" });
-    expect(rehearsalProvisioning).toHaveBeenCalledWith(request());
+    expect(saveMarketPalletPolicy).toHaveBeenCalledTimes(2);
     expect(result.provisioning.ready).toBe(true);
   });
 
-  it("supports explicit separate Sortation Points and a transfer Route without hidden defaults", async () => {
-    const sortA = pointWrite("point:separate-a", "sortation", ["market:a"]);
-    const sortB = pointWrite("point:separate-b", "sortation", ["market:b"]);
-    const consolidation = pointWrite(CONSOLIDATION, "consolidation");
-    const transfer = { ...routeWrite(), id: "route:transfer", originPointId: sortB.id, destinationPointId: sortA.id };
-    const direct = { ...routeWrite(), id: "route:direct", originPointId: sortA.id, destinationPointId: consolidation.id };
+  it("supports separate Sortation Points without route writes", async () => {
+    const sortA = pointWrite("point:sort-a", "sortation", ["market:a"]);
+    const sortB = pointWrite("point:sort-b", "sortation", ["market:b"]);
     const savePoint = vi.fn(async (_actor: unknown, value: PointWrite) => value);
-    const saveRoute = vi.fn(async (_actor: unknown, value: RouteWrite) => value);
-    const state: RehearsalProvisioningSnapshot = {
-      markets: MARKETS.map((id) => ({ id, active: true })),
-      points: [
-        point(sortA.id, "sortation", ["market:a"]),
-        point(sortB.id, "sortation", ["market:b"]),
-        point(consolidation.id, "consolidation"),
-      ],
-      routes: [transfer, direct].map((value) => route({
-        id: value.id,
-        originPointId: value.originPointId,
-        destinationPointId: value.destinationPointId,
-      })),
-    };
-    const rehearsalProvisioning = vi.fn(async (input: RehearsalProvisioningRequest) => evaluateRehearsalProvisioning(input, state));
+    const saveMarketPalletPolicy = vi.fn(async (_actor: unknown, value: { marketId: string }) => value);
+    const rehearsalProvisioning = vi.fn(async () => evaluateRehearsalProvisioning(
+      { marketIds: MARKETS, sortationPointIds: [sortA.id, sortB.id], now: NOW },
+      {
+        ...snapshot(),
+        points: [sortA, sortB, pointWrite(CONSOLIDATION, "consolidation")],
+      },
+    ));
     const service = new LogisticsService({
-      repository: { savePoint, saveRoute, rehearsalProvisioning } as unknown as LogisticsRepository,
+      repository: { savePoint, saveMarketPalletPolicy, rehearsalProvisioning } as unknown as LogisticsRepository,
       now: () => NOW,
     });
-
     const result = await service.provisionRehearsalFixture("ops:admin", {
       marketIds: MARKETS,
       sortationPointIds: [sortA.id, sortB.id],
       sortationPoints: [sortA, sortB],
-      consolidationPoint: consolidation,
-      secondMileRoutes: [transfer, direct],
+      consolidationPoint: pointWrite(CONSOLIDATION, "consolidation"),
+      palletPolicies: policies(),
     });
     expect(savePoint).toHaveBeenCalledTimes(3);
-    expect(saveRoute).toHaveBeenCalledTimes(2);
+    expect(saveMarketPalletPolicy).toHaveBeenCalledTimes(2);
     expect(result.sortationPoints.map((point) => point.id)).toEqual([sortA.id, sortB.id]);
-    expect(result.secondMileRoutes.map((route) => route.id)).toEqual([transfer.id, direct.id]);
-    expect(result.provisioning.pathPlans[1]).toMatchObject({
-      marketId: "market:b",
-      pointIds: ["market:b", sortB.id, sortA.id, consolidation.id],
-    });
-    expect(result.provisioning.ready).toBe(true);
   });
 
-  it("rejects a fixture route that does not join the explicit shared Points before writing", async () => {
+  it("rejects mismatched Pallet policies before writes", async () => {
     const savePoint = vi.fn();
-    const saveRoute = vi.fn();
-    const repository = { savePoint, saveRoute } as unknown as LogisticsRepository;
+    const saveMarketPalletPolicy = vi.fn();
+    const repository = { savePoint, saveMarketPalletPolicy } as unknown as LogisticsRepository;
     const service = new LogisticsService({ repository, now: () => NOW });
+    const invalid = policies();
+    invalid[1].marketId = "market:other";
     await expect(service.provisionRehearsalFixture("ops:admin", {
       marketIds: MARKETS,
       expectedSharedSortationPointId: SORTATION,
       sharedSortationPoint: pointWrite(SORTATION, "sortation"),
       consolidationPoint: pointWrite(CONSOLIDATION, "consolidation"),
-      secondMileRoute: { ...routeWrite(), destinationPointId: "point:other" },
+      palletPolicies: invalid,
     })).rejects.toThrow();
     expect(savePoint).not.toHaveBeenCalled();
-    expect(saveRoute).not.toHaveBeenCalled();
+    expect(saveMarketPalletPolicy).not.toHaveBeenCalled();
   });
 });
 

@@ -81,7 +81,7 @@ export const RouteGeometrySchema = z.object({
 });
 export type RouteGeometry = z.infer<typeof RouteGeometrySchema>;
 
-export const LogisticsRouteStopSchema = z.object({
+const LogisticsRouteStopBaseSchema = z.object({
   id: IdSchema,
   sequence: z.number().int().positive(),
   kind: z.enum(["pickup", "sortation", "consolidation", "delivery", "collection"]),
@@ -89,6 +89,21 @@ export const LogisticsRouteStopSchema = z.object({
   deliveryGroupId: IdSchema.optional(),
   location: FulfillmentGeoPointSchema,
   instructions: z.string().trim().min(1).max(2000).optional(),
+});
+export const PalletStopManifestSchema = z.object({
+  loadPalletIds: z.array(IdSchema),
+  unloadPalletIds: z.array(IdSchema),
+  throughPalletIds: z.array(IdSchema),
+}).superRefine((manifest, context) => {
+  const ids = [...manifest.loadPalletIds, ...manifest.unloadPalletIds, ...manifest.throughPalletIds];
+  if (new Set(ids).size !== ids.length) {
+    context.addIssue({ code: z.ZodIssueCode.custom, message: "Pallet stop actions must be disjoint" });
+  }
+});
+export type PalletStopManifest = z.infer<typeof PalletStopManifestSchema>;
+
+export const LogisticsRouteStopSchema = LogisticsRouteStopBaseSchema.extend({
+  manifest: PalletStopManifestSchema.optional(),
 });
 export type LogisticsRouteStop = z.infer<typeof LogisticsRouteStopSchema>;
 
@@ -122,6 +137,28 @@ export const LogisticsNetworkPointSchema = z.object({
 });
 export type LogisticsNetworkPoint = z.infer<typeof LogisticsNetworkPointSchema>;
 
+export const RouteRestrictionSchema = z.object({
+  id: IdSchema,
+  originPointId: IdSchema,
+  destinationPointId: IdSchema,
+  reason: z.string().trim().min(1).max(2000),
+  active: z.boolean(),
+  effectiveFrom: TimestampSchema,
+  effectiveTo: TimestampSchema.nullable(),
+}).refine((restriction) => restriction.originPointId !== restriction.destinationPointId, {
+  message: "Route Restriction endpoints must differ",
+});
+export type RouteRestriction = z.infer<typeof RouteRestrictionSchema>;
+
+export const MarketPalletPolicySchema = z.object({
+  marketId: IdSchema,
+  maxWeightKg: z.number().finite().positive(),
+  maxVolumeCm3: z.number().finite().positive(),
+  maxCartCount: z.number().int().positive().nullable(),
+  maxBagCount: z.number().int().positive().nullable(),
+});
+export type MarketPalletPolicy = z.infer<typeof MarketPalletPolicySchema>;
+
 export const DeliveryModeSchema = z.enum(["collection", "home"]);
 export type DeliveryMode = z.infer<typeof DeliveryModeSchema>;
 
@@ -130,6 +167,7 @@ export const DeliveryDestinationSchema = z.object({
   address: z.string().trim().min(1).max(1000),
   plusCode: z.string().trim().min(1).max(100).optional(),
   collectionPointId: IdSchema.optional(),
+  sortationPointId: IdSchema.optional(),
   instructions: z.string().trim().min(1).max(2000).optional(),
 }).superRefine((destination, context) => {
   if (destination.mode === "collection" && destination.collectionPointId === undefined) {
@@ -180,6 +218,10 @@ export const SecondMileLoadSchema = z.object({
   consolidationPointId: IdSchema,
   cartIds: z.array(IdSchema).min(1),
   status: z.enum(["building", "sealed", "in-transit", "received"]),
+  marketId: IdSchema.optional(),
+  volumeCapacityCm3: z.number().finite().positive().nullable().optional(),
+  readyAt: TimestampSchema.nullable().optional(),
+  offerTrigger: z.enum(["manual", "pallet-ready", "market-close"]).optional(),
 }).refine((load) => new Set(load.cartIds).size === load.cartIds.length, {
   message: "second-mile load cannot contain the same whole Cart twice",
 });
@@ -191,11 +233,15 @@ export const FulfillmentTripSchema = z.object({
   leg: RunnerLegSchema,
   proposedRoute: LogisticsRouteSchema,
   secondMileLoadId: IdSchema.optional(),
+  executionPlanId: IdSchema.optional(),
+  executionPlanVersion: z.number().int().positive().optional(),
+  offerTrigger: z.enum(["manual", "pallet-ready", "market-close"]).optional(),
+  fixedRunnerPayableKobo: FulfillmentKoboSchema.optional(),
   assignmentId: IdSchema.optional(),
   status: z.enum(["proposed", "dispatching", "assigned", "in-progress", "completed", "cancelled"]),
 }).superRefine((trip, context) => {
   if ((trip.leg === "second-mile") !== (trip.secondMileLoadId !== undefined)) {
-    context.addIssue({ code: z.ZodIssueCode.custom, message: "second-mile Trips require exactly one logical Pallet/load" });
+    context.addIssue({ code: z.ZodIssueCode.custom, message: "second-mile Trips require an anchor Pallet/load; additional Pallets use stop manifests" });
   }
   if (trip.proposedRoute.leg !== trip.leg) {
     context.addIssue({ code: z.ZodIssueCode.custom, message: "Trip and proposed route legs must match" });
@@ -228,6 +274,9 @@ const RunnerContractBase = {
   runnerId: IdSchema,
   channel: RunnerChannelSchema,
   active: z.boolean(),
+  version: z.number().int().positive().optional(),
+  effectiveFrom: TimestampSchema.optional(),
+  effectiveTo: TimestampSchema.nullable().optional(),
 };
 
 export const FirstMileRunnerContractSchema = z.object({
@@ -242,6 +291,7 @@ export const SecondMileRunnerContractSchema = z.object({
   leg: z.literal("second-mile"),
   rate: RunnerWeightDistanceRateSchema,
   weightCapacityKg: z.number().finite().positive(),
+  volumeCapacityCm3: z.number().finite().positive(),
 });
 export type SecondMileRunnerContract = z.infer<typeof SecondMileRunnerContractSchema>;
 
@@ -284,9 +334,16 @@ export const RouteAwareRunnerOfferSchema = z.object({
   runnerChannel: RunnerChannelSchema,
   channelPreference: RunnerChannelPreferenceSchema,
   route: LogisticsRouteSchema,
+  fixedRunnerPayableKobo: FulfillmentKoboSchema.optional(),
+  payableSnapshot: z.object({
+    contractIds: z.array(IdSchema).min(1),
+    normalizedAverageRate: z.number().finite().nonnegative(),
+    distanceMeters: z.number().finite().nonnegative(),
+    durationMs: z.number().finite().nonnegative(),
+  }).optional(),
   offeredAt: TimestampSchema,
   expiresAt: TimestampSchema,
-  status: z.enum(["open", "accepted", "expired", "rejected"]),
+  status: z.enum(["open", "accepted", "expired", "rejected", "withdrawn"]),
 }).refine((offer) => offer.expiresAt > offer.offeredAt, { message: "offer expiry must follow offer creation" });
 export type RouteAwareRunnerOffer = z.infer<typeof RouteAwareRunnerOfferSchema>;
 
@@ -369,7 +426,11 @@ export const BuyerFulfillmentStatusSchema = z.object({
   status: BuyerFulfillmentStatusValueSchema,
   destination: BuyerSafeDestinationSchema,
   charges: BuyerFulfillmentChargesSchema,
+  etaRange: z.object({ earliestAt: TimestampSchema, latestAt: TimestampSchema }).refine((range) => range.latestAt >= range.earliestAt).nullable().optional(),
   instructions: z.string().trim().min(1).max(2000).optional(),
+  collectionAvailableFrom: TimestampSchema.nullable().optional(),
+  prepaidStorageEndsAt: TimestampSchema.nullable().optional(),
+  actionRequired: z.enum(["none", "collect", "pay-demurrage", "await-triage"]).optional(),
   updatedAt: TimestampSchema,
 }).strict();
 export type BuyerFulfillmentStatus = z.infer<typeof BuyerFulfillmentStatusSchema>;

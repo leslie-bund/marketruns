@@ -28,10 +28,10 @@ describe("Second-Mile load sealing UI", () => {
     expect(page).not.toContain("sealedAt:");
   });
 
-  it("hands actuals to manual finance without Dispatch or buyer repricing controls", () => {
+  it("uses the fixed whole-trip payable for same-day payment without buyer repricing controls", () => {
     const page = read("app/(operator)/loads/page.tsx");
-    expect(page).toContain("Ops → Logistics → Manual finance");
-    expect(page).toContain("No automatic Dispatch or buyer reprice");
+    expect(page).toContain("fixed whole-trip payable enters same-day Dispatch");
+    expect(page).toContain("without changing the buyer quote or accepted Runner payable");
     expect(page).not.toContain("/dispatches");
     expect(page).not.toContain("top-up");
     expect(read("components/operator-shell.tsx")).toContain('href: "/loads"');

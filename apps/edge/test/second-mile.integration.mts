@@ -59,6 +59,7 @@ async function cleanup() {
   await client`DELETE FROM custody_events WHERE id LIKE ${PREFIX + "-event-%"}`;
   await client`DELETE FROM custody_challenges WHERE id LIKE ${PREFIX + "-challenge-%"} OR id = ANY(${challengeIds})`;
   await client`DELETE FROM fulfillment_outbox WHERE id LIKE ${PREFIX + "-%"} OR aggregate_id LIKE ${PREFIX + "-%"} OR aggregate_id = ${load} OR aggregate_id = ${trip}`;
+  await client`DELETE FROM manual_payout_worksheets WHERE trip_id = ${trip}`;
   await client`DELETE FROM dispatch_assignments WHERE trip_id = ${trip}`;
   await client`DELETE FROM dispatch_offers WHERE trip_id = ${trip}`;
   await client`DELETE FROM fulfillment_trip_stops WHERE trip_id = ${trip}`;
@@ -114,7 +115,7 @@ beforeEach(async () => {
     await client`INSERT INTO fulfillment_carts (cart_id,delivery_group_id,market_id,buyer_id,payment_status,preparation_status,bag_count,declared_bag_volume_cm3,paid_at,ready_at,created_at,updated_at) VALUES (${carts[index]},${group},${market},${PREFIX + "-buyer"},'paid','being-prepared',${bagCount},${bagCount*1000},${iso(NOW-15000)},NULL,${iso(NOW-15000)},${iso(NOW-15000)})`;
     await client`INSERT INTO fulfillment_product_packaging (product_id,cart_id,bag_category_id,bag_category_version,bag_count,length_cm,width_cm,height_cm,max_weight_kg,reference_weight_kg,svg_ref,accepted_at) VALUES (${products[index]},${carts[index]},${PREFIX + "-bag"},1,${bagCount},10,10,10,20,5,'bag.svg',${iso(NOW-15000)})`;
   }
-  await client`INSERT INTO second_mile_loads (id,pallet_id,sortation_point_id,consolidation_point_id,status,weight_capacity_kg,declared_bag_count,created_at) VALUES (${load},${pallet},${sortation},${consolidation},'building',20,3,${iso(NOW-10000)})`;
+  await client`INSERT INTO second_mile_loads (id,pallet_id,sortation_point_id,consolidation_point_id,status,weight_capacity_kg,volume_capacity_cm3,declared_bag_count,created_at) VALUES (${load},${pallet},${sortation},${consolidation},'building',20,100000,3,${iso(NOW-10000)})`;
   for (let index = 0; index < carts.length; index += 1) {
     await client`INSERT INTO second_mile_load_carts (load_id,cart_id,sequence,added_at) VALUES (${load},${carts[index]},${index+1},${iso(NOW-10000)})`;
     const actualWeightKg = index === 0 ? 8 : 4.5;
@@ -132,8 +133,10 @@ beforeEach(async () => {
   for (const stop of routeStops) {
     await client`INSERT INTO fulfillment_trip_stops (id,trip_id,sequence,kind,point_id,latitude,longitude) VALUES (${stop.id},${trip},${stop.sequence},${stop.kind},${stop.pointId},${stop.location.latitude},${stop.location.longitude})`;
   }
-  await client`INSERT INTO runner_contracts (id,runner_id,leg,channel,active,rate_amount_kobo,rate_weight_amount,rate_weight_unit_kg,rate_distance_km,weight_capacity_kg,effective_from,created_at) VALUES (${contract},${runner},'second-mile','internal',true,100,2,1,2,20,${iso(NOW-10000)},${iso(NOW-10000)})`;
-  await client`INSERT INTO dispatch_offers (id,trip_id,runner_id,runner_channel,channel_preference,route_snapshot,status,offered_at,expires_at) VALUES (${offer},${trip},${runner},'internal','any','{}'::jsonb,'accepted',${iso(NOW-9000)},${iso(NOW+600000)})`;
+  await client`INSERT INTO runner_contracts (id,runner_id,leg,channel,active,rate_amount_kobo,rate_weight_amount,rate_weight_unit_kg,rate_distance_km,weight_capacity_kg,volume_capacity_cm3,effective_from,created_at) VALUES (${contract},${runner},'second-mile','internal',true,100,2,1,2,20,100000,${iso(NOW-10000)},${iso(NOW-10000)})`;
+  const acceptedSnapshot = { earningSnapshot: { runnerPayableKobo: 3000, contractId: contract }, acceptedAt: NOW - 8000 };
+  await client`UPDATE fulfillment_trips SET fixed_runner_payable_kobo = 3000, payable_snapshot = ${JSON.stringify(acceptedSnapshot)}::jsonb WHERE id = ${trip}`;
+  await client`INSERT INTO dispatch_offers (id,trip_id,runner_id,runner_channel,channel_preference,route_snapshot,status,offered_at,expires_at) VALUES (${offer},${trip},${runner},'internal','any',${JSON.stringify(acceptedSnapshot)}::jsonb,'accepted',${iso(NOW-9000)},${iso(NOW+600000)})`;
   await client`INSERT INTO dispatch_assignments (id,trip_id,offer_id,contract_id,runner_id,runner_channel,runner_payable_kobo,accepted_at) VALUES (${PREFIX + "-assignment"},${trip},${offer},${contract},${runner},'internal',3000,${iso(NOW-8000)})`;
 });
 

@@ -97,49 +97,44 @@ describe("Ops logistics routes", () => {
     expect(await routes.json()).toMatchObject({ routes: [{ id: "plan:one" }] });
   });
 
-  it("previews an admin Directed Route through OSRM without client-supplied geometry", async () => {
+  it("creates and lists Route Restrictions without a route configuration endpoint", async () => {
+    const saveRouteRestriction = vi.fn(async (_actor: unknown, value: { originPointId: string; destinationPointId: string }) => ({
+      ...value,
+      createdBy: "ops:admin",
+      createdAt: 1_000,
+    }));
     const service = new LogisticsService({
       repository: repository({
-        listPoints: async () => [
-          { id: "point:origin", candidateForNewRoutes: true, location: { latitude: 6.45, longitude: 3.39 }, marketIds: ["market:a", "market:shared"] },
-          { id: "point:destination", candidateForNewRoutes: true, location: { latitude: 6.46, longitude: 3.4 }, marketIds: ["market:b", "market:shared"] },
-        ],
+        saveRouteRestriction,
+        listRouteRestrictions: async () => [{
+          id: "restriction:one",
+          originPointId: "point:origin",
+          destinationPointId: "point:destination",
+          reason: "No transfer vehicle",
+          active: true,
+          effectiveFrom: 1_000,
+          effectiveTo: null,
+        }],
       }),
-    });
-    const write = vi.fn(async () => undefined);
-    const osrmFetch = vi.fn(async () => Response.json({
-      code: "Ok",
-      trips: [{ distance: 1250, duration: 95.2, geometry: { coordinates: [[3.39, 6.45], [3.395, 6.455], [3.4, 6.46]] } }],
-      waypoints: [{ waypoint_index: 0 }, { waypoint_index: 1 }],
-    }));
-    const app = new Hono<LogisticsHonoEnvironment>();
-    app.use("*", async (c, next) => {
-      c.set("opsIdentity", { id: "ops:admin", email: "admin@example.test", name: "Admin", role: "admin", mustChangePassword: false });
-      await next();
-    });
-    app.route("/ops/api/logistics", opsLogisticsRoutes({
-      service,
-      osrmBaseUrl: "http://osrm.test",
-      routeCache: { read: async () => null, write },
-      fetchImpl: osrmFetch,
       now: () => 1_000,
-    }));
-
-    const response = await app.fetch(jsonRequest("/ops/api/logistics/routes/preview", "POST", {
-      originPointId: "point:origin", destinationPointId: "point:destination",
+      newId: () => "one",
+    });
+    const app = opsApp(service);
+    const response = await app.fetch(jsonRequest("/ops/api/logistics/route-restrictions", "POST", {
+      originPointId: "point:origin",
+      destinationPointId: "point:destination",
+      reason: "No transfer vehicle",
+      effectiveFrom: 1_000,
     }), env);
-    expect(response.status, await response.clone().text()).toBe(200);
+    expect(response.status, await response.clone().text()).toBe(201);
     expect(await response.json()).toMatchObject({
       originPointId: "point:origin",
       destinationPointId: "point:destination",
-      marketIds: ["market:a", "market:shared"],
-      geometry: { type: "LineString", coordinates: [[3.39, 6.45], [3.395, 6.455], [3.4, 6.46]] },
-      distanceMeters: 1250,
-      durationMs: 95200,
-      calculatedAt: 1000,
+      active: true,
     });
-    expect(String(osrmFetch.mock.calls[0]?.[0])).toContain("/trip/v1/driving/3.390000,6.450000;3.400000,6.460000");
-    expect(write).toHaveBeenCalledOnce();
+    expect(saveRouteRestriction).toHaveBeenCalledOnce();
+    const listed = await app.fetch(new Request("http://edge/ops/api/logistics/route-restrictions"), env);
+    expect(await listed.json()).toMatchObject({ items: [{ id: "restriction:one", active: true }] });
   });
 
   it("accepts ordered per-Market Sortation ids and legacy shared ids on rehearsal provisioning", async () => {

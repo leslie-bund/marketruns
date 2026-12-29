@@ -58,8 +58,8 @@ export type RunnerProposedTrip = {
   deliveryGroupStopCount?: number;
 };
 
-export type RunnerCustodyAction = "pickup" | "load" | "collection" | "delivery";
-export type RunnerCustodySubjects = { cartIds?: string[]; palletIds?: string[] };
+export type RunnerCustodyAction = "pickup" | "sortation-receipt" | "load" | "consolidation-receipt" | "collection" | "delivery";
+export type RunnerCustodySubjects = { cartIds?: string[]; palletIds?: string[]; productIds?: string[] };
 export type RunnerCustodyProof = { kind: "short-code"; challengeId: string; code: string };
 export type RunnerCustodyChallenge = {
   challengeId: string;
@@ -90,7 +90,7 @@ function parseCustodySubjects(value: unknown, label: string): RunnerCustodySubje
 
 function custodyAction(value: unknown, label: string): RunnerCustodyAction {
   const action = text(value, label);
-  if (!["pickup", "load", "collection", "delivery"].includes(action)) throw new Error(`${label} is not a Runner custody action.`);
+  if (!["pickup", "sortation-receipt", "load", "consolidation-receipt", "collection", "delivery"].includes(action)) throw new Error(`${label} is not a Runner custody action.`);
   return action as RunnerCustodyAction;
 }
 

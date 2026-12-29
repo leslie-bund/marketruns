@@ -1,0 +1,3 @@
+ALTER TABLE "execution_plans" ADD COLUMN "delivery_group_id" text;--> statement-breakpoint
+ALTER TABLE "execution_plans" ADD CONSTRAINT "execution_plans_delivery_group_id_delivery_groups_id_fk" FOREIGN KEY ("delivery_group_id") REFERENCES "public"."delivery_groups"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+CREATE INDEX "execution_plans_delivery_group_idx" ON "execution_plans" USING btree ("delivery_group_id","created_at");

@@ -1,12 +1,11 @@
 import { z } from "zod";
-import { OpsRunDetailSchema, PaymentRefundResolutionRequestSchema, PaymentRefundResolutionSchema } from "@market-runs/proto";
+import { PaymentRefundResolutionRequestSchema, PaymentRefundResolutionSchema } from "@market-runs/proto";
 import { Hono } from "hono";
 import type { Context, Next } from "hono";
 import type { Env } from "../config/env.js";
 import { errorResponse, jsonResponse } from "../do/runtime/index.js";
-import { OpsSettleRequestSchema } from "../do/schemas.js";
 import { fetchInternal } from "../do/transport.js";
-import { cartIdForBuyer, runIdForCart } from "../config/ids.js";
+import { cartIdForBuyer } from "../config/ids.js";
 import { correlationHeaders } from "../app/middleware/request-id.js";
 import { archiveAdminRoutes } from "./archive-proxy.js";
 import { identityAdminRoutes } from "./identity-admin.js";
@@ -17,14 +16,10 @@ import { telemetryRoutes } from "./telemetry.js";
 import { marketsAdminRoutes } from "./markets-admin.js";
 import { databaseConfigured } from "./db.js";
 import { paymentsAuthConfigured, paymentsServiceHeaders } from "../config/payments-auth.js";
-import { opsMusterEvidenceAllowed } from "../app/routes/captures.js";
 import { storeGovernanceAdminRoutes } from "../app/routes/store-governance-admin.js";
-import { payableProxyRoutes } from "../app/routes/payable-proxy.js";
-import { musterAdminRoutes } from "../app/routes/muster-admin.js";
 import { runnerAdminRoutes } from "./runner-admin.js";
 import { runnerOversightRoutes } from "./runner-oversight.js";
 import { biometricDiagnosticRoutes } from "./biometric-diagnostics.js";
-import { maskRunRecipient } from "../app/recipient-privacy.js";
 import { musterOrganizationRoutes } from "./muster-organizations.js";
 
 /**
@@ -48,10 +43,6 @@ export function opsConsole(): Hono<{ Bindings: Env }> {
     }
     const object = await c.env.ARCHIVE_BUCKET.get(key);
     if (!object) return errorResponse(404, "not-found", "unknown capture");
-    if (object.customMetadata?.musterEvidenceKind) {
-      const denied = await opsMusterEvidenceAllowed(c, key, object);
-      if (denied) return denied;
-    }
     return new Response(object.body, {
       headers: {
         "content-type": object.httpMetadata?.contentType ?? "application/octet-stream",
@@ -67,48 +58,6 @@ export function opsConsole(): Hono<{ Bindings: Env }> {
     // inspect a specific buyer's cart and run; without it the legacy shared
     // derivation is tried (null on a per-buyer deployment).
     return opsOverview(c.env, market, c.req.query("buyerId"), c.get("requestId"));
-  });
-
-  app.get("/api/runs/:runId", async (c) => {
-    const runId = decodeURIComponent(c.req.param("runId"));
-    const stub = c.env.RUN_DO.get(c.env.RUN_DO.idFromName(runId));
-    // The RunDO's /ops projection: the wire run PLUS the live dispute block
-    // (reason, raiser, merged evidence refs) — ops-only, since clients never
-    // enumerate dispute evidence refs (ADR-0019). This is the evidence review
-    // surface for the settle control below.
-    const response = await stub.fetch(new Request("http://do/ops", { headers: correlationHeaders(c) }));
-    if (response.status === 404) return jsonResponse({ run: null });
-    if (!response.ok) return new Response(response.body, { status: response.status, headers: { "content-type": "application/json" } });
-    const detail = OpsRunDetailSchema.safeParse(await response.json().catch(() => null));
-    if (!detail.success) return errorResponse(502, "bad-run-response", "Run detail failed validation");
-    return jsonResponse({
-      ...detail.data,
-      ...(detail.data.recipient ? { recipient: maskRunRecipient(detail.data.recipient) } : {}),
-    });
-  });
-
-  app.post("/api/runs/:runId/settle", requireOpsRole("admin"), async (c) => {
-    const runId = decodeURIComponent(c.req.param("runId"));
-    let raw: unknown;
-    try {
-      raw = await c.req.json();
-    } catch {
-      return errorResponse(400, "invalid-body", "request body is not valid JSON");
-    }
-    const parsed = OpsSettleRequestSchema.safeParse(raw);
-    if (!parsed.success) {
-      return errorResponse(400, "invalid-body", "request body failed ops-settle validation", { issues: parsed.error.issues });
-    }
-    const stub = c.env.RUN_DO.get(c.env.RUN_DO.idFromName(runId));
-    const response = await stub.fetch(
-      new Request("http://do/ops/settle", {
-        method: "POST",
-        headers: correlationHeaders(c, { "content-type": "application/json" }),
-        body: JSON.stringify(parsed.data),
-      }),
-    );
-    if (response.ok) await auditOps(c, { action: "run.settle", entityType: "run", entityId: runId, summary: `Applied ${parsed.data.mode} settlement decision to ${runId}`, metadata: { mode: parsed.data.mode, reason: parsed.data.reason ?? null } });
-    return new Response(response.body, { status: response.status, headers: { "content-type": "application/json" } });
   });
 
   app.post("/api/admin/payments/:dispatchId/replay", requireOpsRole("admin"), async (c) => {
@@ -204,37 +153,11 @@ export function opsConsole(): Hono<{ Bindings: Env }> {
     return new Response(response.body, { status: response.status, headers: { "content-type": "application/json" } });
   });
 
-  app.get("/api/reputation", async (c) => {
-    if (!c.env.OPS_ARCHIVE_URL) {
-      return errorResponse(503, "archive-unavailable", "OPS_ARCHIVE_URL is not configured on the edge worker");
-    }
-    const target = new URL("/reputation", c.env.OPS_ARCHIVE_URL);
-    target.search = new URL(c.req.url).search;
-    try {
-      const upstream = await (c.env.ARCHIVE_SERVICE ?? { fetch }).fetch(target, {
-        headers: correlationHeaders(c, {
-          ...(c.env.ARCHIVE_INTERNAL_TOKEN ? { "x-archive-internal": c.env.ARCHIVE_INTERNAL_TOKEN } : {}),
-        }),
-      });
-      return new Response(upstream.body, {
-        status: upstream.status,
-        headers: {
-          "content-type": "application/json",
-          "x-request-id": upstream.headers.get("x-request-id") ?? c.get("requestId"),
-        },
-      });
-    } catch {
-      return errorResponse(503, "archive-unavailable", `archive service at ${c.env.OPS_ARCHIVE_URL} did not respond`);
-    }
-  });
-
   app.route("/api/logistics", musterOrganizationRoutes());
   app.route("/api", archiveAdminRoutes());
   app.route("/api", identityAdminRoutes());
   app.route("/api", biometricDiagnosticRoutes());
   app.route("/api", storeGovernanceAdminRoutes());
-  app.route("/api", payableProxyRoutes());
-  app.route("/api", musterAdminRoutes());
   app.route("/api", runnerAdminRoutes());
   app.route("/api", runnerOversightRoutes());
 
@@ -286,8 +209,5 @@ async function opsOverview(env: Env, market: string, buyerId?: string, requestId
   ]);
   if (config instanceof Response) return config;
   if (intents instanceof Response) return intents;
-  const runId = runIdForCart(cartId);
-  const runResponse = await env.RUN_DO.get(env.RUN_DO.idFromName(runId)).fetch(new Request("http://do/", correlation));
-  const run = runResponse.status === 404 ? null : await runResponse.json();
-  return jsonResponse({ market, config, intents: intents.intents, cart, run });
+  return jsonResponse({ market, config, intents: intents.intents, cart });
 }

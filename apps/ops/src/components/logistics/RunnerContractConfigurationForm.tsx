@@ -36,6 +36,7 @@ export default function RunnerContractConfigurationForm({
     perMinuteKobo: contract?.floorRate?.perMinuteKobo ?? 0,
     bagCapacity: contract?.bagCapacity == null ? "" : contract.bagCapacity,
     weightCapacityKg: contract?.weightCapacityKg == null ? "" : contract.weightCapacityKg,
+    volumeCapacityCm3: contract?.volumeCapacityCm3 == null ? "" : contract.volumeCapacityCm3,
   });
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -56,7 +57,7 @@ export default function RunnerContractConfigurationForm({
         weightAmount: value.weightAmount,
         weightUnitKg: value.weightUnitKg,
         distanceKm: value.distanceKm,
-      }, weightCapacityKg: Number(value.weightCapacityKg) } : {}),
+      }, weightCapacityKg: Number(value.weightCapacityKg), volumeCapacityCm3: Number(value.volumeCapacityCm3) } : {}),
       ...(value.leg === "last-mile" ? { floorRate: {
         baseKobo: value.baseKobo,
         perKilometerKobo: value.perKilometerKobo,
@@ -94,7 +95,10 @@ export default function RunnerContractConfigurationForm({
       <ConfigurationField label="Per kilometre (kobo)" required type="number" min={0} step={1} value={value.perKilometerKobo} onChange={(event) => update("perKilometerKobo", Number(event.target.value))} />
       <ConfigurationField label="Per minute (kobo)" required type="number" min={0} step={1} value={value.perMinuteKobo} onChange={(event) => update("perMinuteKobo", Number(event.target.value))} />
     </div>}
-    {value.leg === "second-mile" && <ConfigurationField label="Maximum actual load weight (kg)" required type="number" min={0.001} step="any" value={value.weightCapacityKg} onChange={(event) => update("weightCapacityKg", event.target.value)} />}
+    {value.leg === "second-mile" && <div className="form-grid two">
+      <ConfigurationField label="Maximum actual load weight (kg)" required type="number" min={0.001} step="any" value={value.weightCapacityKg} onChange={(event) => update("weightCapacityKg", event.target.value)} />
+      <ConfigurationField label="Maximum actual load volume (cm³)" required type="number" min={1} step="any" value={value.volumeCapacityCm3} onChange={(event) => update("volumeCapacityCm3", event.target.value)} />
+    </div>}
     {value.leg === "last-mile" && <ConfigurationField label="Bag capacity (optional)" type="number" min={1} step={1} value={value.bagCapacity} onChange={(event) => update("bagCapacity", event.target.value)} />}
     <label className="checkbox-field"><input type="checkbox" checked={value.active} onChange={(event) => update("active", event.target.checked)} /><span>Enabled contract</span></label>
     <button className="primary-button" disabled={disabled || runners.length === 0} type="submit">{editing ? "Update Runner Contract" : duplicate ? "Duplicate Runner Contract" : "Create Runner Contract"}</button>

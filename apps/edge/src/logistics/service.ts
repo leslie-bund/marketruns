@@ -2,11 +2,13 @@ import { z } from "zod";
 import type { EpochInvalidator, EpochSelection, VersionedCache } from "@market-runs/redis";
 import {
   BagCategorySchema,
-  LogisticsRouteSchema,
+  RouteRestrictionMutationSchema,
+  MarketPalletPolicyMutationSchema,
   RunnerChannelSchema,
   RunnerLegSchema,
   TimestampSchema,
 } from "@market-runs/proto";
+export { RouteRestrictionMutationSchema, MarketPalletPolicyMutationSchema } from "@market-runs/proto";
 import { issueCustodyChallenge, parseCustodyQrPayload } from "./custody-code.js";
 import {
   LogisticsError,
@@ -21,7 +23,8 @@ import {
   type ParticipantActor,
   type PointStateCommand,
   type PointWrite,
-  type RouteWrite,
+  type RouteRestrictionWrite,
+  type MarketPalletPolicyWrite,
   type RunnerActor,
   type RunnerContractWrite,
   type RunnerOfferView,
@@ -85,11 +88,6 @@ export const LogisticsPointCommandSchema = z.object({
   message: "At least one Point state change is required",
 });
 
-export const LogisticsRouteWriteSchema = z.intersection(
-  LogisticsRouteSchema,
-  z.object({ marketIds: MarketIdsSchema }),
-);
-
 const OrderedMarketPairSchema = z.tuple([IdSchema, IdSchema]).refine((marketIds) => marketIds[0] !== marketIds[1], {
   message: "Rehearsal Markets must be distinct",
 });
@@ -111,15 +109,13 @@ export const RehearsalFixtureCommandSchema = RehearsalProvisioningQueryFields.ex
   sortationPoints: z.tuple([LogisticsPointWriteSchema, LogisticsPointWriteSchema]).optional(),
   sharedSortationPoint: LogisticsPointWriteSchema.optional(),
   consolidationPoint: LogisticsPointWriteSchema,
-  secondMileRoutes: z.array(LogisticsRouteWriteSchema).min(1).optional(),
-  secondMileRoute: LogisticsRouteWriteSchema.optional(),
+  palletPolicies: z.tuple([MarketPalletPolicyMutationSchema, MarketPalletPolicyMutationSchema]),
 }).strict().superRefine((input, context) => {
   const marketsMatch = (marketIds: readonly string[]) => marketIds.length === 2 &&
     marketIds[0] === input.marketIds[0] && marketIds[1] === input.marketIds[1];
-  const graphFixture = input.sortationPoints !== undefined || input.secondMileRoutes !== undefined;
-  if (graphFixture) {
-    if (!input.sortationPoints || !input.sortationPointIds || !input.secondMileRoutes) {
-      context.addIssue({ code: z.ZodIssueCode.custom, path: ["sortationPoints"], message: "Separate-sortation fixtures require two ordered Points, their ids, and explicit Second-Mile Routes" });
+  if (input.sortationPoints) {
+    if (!input.sortationPointIds) {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ["sortationPointIds"], message: "Separate-sortation fixtures require ordered Sortation Point ids" });
       return;
     }
     input.sortationPoints.forEach((point, index) => {
@@ -128,8 +124,8 @@ export const RehearsalFixtureCommandSchema = RehearsalProvisioningQueryFields.ex
       }
     });
   } else {
-    if (!input.sharedSortationPoint || !input.secondMileRoute || !input.expectedSharedSortationPointId) {
-      context.addIssue({ code: z.ZodIssueCode.custom, path: ["sharedSortationPoint"], message: "Legacy fixtures require a shared Sortation Point, its id, and one Second-Mile Route" });
+    if (!input.sharedSortationPoint || !input.expectedSharedSortationPointId) {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ["sharedSortationPoint"], message: "Shared fixtures require a shared Sortation Point and its id" });
       return;
     }
     if (input.sharedSortationPoint.id !== input.expectedSharedSortationPointId || input.sharedSortationPoint.kind !== "sortation") {
@@ -142,20 +138,11 @@ export const RehearsalFixtureCommandSchema = RehearsalProvisioningQueryFields.ex
   if (input.consolidationPoint.kind !== "consolidation" || !marketsMatch(input.consolidationPoint.marketIds)) {
     context.addIssue({ code: z.ZodIssueCode.custom, path: ["consolidationPoint"], message: "Consolidation Point kind and mappings must match the rehearsal" });
   }
-  const fixtureSortations = input.sortationPoints ?? (input.sharedSortationPoint ? [input.sharedSortationPoint] : []);
-  const sortationIds = new Set(fixtureSortations.map((point) => point.id));
-  const routes = input.secondMileRoutes ?? (input.secondMileRoute ? [input.secondMileRoute] : []);
-  for (const [index, route] of routes.entries()) {
-    if (route.leg !== "second-mile" || !sortationIds.has(route.originPointId) ||
-        route.destinationPointId !== input.consolidationPoint.id && !sortationIds.has(route.destinationPointId ?? "") ||
-        !marketsMatch(route.marketIds)) {
-      context.addIssue({ code: z.ZodIssueCode.custom, path: [input.secondMileRoutes ? "secondMileRoutes" : "secondMileRoute", index], message: "Second-Mile Route endpoints and mappings must explicitly join rehearsal Points" });
+  input.palletPolicies.forEach((policy, index) => {
+    if (policy.marketId !== input.marketIds[index]) {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ["palletPolicies", index], message: "Pallet policies must match the ordered rehearsal Markets" });
     }
-  }
-  if (!graphFixture && input.secondMileRoute &&
-      (input.secondMileRoute.originPointId !== input.expectedSharedSortationPointId || input.secondMileRoute.destinationPointId !== input.consolidationPoint.id)) {
-    context.addIssue({ code: z.ZodIssueCode.custom, path: ["secondMileRoute"], message: "The legacy Second-Mile Route must join the shared Sortation and Consolidation Points" });
-  }
+  });
 });
 
 export const DispatchPolicyMutationSchema = z.object({
@@ -195,16 +182,16 @@ export const RunnerContractMutationSchema = z.object({
   floorRate: FloorRateSchema.optional(),
   bagCapacity: z.number().int().positive().nullish(),
   weightCapacityKg: z.number().finite().positive().nullish(),
+  volumeCapacityCm3: z.number().finite().positive().nullish(),
 }).strict().superRefine((contract, context) => {
-  if (contract.leg === "second-mile" && contract.weightCapacityKg == null) {
-    context.addIssue({ code: z.ZodIssueCode.custom, message: "Second-Mile Runner Contract requires an actual weight capacity", path: ["weightCapacityKg"] });
+  if (contract.leg === "second-mile" && (contract.weightCapacityKg == null || contract.volumeCapacityCm3 == null)) {
+    context.addIssue({ code: z.ZodIssueCode.custom, message: "Second-Mile Runner Contract requires weight and volume capacities", path: ["volumeCapacityCm3"] });
   }
   if (contract.leg === "second-mile" && contract.bagCapacity != null) {
     context.addIssue({ code: z.ZodIssueCode.custom, message: "Second-Mile Runner Contract uses actual weight capacity, not bag capacity", path: ["bagCapacity"] });
   }
 });
 
-export const RunnerPreferenceMutationSchema = z.object({ channel: RunnerChannelSchema }).strict();
 export const OfferDeclineSchema = z.object({ reason: z.string().trim().min(1).max(1000).optional() }).strict();
 export const InventoryMovementMutationSchema = z.object({
   cartId: IdSchema,
@@ -273,9 +260,18 @@ export const ManualWorksheetSubmissionSchema = z.object({
   adjustmentReason: z.string().trim().min(1).max(2000),
   approvalReference: z.string().trim().min(1).max(255),
   approvalEvidenceRef: z.string().trim().min(1).max(2048),
-  externalReference: z.string().trim().min(1).max(255),
-  externalEvidenceRef: z.string().trim().min(1).max(2048),
-}).strict();
+  externalReference: z.string().trim().min(1).max(255).nullish(),
+  externalEvidenceRef: z.string().trim().min(1).max(2048).nullish(),
+}).strict().superRefine((review, context) => {
+  for (const field of ["externalReference", "externalEvidenceRef"] as const) {
+    if (review.category === "consolidation" && !review[field]) {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: [field], message: "Consolidation review requires external payment evidence" });
+    }
+    if (review.category === "second-mile" && review[field] != null) {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: [field], message: "Second-Mile uses canonical Settlement, not external payment evidence" });
+    }
+  }
+});
 
 export interface LogisticsParticipant {
   id: string;
@@ -389,8 +385,35 @@ export class LogisticsService {
     return this.options.repository.closePoint(this.ops(operatorId), pointId, this.now());
   }
 
-  saveRoute(operatorId: string, input: RouteWrite) {
-    return this.options.repository.saveRoute(this.ops(operatorId), input, this.now());
+  routeRestrictions() { return this.options.repository.listRouteRestrictions(this.now()); }
+  marketPalletPolicies() { return this.options.repository.listMarketPalletPolicies(); }
+
+  async saveRouteRestriction(operatorId: string, input: z.input<typeof RouteRestrictionMutationSchema>) {
+    const value: RouteRestrictionWrite = {
+      id: input.id ?? `route-restriction:${this.newId()}`,
+      originPointId: input.originPointId,
+      destinationPointId: input.destinationPointId,
+      reason: input.reason,
+      active: input.active ?? true,
+      effectiveFrom: input.effectiveFrom,
+      effectiveTo: input.effectiveTo ?? null,
+    };
+    return this.options.repository.saveRouteRestriction(this.ops(operatorId), value, this.now());
+  }
+
+  retireRouteRestriction(operatorId: string, restrictionId: string) {
+    return this.options.repository.retireRouteRestriction(this.ops(operatorId), restrictionId, this.now());
+  }
+
+  async saveMarketPalletPolicy(operatorId: string, input: z.input<typeof MarketPalletPolicyMutationSchema>) {
+    const value: MarketPalletPolicyWrite = {
+      marketId: input.marketId,
+      maxWeightKg: input.maxWeightKg,
+      maxVolumeCm3: input.maxVolumeCm3,
+      maxCartCount: input.maxCartCount ?? null,
+      maxBagCount: input.maxBagCount ?? null,
+    };
+    return this.options.repository.saveMarketPalletPolicy(this.ops(operatorId), value, this.now());
   }
 
   async provisionRehearsalFixture(operatorId: string, input: z.input<typeof RehearsalFixtureCommandSchema>) {
@@ -399,9 +422,8 @@ export class LogisticsService {
     const sortationPoints = [];
     for (const point of sortationInputs) sortationPoints.push(await this.savePoint(operatorId, point));
     const consolidationPoint = await this.savePoint(operatorId, value.consolidationPoint);
-    const routeInputs = value.secondMileRoutes ?? [value.secondMileRoute!];
-    const secondMileRoutes = [];
-    for (const route of routeInputs) secondMileRoutes.push(await this.saveRoute(operatorId, route));
+    const palletPolicies = [];
+    for (const policy of value.palletPolicies) palletPolicies.push(await this.saveMarketPalletPolicy(operatorId, policy));
     const provisioning = await this.checkRehearsalProvisioning({
       marketIds: value.marketIds,
       ...(value.sortationPointIds ? { sortationPointIds: value.sortationPointIds } : {}),
@@ -411,19 +433,9 @@ export class LogisticsService {
       sortationPoints,
       ...(value.sharedSortationPoint ? { sharedSortationPoint: sortationPoints[0]! } : {}),
       consolidationPoint,
-      secondMileRoutes,
-      ...(value.secondMileRoute ? { secondMileRoute: secondMileRoutes[0]! } : {}),
+      palletPolicies,
       provisioning,
     };
-  }
-
-  async patchRoute(operatorId: string, routeId: string, raw: unknown) {
-    const patch = z.object({ version: z.number().int().positive(), marketIds: MarketIdsSchema }).passthrough().parse(raw);
-    return this.options.repository.saveRoute(this.ops(operatorId), LogisticsRouteWriteSchema.parse({ ...patch, id: routeId }), this.now());
-  }
-
-  retireRoute(operatorId: string, routeId: string) {
-    return this.options.repository.retireRoute(this.ops(operatorId), routeId, this.now());
   }
 
   saveBagCategory(operatorId: string, input: z.infer<typeof BagCategorySchema>) {
@@ -448,6 +460,7 @@ export class LogisticsService {
       ...(input.floorRate !== undefined ? { floorRate: input.floorRate } : {}),
       bagCapacity: input.bagCapacity ?? null,
       weightCapacityKg: input.weightCapacityKg ?? null,
+      volumeCapacityCm3: input.volumeCapacityCm3 ?? null,
     };
     return this.options.repository.saveRunnerContract(this.ops(operatorId), value, this.now());
   }
@@ -477,10 +490,6 @@ export class LogisticsService {
     return this.saveDispatchPolicy(operatorId, input);
   }
 
-  setRouteRunnerPreference(operatorId: string, routeId: string, legId: string, channel: "internal" | "gig") {
-    return this.options.repository.setRouteRunnerPreference(this.ops(operatorId), routeId, legId, channel, this.now());
-  }
-
   reviewDiscrepancy(operatorId: string, discrepancyId: string, status: "accepted" | "resolved") {
     return this.options.repository.reviewPackagingDiscrepancy(this.ops(operatorId), discrepancyId, status, this.now());
   }
@@ -489,8 +498,17 @@ export class LogisticsService {
     return this.options.repository.lockDeliveryGroup(this.ops(operatorId), deliveryGroupId, undefined, this.now());
   }
 
-  reviewManualWorksheet(operatorId: string, worksheetId: string, review: ManualWorksheetReview) {
-    return this.options.repository.reviewManualWorksheet(this.ops(operatorId), worksheetId, review, this.now());
+  reviewManualWorksheet(operatorId: string, worksheetId: string, review: z.infer<typeof ManualWorksheetSubmissionSchema>) {
+    const value: ManualWorksheetReview = {
+      ...review,
+      externalReference: review.category === "consolidation" ? review.externalReference! : null,
+      externalEvidenceRef: review.category === "consolidation" ? review.externalEvidenceRef! : null,
+    };
+    return this.options.repository.reviewManualWorksheet(this.ops(operatorId), worksheetId, value, this.now());
+  }
+
+  sellerTrips(participant: LogisticsParticipant) {
+    return this.options.repository.listSellerTrips(this.participantActor(participant));
   }
 
   runnerOffers(participant: LogisticsParticipant, leg?: "first-mile" | "second-mile" | "last-mile") {
@@ -549,7 +567,8 @@ export class LogisticsService {
 
   private runnerTripProjection(offer: RunnerOfferView, assignment: RunnerTripAssignmentView | null = null) {
     const cartIds = Array.isArray(offer.load.cartIds) ? offer.load.cartIds.map(String) : [];
-    const palletIds = typeof offer.load.palletId === "string" ? [offer.load.palletId] : [];
+    const palletIds = Array.isArray(offer.load.palletIds) ? offer.load.palletIds.map(String) :
+      typeof offer.load.palletId === "string" ? [offer.load.palletId] : [];
     const deliveryGroups = new Map(offer.deliveryGroups.map((group) => [String(group.id), group]));
     return {
       offer,
@@ -574,8 +593,8 @@ export class LogisticsService {
         capacityUnit: offer.capacity.unit,
       },
       estimatedEarningsKobo: offer.earningSnapshot.amountKobo,
-      earningsLabel: offer.route.leg === "last-mile" ? "Optimized trip earnings" : offer.route.leg === "first-mile" ? "Fixed consignment earnings" : "Estimated earnings",
-      ...(offer.route.leg === "second-mile" ? { cartStopCount: Array.isArray(offer.load.cartIds) ? offer.load.cartIds.length : 0 } :
+      earningsLabel: offer.route.leg === "last-mile" ? "Optimized trip earnings" : offer.route.leg === "first-mile" ? "Fixed consignment earnings" : "Fixed trip payable · same-day payment",
+      ...(offer.route.leg === "second-mile" ? { cartStopCount: Math.max(0, offer.route.stops.length - 1) } :
         offer.route.leg === "first-mile" ? { consignmentCount: Number(offer.load.consignmentCount) } : {
           deliveryGroupStopCount: Array.isArray(offer.load.deliveryGroupIds) ? offer.load.deliveryGroupIds.length : 0,
         }),
@@ -613,6 +632,7 @@ export class LogisticsService {
         address: view.destination.label,
       },
       charges: view.charges,
+      etaRange: view.etaRange,
       instructions: view.destination.instructions,
       updatedAt: view.updatedAt,
     };

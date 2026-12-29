@@ -16,10 +16,10 @@ import { paymentNotification, type PaymentNotificationSink } from "./notificatio
 
 /**
  * The refund rail (ADR-0023/0024 follow-up): buyer refunds release against
- * the buyer's hold — they never ride the payout dispatcher. RunDO emits
- * payment.refund-requested when the settlement outcome carries
- * buyerRefundKobo > 0; this consumer executes that amount against the run's
- * hold. The settlement function decided the kobo (ADR-0007/0008); nothing
+ * the buyer's hold — they never ride the payout dispatcher. Domain settlement
+ * emits payment.refund-requested when the outcome carries buyerRefundKobo > 0;
+ * this consumer executes that amount against the Cart's hold. The settlement
+ * function decided the kobo (ADR-0007/0008); nothing
  * here recomputes.
  *
  * Method matrix (honest by construction):

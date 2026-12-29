@@ -36,17 +36,11 @@ export const PriceBandSchema = z
   });
 export type PriceBand = z.infer<typeof PriceBandSchema>;
 
-/** Where the Run ends: the buyer's own plus-code, or a partner-operated Muster Point. */
-export const DeliverySchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("plus-code"), plusCode: z.string().min(1) }),
-  z.object({
-    kind: z.literal("muster-point"),
-    name: z.string().min(1),
-    /** Canonical point identity; name-only deliveries remain valid legacy input. */
-    musterPointId: z.string().min(1).optional(),
-  }),
-]);
-export type Delivery = z.infer<typeof DeliverySchema>;
+export const GeoPointValueSchema = z.object({
+  latitude: z.number().min(-90).max(90),
+  longitude: z.number().min(-180).max(180),
+});
+export type GeoPointValue = z.infer<typeof GeoPointValueSchema>;
 
 /** Throttled fire-and-forget location stream; only the latest fix is retained. */
 export const GeoLocationSchema = z.object({

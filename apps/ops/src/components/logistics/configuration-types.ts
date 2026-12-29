@@ -49,11 +49,13 @@ export interface RunnerContractConfiguration {
   };
   bagCapacity?: number | null;
   weightCapacityKg?: number | null;
+  volumeCapacityCm3?: number | null;
 }
 
 export type RunnerContractRecord = Omit<RunnerContractConfiguration, "effectiveFrom"> & {
   effectiveFrom?: number;
   enabled?: boolean;
+  version?: number;
 };
 
 export interface PointConfiguration {
@@ -72,35 +74,24 @@ export interface PointConfiguration {
   organizationId?: string;
 }
 
-export interface DirectedRoutePreview {
+export interface RouteRestrictionConfiguration {
+  id?: string;
   originPointId: string;
   destinationPointId: string;
-  marketIds: string[];
-  geometry: { type: "LineString"; coordinates: Array<[number, number]> };
-  distanceMeters: number;
-  durationMs: number;
-  calculatedAt: number;
-  expiresAt: number;
+  reason: string;
+  effectiveFrom: number;
+  effectiveTo?: number | null;
+  active: boolean;
 }
 
-export interface DirectedRouteConfiguration {
-  id: string;
-  version: number;
-  leg: "second-mile";
-  originPointId: string;
-  destinationPointId: string;
-  geometry: { type: "LineString"; coordinates: Array<[number, number]> };
-  distanceMeters: number;
-  durationMs: number;
-  stops: Array<{
-    id: string;
-    sequence: number;
-    kind: "sortation" | "consolidation";
-    pointId: string;
-    location: { latitude: number; longitude: number };
-  }>;
-  active: true;
-  marketIds: string[];
+export type RouteRestrictionRecord = RouteRestrictionConfiguration & { id: string; currentlyEffective?: boolean };
+
+export interface MarketPalletPolicyConfiguration {
+  marketId: string;
+  maxWeightKg: number;
+  maxVolumeCm3: number;
+  maxCartCount?: number | null;
+  maxBagCount?: number | null;
 }
 
 export interface SellerPenaltyReviewInput {

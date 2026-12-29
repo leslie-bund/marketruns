@@ -5,13 +5,12 @@ import { addQuery, dateTime, includesQuery, relativeTime } from "../lib/format";
 import { useResource, type Resource } from "../hooks/use-resource";
 import type { OpsMarket, TelemetryItem } from "../lib/types";
 
-const classes = ["MarketDO", "ProductDO", "CartDO", "RunDO", "ParticipantDO"];
+const classes = ["MarketDO", "ProductDO", "CartDO", "ParticipantDO"];
 
 const CLASS_LABELS: Record<string, string> = {
   MarketDO: "Market zone",
   ProductDO: "Offer",
   CartDO: "Cart",
-  RunDO: "Trip",
   ParticipantDO: "Profile",
 };
 

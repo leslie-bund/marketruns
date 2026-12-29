@@ -20,12 +20,15 @@ afterAll(() => fetchMock.deactivate());
 describe("edge archive service authentication", () => {
   it("injects only the configured token on Ops admin archive reads", async () => {
     let seenHeaders: Record<string, string> | undefined;
-    fetchMock.get(ARCHIVE).intercept({ path: "/admin/runs?limit=50&offset=0" }).reply(200, (opts) => {
+    fetchMock.get(ARCHIVE).intercept({ path: "/admin/archive-queue?limit=50&offset=0" }).reply(200, (opts) => {
       seenHeaders = opts.headers as Record<string, string>;
-      return JSON.stringify({ items: [], total: 0, limit: 50, offset: 0 });
+      return JSON.stringify({
+        items: [], total: 0, limit: 50, offset: 0,
+        summary: { received: 0, persisted: 0, retrying: 0, rejected: 0, oldestUnresolvedAt: null },
+      });
     }, { headers: { "content-type": "application/json" } });
 
-    const response = await createApp().fetch(new Request("http://edge/ops/api/admin/runs?limit=50&offset=0", {
+    const response = await createApp().fetch(new Request("http://edge/ops/api/admin/archive-queue?limit=50&offset=0", {
       headers: { "x-archive-internal": "client-forged-token" },
     }), archiveEnv());
 
@@ -33,37 +36,5 @@ describe("edge archive service authentication", () => {
     expect(seenHeaders?.["x-archive-internal"]).toBe(INTERNAL_TOKEN);
   });
 
-  it("injects the configured token on Ops reputation reads", async () => {
-    let seenHeaders: Record<string, string> | undefined;
-    fetchMock.get(ARCHIVE).intercept({ path: "/reputation?participant=buyer:1&role=buyer" }).reply(200, (opts) => {
-      seenHeaders = opts.headers as Record<string, string>;
-      return JSON.stringify({ participantId: "buyer:1", role: "buyer" });
-    }, { headers: { "content-type": "application/json" } });
 
-    const response = await createApp().fetch(
-      new Request("http://edge/ops/api/reputation?participant=buyer:1&role=buyer"),
-      archiveEnv(),
-    );
-
-    expect(response.status).toBe(200);
-    expect(seenHeaders?.["x-archive-internal"]).toBe(INTERNAL_TOKEN);
-  });
-
-  it("injects the configured token on participant active-run discovery", async () => {
-    let seenHeaders: Record<string, string> | undefined;
-    fetchMock.get(ARCHIVE).intercept({
-      path: "/admin/runs?market=archive-auth&runnerId=runner:internal&kind=live&limit=200",
-    }).reply(200, (opts) => {
-      seenHeaders = opts.headers as Record<string, string>;
-      return JSON.stringify({ items: [], total: 0, limit: 200, offset: 0 });
-    }, { headers: { "content-type": "application/json" } });
-
-    const response = await createApp().fetch(new Request("http://edge/markets/archive-auth/runs/active", {
-      headers: { "x-participant-id": "runner:internal", "x-participant-role": "runner" },
-    }), archiveEnv());
-
-    expect(response.status).toBe(200);
-    expect((await readJson(response)).warning).toBeUndefined();
-    expect(seenHeaders?.["x-archive-internal"]).toBe(INTERNAL_TOKEN);
-  });
 });

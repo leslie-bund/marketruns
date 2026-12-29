@@ -11,12 +11,8 @@ import {
 } from "../src/scheduler.js";
 import {
   NOW,
-  auctionOffer,
   emptyScheduleSnapshot,
-  musterReceipt,
-  platformPayable,
   sellerSuspension,
-  tripSelection,
 } from "./fixtures.js";
 
 const DAY = 86_400_000;
@@ -95,74 +91,10 @@ describe("scheduled notification thresholds", () => {
   });
 });
 
-describe("scheduled auction and Muster reconciliation", () => {
-  it("expires only unselected offers and dedupes queue/cron mappings by entity", () => {
-    const expired = scheduledNotificationDrafts(snapshot({
-      offers: [{ offer: auctionOffer({ expiresAt: NOW - 1 }), buyerId: "buyer:1" }],
-    }), NOW);
-    expect(expired.drafts.map((draft) => draft.sourceEventType)).toEqual([
-      "trip-auction.offer-recorded", "trip-auction.offer-recorded",
-      "trip-auction.offer-expired", "trip-auction.offer-expired",
-    ]);
-
-    const selected = scheduledNotificationDrafts(snapshot({
-      offers: [{ offer: auctionOffer({ status: "selected", selectedAt: NOW - 1, expiresAt: NOW - 1 }), buyerId: "buyer:1" }],
-      selections: [tripSelection()],
-    }), NOW);
-    expect(selected.drafts.some((draft) => draft.sourceEventType === "trip-auction.offer-expired")).toBe(false);
-    expect(selected.drafts.filter((draft) => draft.sourceEventType === "trip-auction.selection-recorded")).toHaveLength(2);
-  });
-
-  it("sends a 24-hour reminder and 72-hour Ops escalation without changing custody", () => {
-    const receipt = musterReceipt({ receivedAt: NOW - 72 * 60 * 60 * 1000 });
-    const at24Hours = scheduledNotificationDrafts(snapshot({
-      operatorIds: ["ops-user-1"],
-      receipts: [{ receipt: { ...receipt, receivedAt: NOW - DAY }, buyerId: "buyer:1", runnerId: "runner:1" }],
-    }), NOW);
-    expect(at24Hours.drafts.filter((draft) => draft.sourceEventType === "muster.collection-reminder")).toHaveLength(1);
-    expect(at24Hours.drafts.some((draft) => draft.sourceEventType === "muster.collection-escalation")).toBe(false);
-
-    const at72Hours = scheduledNotificationDrafts(snapshot({
-      operatorIds: ["ops-user-1"],
-      receipts: [{ receipt, buyerId: "buyer:1", runnerId: "runner:1" }],
-    }), NOW);
-    const escalations = at72Hours.drafts.filter((draft) => draft.sourceEventType === "muster.collection-escalation");
-    expect(escalations).toHaveLength(1);
-    expect(escalations[0]).toMatchObject({ recipientId: "ops-user-1", deepLink: "/runs?runId=run%3A1" });
-    expect(escalations[0]?.body).toContain("No automatic collection, return, resale, or disposal");
-  });
-
-  it("suppresses both follow-ups after actual Buyer Collection", () => {
-    const receipt = musterReceipt({ receivedAt: NOW - 3 * DAY });
-    const plan = scheduledNotificationDrafts(snapshot({
-      operatorIds: ["ops-user-1"],
-      receipts: [{ receipt, buyerId: "buyer:1", runnerId: "runner:1" }],
-      collections: [{
-        collection: {
-          runId: "run:1",
-          pointId: "point:1",
-          challengeId: "challenge:collection-private",
-          photoCaptureRef: "evidence:collection-private",
-          collectedByParticipantId: "buyer:1",
-          confirmedByOperatorId: "ops:staff",
-          collectedAt: NOW,
-        },
-        buyerId: "buyer:1",
-        runnerId: "runner:1",
-      }],
-    }), NOW);
-    expect(plan.drafts.some((draft) => draft.sourceEventType === "muster.collection-reminder")).toBe(false);
-    expect(plan.drafts.some((draft) => draft.sourceEventType === "muster.collection-escalation")).toBe(false);
-    expect(plan.drafts.filter((draft) => draft.sourceEventType === "muster.collection-recorded")).toHaveLength(2);
-    expect(JSON.stringify(plan.drafts)).not.toContain("evidence:collection-private");
-  });
-});
-
 describe("scheduled durable delivery", () => {
   it("dedupes repeated cron passes across notifications, outbox, providers, and audit alerts", async () => {
     const source = sourceWith(snapshot({
       operatorIds: ["ops-user-1"],
-      offers: [{ offer: auctionOffer(), buyerId: "buyer:1" }],
       mobilityVerifications: [{
         participantId: "runner:1",
         transportMode: "motorcycle",
@@ -174,7 +106,6 @@ describe("scheduled durable delivery", () => {
         updatedAt: NOW,
       }],
       sellerSuspensions: [sellerSuspension()],
-      payables: [platformPayable()],
     }));
     const store = new MemoryNotificationStore();
     const providers: NotificationProviders = {
@@ -200,7 +131,7 @@ describe("scheduled durable delivery", () => {
   });
 
   it("keeps retryable scheduled delivery durable and honors availableAt", async () => {
-    const source = sourceWith(snapshot({ offers: [{ offer: auctionOffer({ createdAt: NOW, expiresAt: NOW + 60_000 }), buyerId: "buyer:1" }] }));
+    const source = sourceWith(snapshot({ sellerSuspensions: [sellerSuspension()] }));
     const store = new MemoryNotificationStore();
     const providers: NotificationProviders = {
       websocket: vi.fn()
@@ -215,11 +146,11 @@ describe("scheduled durable delivery", () => {
 
     const early = await processScheduledNotifications(source, store, providers, new Date(NOW + 1_000));
     expect(early.retry).toBe(true);
-    expect(providers.websocket).toHaveBeenCalledTimes(2);
+    expect(providers.websocket).toHaveBeenCalledTimes(1);
 
     const drained = await processScheduledNotifications(source, store, providers, new Date(NOW + 15_000));
     expect(drained.retry).toBe(false);
-    expect(providers.websocket).toHaveBeenCalledTimes(3);
+    expect(providers.websocket).toHaveBeenCalledTimes(2);
     expect([...store.outbox.values()].every((row) => row.status === "delivered")).toBe(true);
   });
 });

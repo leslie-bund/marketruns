@@ -7,7 +7,6 @@ import BrandMark from "./components/BrandMark";
 import { getSession, type OpsUser } from "./lib/ops-api";
 
 const Overview = lazy(() => import("./pages/Overview"));
-const RunsPage = lazy(() => import("./pages/RunsPage"));
 const DisputesPage = lazy(() => import("./pages/DisputesPage"));
 const SettlementsPage = lazy(() => import("./pages/SettlementsPage"));
 const LedgerPage = lazy(() => import("./pages/LedgerPage"));
@@ -49,7 +48,6 @@ export default function App() {
       <Routes>
         <Route element={<OperationsShell user={user} onSignedOut={() => setUser(null)} />}>
           <Route index element={<Overview />} />
-          <Route path="runs" element={<RunsPage />} />
           <Route path="disputes" element={<DisputesPage />} />
           <Route path="settlements" element={<SettlementsPage />} />
           <Route path="ledger" element={<LedgerPage />} />

@@ -3,7 +3,6 @@ import { createDatabase } from "./db.js";
 import type { Env } from "./env.js";
 import { createArchiveApp } from "./http.js";
 import { cleanupExpiredRetainedMedia } from "./media-retention.js";
-import { cleanupExpiredMusterEvidence } from "./muster-retention.js";
 import { handleArchiveQueue } from "./queue.js";
 
 const app = createArchiveApp();
@@ -46,9 +45,7 @@ export default {
     const { db, client } = createDatabase(env);
     try {
       const result = await cleanupExpiredRetainedMedia(db, env.ARCHIVE_BUCKET);
-      const muster = await cleanupExpiredMusterEvidence(db, env.ARCHIVE_BUCKET);
       console.log(JSON.stringify({ event: "archive.retained_media_cleanup", ...result }));
-      console.log(JSON.stringify({ event: "archive.muster_evidence_cleanup", ...muster }));
     } finally {
       await client.end();
     }

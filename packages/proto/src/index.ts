@@ -7,19 +7,8 @@ import {
 } from "./negotiation.js";
 import {
   CartUpdatedSchema,
-  CheckoutAcceptedSchema,
-  CheckoutRequestedSchema,
   ProductAcceptedSchema,
 } from "./cart.js";
-import {
-  HandoffChallengeScannedSchema,
-  HandoffConfirmedSchema,
-  HandoffInitiatedSchema,
-  HandoffPhotoCapturedSchema,
-  RunUpdatedSchema,
-  RunnerLocationUpdatedSchema,
-} from "./run.js";
-import { SettlementReleasedSchema } from "./settlement.js";
 import { StoreRecordedSchema, StoreRegisteredSchema } from "./store.js";
 import {
   MarketJoinedSchema,
@@ -27,7 +16,7 @@ import {
   ParticipantOnboardedSchema,
   ParticipantRecordedSchema,
 } from "./participant.js";
-import { CartRetiredSchema, PlatformDeliveryPayableRecordedSchema, ProductRetiredSchema, RunExpiredSchema, RunRetiredSchema, RunStartedSchema } from "./archive.js";
+import { CartRetiredSchema, ProductRetiredSchema } from "./archive.js";
 import {
   KycVerificationResultSchema,
   PaymentDispatchRequestedSchema,
@@ -42,8 +31,6 @@ export * from "./intent.js";
 export * from "./discovery.js";
 export * from "./negotiation.js";
 export * from "./cart.js";
-export * from "./run.js";
-export * from "./settlement.js";
 export * from "./store.js";
 export * from "./participant.js";
 export * from "./consumer-policy.js";
@@ -56,10 +43,8 @@ export * from "./registry.js";
 export * from "./notifications.js";
 export * from "./capabilities.js";
 export * from "./store-governance.js";
-export * from "./muster.js";
-export * from "./delivery-payable.js";
-export * from "./auction.js";
 export * from "./fulfillment.js";
+export * from "./logistics-operations.js";
 
 /**
  * Everything a client (buyer / seller / runner app) may send to the edge,
@@ -69,10 +54,6 @@ export const ClientCommandSchema = z.discriminatedUnion("type", [
   IntentPostedSchema,
   NegotiationPriceAdjustedSchema,
   ProductAcceptedSchema,
-  CheckoutRequestedSchema,
-  HandoffChallengeScannedSchema,
-  HandoffPhotoCapturedSchema,
-  RunnerLocationUpdatedSchema,
   StoreRegisteredSchema,
   ParticipantOnboardedSchema,
   MarketJoinedSchema,
@@ -91,17 +72,8 @@ export const ServerEventSchema = z.discriminatedUnion("type", [
   ProductWithdrawnSchema,
   NegotiationPriceAdjustedSchema,
   CartUpdatedSchema,
-  CheckoutAcceptedSchema,
-  RunUpdatedSchema,
-  HandoffInitiatedSchema,
-  HandoffConfirmedSchema,
-  SettlementReleasedSchema,
-  RunStartedSchema,
   ProductRetiredSchema,
   CartRetiredSchema,
-  RunRetiredSchema,
-  RunExpiredSchema,
-  PlatformDeliveryPayableRecordedSchema,
   PaymentHoldPlacedSchema,
   PaymentFundsCapturedSchema,
   PaymentFundsReleasedSchema,

@@ -4,7 +4,15 @@ import {
   CartUpdatedSchema,
   FulfillmentGeoPointSchema,
   PaymentHoldViewSchema,
+  BuyerCheckoutConfirmationResponseSchema,
+  BuyerCheckoutQuoteResponseSchema,
+  BuyerDeliveryOptionsResponseSchema,
   type PaymentHoldView,
+} from "@market-runs/proto";
+export {
+  BuyerCheckoutConfirmationResponseSchema,
+  BuyerCheckoutQuoteResponseSchema,
+  BuyerDeliveryOptionsResponseSchema,
 } from "@market-runs/proto";
 import type { Env } from "../config/env.js";
 import { edgeRedis } from "../config/redis.js";
@@ -33,6 +41,8 @@ const DestinationSchema = z.discriminatedUnion("mode", [
     mode: z.literal("collection"),
     collectionPointId: Id,
     instructions: z.string().trim().min(1).max(2000).optional(),
+    location: FulfillmentGeoPointSchema,
+    sortationPointId: Id.optional(),
   }).strict(),
   z.object({
     mode: z.literal("home"),
@@ -40,6 +50,7 @@ const DestinationSchema = z.discriminatedUnion("mode", [
     plusCode: z.string().trim().min(1).max(100).optional(),
     instructions: z.string().trim().min(1).max(2000).optional(),
     location: FulfillmentGeoPointSchema,
+    sortationPointId: Id.optional(),
   }).strict(),
 ]);
 
@@ -51,6 +62,8 @@ export const FulfillmentQuoteRequestSchema = z.object({
 
 export const FulfillmentDeliveryOptionsRequestSchema = z.object({
   cartId: Id,
+  location: FulfillmentGeoPointSchema,
+  deliveryGroupId: Id.optional(),
   home: z.object({
     address: z.string().trim().min(1).max(1000),
     plusCode: z.string().trim().min(1).max(100).optional(),
@@ -63,53 +76,6 @@ export const FulfillmentCheckoutRequestSchema = z.object({
   cartId: Id,
   quoteId: Id,
   paymentRefs: z.array(z.string().min(1).max(200)).min(1).max(20),
-}).strict();
-
-export const BuyerCheckoutQuoteResponseSchema = z.object({
-  quoteId: Id,
-  cartId: Id,
-  deliveryGroupId: Id,
-  goodsKobo: z.number().int().nonnegative(),
-  deliveryKobo: z.number().int().nonnegative(),
-  totalKobo: z.number().int().nonnegative(),
-  expiresAt: z.number().int().nonnegative(),
-}).strict();
-
-const DeliveryEstimateFields = {
-  goodsKobo: z.number().int().nonnegative(),
-  deliveryKobo: z.number().int().nonnegative(),
-  totalKobo: z.number().int().nonnegative(),
-  estimateExpiresAt: z.number().int().nonnegative(),
-};
-
-export const BuyerDeliveryOptionResponseSchema = z.discriminatedUnion("kind", [
-  z.object({
-    ...DeliveryEstimateFields,
-    kind: z.literal("collection"),
-    collectionPoint: z.object({
-      id: Id,
-      name: z.string().trim().min(1).max(200),
-      location: FulfillmentGeoPointSchema,
-      collectionHours: z.record(z.unknown()),
-      instructions: z.string().trim().min(1).max(2000).optional(),
-    }).strict(),
-  }).strict(),
-  z.object({ ...DeliveryEstimateFields, kind: z.literal("home") }).strict(),
-]);
-
-export const BuyerDeliveryOptionsResponseSchema = z.object({
-  cartId: Id,
-  quoteRequired: z.literal(true),
-  options: z.array(BuyerDeliveryOptionResponseSchema),
-  unavailableCount: z.number().int().nonnegative(),
-}).strict();
-
-export const BuyerCheckoutConfirmationResponseSchema = z.object({
-  deliveryGroupId: Id,
-  status: z.literal("confirmed"),
-  goodsKobo: z.number().int().nonnegative(),
-  deliveryKobo: z.number().int().nonnegative(),
-  totalKobo: z.number().int().nonnegative(),
 }).strict();
 
 const FinalizationReceiptSchema = z.object({

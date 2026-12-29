@@ -9,7 +9,6 @@ import {
   RoutePlanPanel,
   RunnerDispatchPolicyControl,
   type ManualPayoutSubmission,
-  type RouteRunnerPreferenceChange,
   type RunnerLegDispatchPolicy,
 } from "../components/logistics";
 import MusterOrganizationInvitationPanel from "../components/logistics/MusterOrganizationInvitationPanel";
@@ -25,7 +24,6 @@ import {
   getLogisticsRoutes,
   submitLogisticsPayoutWorksheet,
   updateLogisticsDispatchPolicy,
-  updateRouteRunnerPreference,
 } from "../lib/logistics-api";
 import { getLogisticsPerformance } from "../lib/logistics-performance-api";
 import {
@@ -33,8 +31,12 @@ import {
   getSellerPenaltyRecords,
   reviewSellerPenalty,
   saveBagCategoryConfiguration,
-  saveDirectedRouteConfiguration,
   saveLogisticsPointConfiguration,
+  getRouteRestrictions,
+  getMarketPalletPolicies,
+  saveRouteRestriction,
+  retireRouteRestriction,
+  saveMarketPalletPolicy,
 } from "../lib/logistics-configuration-api";
 import { useOpsUser } from "../lib/ops-context";
 import { titleCase } from "../lib/format";
@@ -65,6 +67,8 @@ export default function LogisticsPage() {
   const performance = useAsyncResource(getLogisticsPerformance);
   const categories = useAsyncResource(getBagCategoryConfigurations);
   const penalties = useAsyncResource(getSellerPenaltyRecords);
+  const restrictions = useAsyncResource(getRouteRestrictions);
+  const palletPolicies = useAsyncResource(getMarketPalletPolicies);
   const [selectedRouteState, setSelectedRouteId] = useState("");
   const [selectedWorksheetState, setSelectedWorksheetId] = useState("");
   const [busy, setBusy] = useState("");
@@ -78,7 +82,7 @@ export default function LogisticsPage() {
   const worksheetItems = worksheets.data ?? [];
   const selectedWorksheetId = worksheetItems.some((worksheet) => worksheet.id === selectedWorksheetState) ? selectedWorksheetState : worksheetItems[0]?.id ?? "";
   const selectedWorksheet = worksheetItems.find((worksheet) => worksheet.id === selectedWorksheetId) ?? null;
-  const loading = network.loading || routes.loading || discrepancies.loading || worksheets.loading || performance.loading || categories.loading || penalties.loading;
+  const loading = network.loading || routes.loading || discrepancies.loading || worksheets.loading || performance.loading || categories.loading || penalties.loading || restrictions.loading || palletPolicies.loading;
 
   const refreshRoutes = () => {
     setNow(Date.now());
@@ -93,6 +97,8 @@ export default function LogisticsPage() {
     performance.refresh();
     categories.refresh();
     penalties.refresh();
+    restrictions.refresh();
+    palletPolicies.refresh();
   };
   const perform = async (key: string, action: () => Promise<void>, success: string, refresh: () => void) => {
     setBusy(key);
@@ -109,15 +115,6 @@ export default function LogisticsPage() {
     }
   };
 
-  const changeRunnerPreference = (change: RouteRunnerPreferenceChange) => {
-    if (!canManage || busy) return;
-    void perform(
-      `route:${change.routeId}:${change.legId}`,
-      () => updateRouteRunnerPreference(change),
-      `Runner preference saved for ${change.legId}.`,
-      refreshRoutes,
-    );
-  };
   const changeDispatchPolicy = (policy: RunnerLegDispatchPolicy) => {
     if (!canManage || busy) return;
     void perform(
@@ -139,7 +136,7 @@ export default function LogisticsPage() {
 
   return <div className="page-stack logistics-page">
     <PageHeader title="Logistics" actions={<RefreshButton loading={loading} onClick={refreshAll} />} />
-    <div className="logistics-page-intro"><MapPinned size={18} /><p>Operational network, complete route geometry, sortation discrepancies, and separated manual finance. {canManage || canFinance ? "Changes are submitted to the edge for authorization." : "Viewer access is read-only."}</p></div>
+    <div className="logistics-page-intro"><MapPinned size={18} /><p>Operational network, complete route geometry, sortation discrepancies, same-day Second-Mile payment, and separated manual finance. {canManage || canFinance ? "Changes are submitted to the edge for authorization." : "Viewer access is read-only."}</p></div>
     <ActionNotice message={notice} /><ActionNotice message={mutationError} error />
     <TabList
       label="Logistics control surface"
@@ -150,7 +147,7 @@ export default function LogisticsPage() {
         { id: "configuration", label: "Configuration" },
         { id: "performance", label: "Performance", count: performance.data?.points.length },
         { id: "discrepancies", label: "Packaging", count: discrepancies.data?.length ?? 0 },
-        { id: "finance", label: "Manual finance", count: worksheetItems.length },
+        { id: "finance", label: "Finance", count: worksheetItems.length },
         { id: "verification", label: "Property verification" },
         { id: "rehearsal", label: "Rehearsal" },
         { id: "operators", label: "Operators & invitations" },
@@ -177,8 +174,6 @@ export default function LogisticsPage() {
         plan={selectedRoute}
         loading={routes.loading}
         now={now}
-        readOnly={!canManage || Boolean(busy)}
-        onRunnerChannelPreferenceChange={canManage && !busy ? changeRunnerPreference : undefined}
       />}
       {network.error ? <section className="record-panel"><ErrorState title="Runner assignment policies unavailable" error={network.error} onRetry={network.refresh} /></section> : <RunnerDispatchPolicyControl
         markets={network.data?.dispatchPolicies ?? []}
@@ -199,9 +194,13 @@ export default function LogisticsPage() {
         busy={Boolean(busy)}
         categoryCount={categories.data?.length ?? 0}
         penaltyCount={penalties.data?.length ?? 0}
+        restrictions={restrictions.data ?? []}
+        palletPolicies={palletPolicies.data ?? []}
         onSaveBagCategory={(value) => perform("bag-category", async () => { await saveBagCategoryConfiguration(value); }, `Bag Category ${value.id} v${value.version} saved.`, categories.refresh)}
         onSavePoint={(value) => perform("point", async () => { await saveLogisticsPointConfiguration(value); }, `Point ${value.id} saved with pending verification.`, network.refresh)}
-        onSaveRoute={(value) => perform("route", async () => { await saveDirectedRouteConfiguration(value); }, `Directed Route ${value.id} v${value.version} saved.`, refreshRoutes)}
+        onSaveRestriction={(value) => perform("restriction", async () => { await saveRouteRestriction(value); }, `Route Restriction ${value.originPointId} → ${value.destinationPointId} saved.`, restrictions.refresh)}
+        onRetireRestriction={(id) => perform("restriction", async () => { await retireRouteRestriction(id); }, `Route Restriction ${id} retired.`, restrictions.refresh)}
+        onSavePalletPolicy={(value) => perform("pallet-policy", async () => { await saveMarketPalletPolicy(value); }, `Market Pallet limits for ${value.marketId} saved.`, palletPolicies.refresh)}
         onReviewSellerPenalty={(value) => perform("seller-penalty", async () => { await reviewSellerPenalty(value); }, `Seller Penalty ${value.id} recorded.`, penalties.refresh)}
       />
     </>}

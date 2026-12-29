@@ -8,7 +8,7 @@ import {
 } from "@market-runs/proto";
 import type { LogisticsDatabase } from "./db.js";
 
-export type AutomaticRunnerLeg = "first-mile" | "last-mile";
+export type AutomaticRunnerLeg = "first-mile" | "second-mile" | "last-mile";
 export type FulfillmentExecutionStatus = "earned" | "pending" | "sent" | "queued" | "completed" | "failed";
 
 export interface WeeklyPayoutSchedule {
@@ -47,6 +47,7 @@ export interface CompletedRunnerAssignment {
   completedAt: number;
   recipient: RunRecipientSnapshot;
   evidenceSnapshot: unknown;
+  obligation?: "completed" | "cancellation";
 }
 
 export interface FulfillmentLegSettlement {
@@ -98,7 +99,7 @@ export interface WeeklyPayoutRunResult {
 export interface FulfillmentPayoutStore {
   completedAssignment(assignmentId: string): Promise<CompletedRunnerAssignment | null>;
   commitLegSettlement(record: FulfillmentLegSettlement): Promise<{ record: FulfillmentLegSettlement; idempotent: boolean }>;
-  commitDueCycles(now: Date): Promise<number>;
+  commitDueCycles(now: Date, cadence?: "same-day" | "weekly"): Promise<number>;
   pendingPaymentOutbox(now: Date, limit: number): Promise<FulfillmentOutboxMessage[]>;
   markOutboxPublished(outboxId: string, now: Date): Promise<void>;
   markOutboxFailed(outboxId: string, error: string, now: Date): Promise<void>;
@@ -129,9 +130,6 @@ export function runnerLegSettlementInput(acceptedRunnerPayableKobo: number): Set
 }
 
 export function buildRunnerLegSettlement(assignment: CompletedRunnerAssignment): FulfillmentLegSettlement {
-  if (assignment.leg !== "first-mile" && assignment.leg !== "last-mile") {
-    throw new FulfillmentPayoutError("manual-finance-only", "Only First/Last-Mile assignments have automatic Settlement");
-  }
   const recipient = RunRecipientSnapshotSchema.parse(assignment.recipient);
   if (recipient.runnerId !== assignment.runnerId || recipient.runnerKind !== assignment.runnerChannel) {
     throw new FulfillmentPayoutError("recipient-mismatch", "Assignment and recipient snapshot disagree");
@@ -158,7 +156,7 @@ export function buildRunnerLegSettlement(assignment: CompletedRunnerAssignment):
       account: "runner",
       partyId: assignment.runnerId,
       amountKobo: outcome.runnerKobo,
-      memo: assignment.leg === "first-mile" ? "First-Mile Runner settlement" : "Last-Mile optimized-trip Runner settlement",
+      memo: assignment.obligation === "cancellation" ? "Second-Mile Runner Trip cancellation settlement" : assignment.leg === "first-mile" ? "First-Mile Runner settlement" : assignment.leg === "second-mile" ? "Second-Mile Runner Trip same-day settlement" : "Last-Mile optimized-trip Runner settlement",
     },
     evidenceSnapshot: assignment.evidenceSnapshot,
     completedAt: assignment.completedAt,
@@ -207,9 +205,18 @@ export async function settleCompletedRunnerAssignment(
   if (!assignment) {
     throw new FulfillmentPayoutError(
       "assignment-not-eligible",
-      "A completed First/Last-Mile assignment with confirmed custody evidence and an immutable recipient is required",
+      "A completed Runner assignment with confirmed custody evidence and an immutable recipient is required",
     );
   }
+  return store.commitLegSettlement(buildRunnerLegSettlement(assignment));
+}
+
+export async function settleCancelledRunnerAssignment(
+  store: DrizzleFulfillmentPayoutStore,
+  input: { assignmentId: string; cancellationAmountKobo: number; cancelledAt: number },
+): Promise<{ record: FulfillmentLegSettlement; idempotent: boolean }> {
+  const assignment = await store.cancelledAssignment(input);
+  if (!assignment) throw new FulfillmentPayoutError("cancellation-not-eligible", "An accepted unstarted assignment with the offered cancellation amount and an eligible recipient is required");
   return store.commitLegSettlement(buildRunnerLegSettlement(assignment));
 }
 
@@ -350,7 +357,17 @@ export async function runWeeklyPayoutScheduler(
   paymentQueue: Pick<Queue, "send">,
   now = new Date(),
 ): Promise<WeeklyPayoutRunResult> {
-  const cyclesCommitted = await store.commitDueCycles(now);
+  const cyclesCommitted = await store.commitDueCycles(now, "weekly");
+  const published = await publishFulfillmentPayoutOutbox(store, paymentQueue, now);
+  return { ...published, cyclesCommitted };
+}
+
+export async function runSameDaySecondMilePayoutScheduler(
+  store: FulfillmentPayoutStore,
+  paymentQueue: Pick<Queue, "send">,
+  now = new Date(),
+): Promise<WeeklyPayoutRunResult> {
+  const cyclesCommitted = await store.commitDueCycles(now, "same-day");
   const published = await publishFulfillmentPayoutOutbox(store, paymentQueue, now);
   return { ...published, cyclesCommitted };
 }
@@ -442,7 +459,45 @@ function settlementFromRow(row: Row): FulfillmentLegSettlement {
 }
 
 export class DrizzleFulfillmentPayoutStore implements FulfillmentPayoutStore {
-  constructor(private readonly db: Database) {}
+  constructor(private readonly db: Executor) {}
+
+  private async recipientFor(runnerId: string, channel: "internal" | "gig", marketId: string): Promise<RunRecipientSnapshot | null> {
+    if (channel === "internal") {
+      const pool = await one(this.db, sql`
+        SELECT pm.pool_id, a.id AS account_id, a.bank_code, a.account_number, a.account_name,
+          a.resolved_at, a.created_by, a.created_at
+        FROM runner_pool_memberships pm
+        JOIN runner_pools p ON p.id = pm.pool_id AND p.active = true
+        JOIN pool_settlement_accounts a ON a.pool_id = p.id AND a.revoked_at IS NULL
+        WHERE pm.runner_id = ${runnerId} AND pm.market_id = ${marketId} AND pm.active = true
+        LIMIT 1
+      `);
+      if (!pool) return null;
+      return RunRecipientSnapshotSchema.parse({
+        kind: "pool",
+        runnerKind: "internal",
+        runnerId,
+        poolId: text(pool.pool_id),
+        poolSettlementAccount: {
+          id: text(pool.account_id), poolId: text(pool.pool_id), bankCode: text(pool.bank_code),
+          accountNumber: text(pool.account_number), accountName: text(pool.account_name),
+          resolvedAt: millis(pool.resolved_at), createdBy: text(pool.created_by), createdAt: millis(pool.created_at),
+        },
+      });
+    }
+    const account = await one(this.db, sql`
+      SELECT bank_code, account_number, account_name, verified_at FROM payout_accounts
+      WHERE participant_id = ${runnerId} AND revoked_at IS NULL LIMIT 1
+    `);
+    if (!account) return null;
+    return RunRecipientSnapshotSchema.parse({
+      kind: "participant", runnerKind: "gig", runnerId,
+      payoutAccount: {
+        bankCode: text(account.bank_code), accountNumber: text(account.account_number),
+        accountName: text(account.account_name), verifiedAt: millis(account.verified_at),
+      },
+    });
+  }
 
   async completedAssignment(assignmentId: string): Promise<CompletedRunnerAssignment | null> {
     const assignment = await one(this.db, sql`
@@ -458,69 +513,38 @@ export class DrizzleFulfillmentPayoutStore implements FulfillmentPayoutStore {
       LEFT JOIN logistics_routes r ON r.id = t.route_id AND r.version = t.route_version
       LEFT JOIN logistics_network_points origin ON origin.id = r.origin_point_id
       WHERE a.id = ${assignmentId} AND t.status = 'completed' AND t.completed_at IS NOT NULL
-        AND t.leg IN ('first-mile', 'last-mile')
+        AND t.leg IN ('first-mile', 'second-mile', 'last-mile')
+        AND (
+          t.leg <> 'second-mile' OR NOT EXISTS (
+            SELECT 1 FROM packaging_discrepancies discrepancy
+            WHERE discrepancy.status = 'open' AND discrepancy.cart_id IN (
+              SELECT membership.cart_id FROM fulfillment_trip_pallets trip_pallet
+              JOIN second_mile_load_carts membership ON membership.load_id = trip_pallet.load_id
+              WHERE trip_pallet.trip_id = t.id
+              UNION
+              SELECT membership.cart_id FROM second_mile_load_carts membership
+              WHERE membership.load_id = t.second_mile_load_id
+            )
+          )
+        )
       LIMIT 1
     `);
     if (!assignment) return null;
     const leg = text(assignment.leg) as AutomaticRunnerLeg;
-    const action = leg === "first-mile" ? "sortation-receipt" : "delivery";
+    const action = leg === "first-mile" ? "sortation-receipt" : leg === "second-mile" ? null : "delivery";
     const evidence = await rows(this.db, sql`
       SELECT e.id, e.action, e.photo_refs, e.occurred_at, e.recorded_at
       FROM custody_events e
       WHERE e.trip_id = ${text(assignment.trip_id)} AND e.confirmation_state = 'confirmed'
-        AND (${action} = 'delivery' AND e.action IN ('delivery', 'collection') OR e.action = ${action})
+        AND (${action}::text IS NULL OR ${action} = 'delivery' AND e.action IN ('delivery', 'collection') OR e.action = ${action})
       ORDER BY e.occurred_at, e.id
     `);
     if (evidence.length === 0) return null;
     const runnerId = text(assignment.runner_id);
     const channel = text(assignment.runner_channel) as "internal" | "gig";
     const marketId = text(assignment.market_id);
-    let recipient: RunRecipientSnapshot;
-    if (channel === "internal") {
-      const pool = await one(this.db, sql`
-        SELECT pm.pool_id, a.id AS account_id, a.bank_code, a.account_number, a.account_name,
-          a.resolved_at, a.created_by, a.created_at
-        FROM runner_pool_memberships pm
-        JOIN runner_pools p ON p.id = pm.pool_id AND p.active = true
-        JOIN pool_settlement_accounts a ON a.pool_id = p.id AND a.revoked_at IS NULL
-        WHERE pm.runner_id = ${runnerId} AND pm.market_id = ${marketId} AND pm.active = true
-        LIMIT 1
-      `);
-      if (!pool) return null;
-      recipient = RunRecipientSnapshotSchema.parse({
-        kind: "pool",
-        runnerKind: "internal",
-        runnerId,
-        poolId: text(pool.pool_id),
-        poolSettlementAccount: {
-          id: text(pool.account_id),
-          poolId: text(pool.pool_id),
-          bankCode: text(pool.bank_code),
-          accountNumber: text(pool.account_number),
-          accountName: text(pool.account_name),
-          resolvedAt: millis(pool.resolved_at),
-          createdBy: text(pool.created_by),
-          createdAt: millis(pool.created_at),
-        },
-      });
-    } else {
-      const account = await one(this.db, sql`
-        SELECT bank_code, account_number, account_name, verified_at
-        FROM payout_accounts WHERE participant_id = ${runnerId} AND revoked_at IS NULL LIMIT 1
-      `);
-      if (!account) return null;
-      recipient = RunRecipientSnapshotSchema.parse({
-        kind: "participant",
-        runnerKind: "gig",
-        runnerId,
-        payoutAccount: {
-          bankCode: text(account.bank_code),
-          accountNumber: text(account.account_number),
-          accountName: text(account.account_name),
-          verifiedAt: millis(account.verified_at),
-        },
-      });
-    }
+    const recipient = await this.recipientFor(runnerId, channel, marketId);
+    if (!recipient) return null;
     return {
       assignmentId,
       tripId: text(assignment.trip_id),
@@ -538,6 +562,48 @@ export class DrizzleFulfillmentPayoutStore implements FulfillmentPayoutStore {
         occurredAt: millis(event.occurred_at),
         recordedAt: millis(event.recorded_at),
       })),
+    };
+  }
+
+  async cancelledAssignment(input: { assignmentId: string; cancellationAmountKobo: number; cancelledAt: number }): Promise<CompletedRunnerAssignment | null> {
+    if (!Number.isSafeInteger(input.cancellationAmountKobo) || input.cancellationAmountKobo <= 0) return null;
+    const assignment = await one(this.db, sql`
+      SELECT a.id AS assignment_id, a.trip_id, a.runner_id, a.runner_channel, t.leg,
+        offer.id AS offer_id, offer.route_snapshot,
+        COALESCE(origin.market_id, (
+          SELECT c.market_id FROM fulfillment_plan_groups pg
+          JOIN fulfillment_carts c ON c.delivery_group_id = pg.delivery_group_id
+          WHERE pg.plan_id = t.plan_id ORDER BY c.market_id, c.cart_id LIMIT 1
+        )) AS market_id
+      FROM dispatch_assignments a
+      JOIN fulfillment_trips t ON t.id = a.trip_id AND t.status = 'cancelled' AND t.started_at IS NULL
+      JOIN dispatch_offers offer ON offer.id = a.offer_id AND offer.status = 'accepted'
+      LEFT JOIN logistics_routes r ON r.id = t.route_id AND r.version = t.route_version
+      LEFT JOIN logistics_network_points origin ON origin.id = r.origin_point_id
+      WHERE a.id = ${input.assignmentId} AND t.leg = 'second-mile'
+      LIMIT 1
+    `);
+    if (!assignment) return null;
+    const routeSnapshot = parsed(assignment.route_snapshot as Record<string, unknown>);
+    const earning = routeSnapshot.earningSnapshot as Record<string, unknown> | undefined;
+    if (numeric(earning?.cancellationAmountKobo) !== input.cancellationAmountKobo) return null;
+    const runnerId = text(assignment.runner_id);
+    const channel = text(assignment.runner_channel) as "internal" | "gig";
+    const marketId = text(assignment.market_id);
+    const recipient = await this.recipientFor(runnerId, channel, marketId);
+    if (!recipient) return null;
+    return {
+      assignmentId: input.assignmentId,
+      tripId: text(assignment.trip_id),
+      marketId,
+      leg: "second-mile",
+      runnerId,
+      runnerChannel: channel,
+      acceptedRunnerPayableKobo: input.cancellationAmountKobo,
+      completedAt: input.cancelledAt,
+      recipient,
+      evidenceSnapshot: { kind: "accepted-unstarted-cancellation", offerId: text(assignment.offer_id), cancelledAt: input.cancelledAt },
+      obligation: "cancellation",
     };
   }
 
@@ -614,7 +680,7 @@ export class DrizzleFulfillmentPayoutStore implements FulfillmentPayoutStore {
     return result.map(settlementFromRow);
   }
 
-  async commitDueCycles(now: Date): Promise<number> {
+  async commitDueCycles(now: Date, cadence: "same-day" | "weekly" = "weekly"): Promise<number> {
     return this.db.transaction(async (tx) => {
       const schedules = await this.activeSchedules(tx, now);
       const eligible = await this.lockedEligibleSettlements(tx, now);
@@ -623,7 +689,46 @@ export class DrizzleFulfillmentPayoutStore implements FulfillmentPayoutStore {
         period: WeeklyPayoutPeriod;
         records: FulfillmentLegSettlement[];
       }>();
+      let committed = 0;
       for (const record of eligible) {
+        if (cadence === "same-day" && record.leg !== "second-mile") continue;
+        if (cadence === "weekly" && record.leg === "second-mile") continue;
+        if (record.leg === "second-mile") {
+          const cycleId = `fulfillment-payment-immediate:${record.id}`;
+          const inserted = await rows(tx, sql`
+            INSERT INTO fulfillment_payout_cycles (
+              id, market_id, channel, recipient_kind, recipient_id, schedule_id, schedule_version, schedule_snapshot,
+              period_start, cutoff_at, process_at, total_kobo, status
+            ) VALUES (
+              ${cycleId}, ${record.marketId}, ${record.runnerChannel}, ${record.recipientKind}, ${record.recipientId},
+              ${`same-day:${record.marketId}:${record.runnerChannel}`}, 1, ${JSON.stringify({ mode: "same-day", perTrip: true })}::jsonb,
+              ${date(record.completedAt)}, ${date(now)}, ${date(now)}, ${record.outcome.runnerKobo}, 'committed'
+            ) ON CONFLICT DO NOTHING RETURNING id
+          `);
+          if (inserted.length === 0) continue;
+          await tx.execute(sql`
+            INSERT INTO fulfillment_payout_cycle_legs (cycle_id, settlement_id, amount_kobo, status)
+            VALUES (${cycleId}, ${record.id}, ${record.outcome.runnerKobo}, 'pending')
+          `);
+          await tx.execute(sql`
+            UPDATE fulfillment_leg_settlements
+            SET last_execution_status = 'pending', last_execution_error = NULL, updated_at = now()
+            WHERE id = ${record.id}
+          `);
+          const request = fulfillmentPaymentRequest(record);
+          const outboxId = `outbox:fulfillment-payment:${cycleId}:${record.id}`;
+          await tx.execute(sql`
+            INSERT INTO fulfillment_outbox (
+              id, aggregate_type, aggregate_id, event_type, dedupe_key, payload, status, available_at
+            ) VALUES (
+              ${outboxId}, 'fulfillment-payout-cycle', ${cycleId}, 'fulfillment.payment.dispatch-requested',
+              ${`fulfillment.payment.dispatch-requested:${cycleId}:${record.id}`}, ${JSON.stringify(request)}::jsonb,
+              'pending', ${date(now)}
+            )
+          `);
+          committed += 1;
+          continue;
+        }
         const schedule = schedules.get(`${record.marketId}:${record.runnerChannel}`) ?? defaultScheduleFor(record.marketId, record.runnerChannel);
         const period = weeklyPayoutPeriod(schedule, now);
         if (!period || record.completedAt > period.cutoffAt.getTime()) continue;
@@ -632,7 +737,6 @@ export class DrizzleFulfillmentPayoutStore implements FulfillmentPayoutStore {
         group.records.push(record);
         groups.set(key, group);
       }
-      let committed = 0;
       for (const group of groups.values()) {
         const first = group.records[0]!;
         const totalKobo = group.records.reduce((sum, record) => sum + record.outcome.runnerKobo, 0);

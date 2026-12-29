@@ -1,20 +1,30 @@
 import type { LogisticsFacility, LogisticsMarket, PackagingDiscrepancy } from "./types";
-import type { BagCategoryConfiguration, DirectedRouteConfiguration, PointConfiguration, SellerPenaltyReviewInput } from "./configuration-types";
-import { ErrorState } from "../ops";
+import type {
+  BagCategoryConfiguration,
+  MarketPalletPolicyConfiguration,
+  PointConfiguration,
+  RouteRestrictionConfiguration,
+  RouteRestrictionRecord,
+  SellerPenaltyReviewInput,
+} from "./configuration-types";
+import { ErrorState, StatusBadge } from "../ops";
 import { useResource } from "../../hooks/use-resource";
 import type { OpsStore } from "../../lib/types";
 import BagCategoryConfigurationForm from "./BagCategoryConfigurationForm";
 import PointConfigurationForm from "./PointConfigurationForm";
-import DirectedRouteConfigurationForm from "./DirectedRouteConfigurationForm";
+import RouteRestrictionConfigurationForm from "./RouteRestrictionConfigurationForm";
+import MarketPalletPolicyForm from "./MarketPalletPolicyForm";
 import SellerPenaltyReviewForm from "./SellerPenaltyReviewForm";
 
 export default function OperationalConfigurationPanel({
-  markets, facilities, discrepancies, canManage, canFinance, busy, categoryCount, penaltyCount,
-  onSaveBagCategory, onSavePoint, onSaveRoute, onReviewSellerPenalty,
+  markets, facilities, discrepancies, restrictions, palletPolicies, canManage, canFinance, busy, categoryCount, penaltyCount,
+  onSaveBagCategory, onSavePoint, onSaveRestriction, onRetireRestriction, onSavePalletPolicy, onReviewSellerPenalty,
 }: {
   markets: readonly LogisticsMarket[];
   facilities: readonly LogisticsFacility[];
   discrepancies: readonly PackagingDiscrepancy[];
+  restrictions: readonly RouteRestrictionRecord[];
+  palletPolicies: readonly MarketPalletPolicyConfiguration[];
   canManage: boolean;
   canFinance: boolean;
   busy: boolean;
@@ -22,7 +32,9 @@ export default function OperationalConfigurationPanel({
   penaltyCount: number;
   onSaveBagCategory: (value: BagCategoryConfiguration) => Promise<void>;
   onSavePoint: (value: PointConfiguration) => Promise<void>;
-  onSaveRoute: (value: DirectedRouteConfiguration) => Promise<void>;
+  onSaveRestriction: (value: RouteRestrictionConfiguration) => Promise<void>;
+  onRetireRestriction: (id: string) => Promise<void>;
+  onSavePalletPolicy: (value: MarketPalletPolicyConfiguration) => Promise<void>;
   onReviewSellerPenalty: (value: SellerPenaltyReviewInput) => Promise<void>;
 }) {
   const stores = useResource<{ items: OpsStore[] }>("/ops/api/stores");
@@ -34,7 +46,12 @@ export default function OperationalConfigurationPanel({
     </div>
     <section className="record-panel"><div className="panel-heading"><div><h2>Bag Categories</h2><span>Dimensions, maximum/reference weights, and seller-facing SVG reference</span></div></div><BagCategoryConfigurationForm disabled={!canManage || busy} onSubmit={onSaveBagCategory} /></section>
     <section className="record-panel"><div className="panel-heading"><div><h2>Network Points</h2><span>Location, capacity, Market mappings, and Consolidation storage inputs</span></div></div><PointConfigurationForm markets={markets} disabled={!canManage || busy} onSubmit={onSavePoint} /></section>
-    <section className="record-panel"><div className="panel-heading"><div><h2>Directed Routes</h2><span>OSRM-backed Second-Mile paths between explicitly mapped Points</span></div></div><DirectedRouteConfigurationForm facilities={facilities} disabled={!canManage || busy} onSubmit={onSaveRoute} /></section>
+    <section className="record-panel"><div className="panel-heading"><div><h2>Route Restrictions</h2><span>Only restricted point pairs are configured; other eligible movements are derived</span></div><StatusBadge status={restrictions.length > 0} label={`${restrictions.length} recorded`} /></div><RouteRestrictionConfigurationForm facilities={facilities} disabled={!canManage || busy} onSubmit={onSaveRestriction} />
+      {restrictions.length > 0 && <ul>{restrictions.map((restriction) => <li key={restriction.id}><code>{restriction.originPointId} → {restriction.destinationPointId}</code><span>{restriction.reason}</span><StatusBadge status={restriction.active} />{restriction.active && <button className="text-button" disabled={!canManage || busy} onClick={() => void onRetireRestriction(restriction.id)}>Retire restriction</button>}</li>)}</ul>}
+    </section>
+    <section className="record-panel"><div className="panel-heading"><div><h2>Market Pallet limits</h2><span>Weight, volume, and optional whole-Cart/Bag readiness thresholds</span></div></div><MarketPalletPolicyForm markets={markets} disabled={!canManage || busy} onSubmit={onSavePalletPolicy} />
+      {palletPolicies.length > 0 && <ul>{palletPolicies.map((policy) => <li key={policy.marketId}><strong>{policy.marketId}</strong><span>{policy.maxWeightKg} kg · {policy.maxVolumeCm3} cm³{policy.maxCartCount ? ` · ${policy.maxCartCount} Carts` : ""}{policy.maxBagCount ? ` · ${policy.maxBagCount} Bags` : ""}</span></li>)}</ul>}
+    </section>
     <section className="record-panel"><div className="panel-heading"><div><h2>Seller Penalty review</h2><span>Separate finance/admin ledger with required evidence</span></div></div>{stores.error && <ErrorState title="Seller options unavailable" error={stores.error} onRetry={stores.refresh} />}<SellerPenaltyReviewForm sellers={sellers} markets={markets} discrepancies={discrepancies} disabled={!canFinance || busy} onSubmit={onReviewSellerPenalty} /></section>
   </div>;
 }

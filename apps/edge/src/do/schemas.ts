@@ -1,23 +1,14 @@
 import { z } from "zod";
 import {
-  GeoPointValueSchema,
-  HandoffInitiatedSchema,
   IntentSchema,
   KoboSchema,
   LocationFixSchema,
   ProductRetirementReasonSchema,
   ProductSchema,
-  RunRouteSchema,
-  DeliveryReceiverSchema,
   TimestampSchema,
-  RunDeliveryPricingSchema,
-  RunKindSchema,
-  RunRecipientSnapshotSchema,
-  MusterPointSnapshotSchema,
   RunnerTelemetrySchema,
   RunnerOperationalStatusSchema,
   RunnerKindSchema,
-  PackageMeasurementSchema,
   PackagingSnapshotSchema,
   SellerListingFulfillmentSchema,
 } from "@market-runs/proto";
@@ -62,11 +53,9 @@ export const MarketConfigSchema = z.object({
     deliveryMarginKobo: KoboSchema,
   }),
   /**
-   * Market geography for routing at checkout: the center is the runner's
-   * start and the reference for short Plus Codes; exchange/muster points
-   * resolve stop and delivery names to coordinates. Optional so configs
-   * written before routing landed keep parsing — routing falls back to the
-   * static floor-rate inputs when it is absent.
+   * Market geography supports configured pickup locations and geofence checks.
+   * Replacement checkout still requires fresh OSRM results; missing geography
+   * or routing never authorizes a static or straight-line quote.
    */
   geo: z
     .object({
@@ -226,188 +215,3 @@ export type RematchListingCommand = z.infer<typeof RematchListingCommandSchema>;
 
 export const RematchListingRequestSchema = z.object({ sellerListingId: z.string().min(1).optional() });
 export type RematchListingRequest = z.infer<typeof RematchListingRequestSchema>;
-
-export const InitiateHandoffRequestSchema = HandoffInitiatedSchema.pick({
-  handoffId: true,
-  handoffType: true,
-  exchangePointId: true,
-  storeId: true,
-  counterparty: true,
-});
-export type InitiateHandoffRequest = z.infer<typeof InitiateHandoffRequestSchema>;
-
-export const HandoffRefRequestSchema = z.object({
-  handoffId: z.string().min(1),
-  /** Edge-resolved attribution; never accepted from a client body. */
-  confirmedBy: z.string().min(1),
-});
-export type HandoffRefRequest = z.infer<typeof HandoffRefRequestSchema>;
-
-/** CartDO → RunDO at checkout: the Run projection plus its settlement legs and coefficients. */
-export const SeedRunRequestSchema = z.object({
-  run: z.object({
-    id: z.string().min(1),
-    market: z.string().min(1),
-    status: z.enum(["unassigned", "assigned", "collecting", "delivering", "delivered", "closed", "aborted"]),
-    kind: RunKindSchema.optional(),
-    floorRateKobo: KoboSchema,
-    deliveryPricing: RunDeliveryPricingSchema.optional(),
-    musterPoint: MusterPointSnapshotSchema.optional(),
-    auctionExpiresAt: TimestampSchema.optional(),
-    delivery: z.discriminatedUnion("kind", [
-      z.object({ kind: z.literal("plus-code"), plusCode: z.string().min(1) }),
-      z.object({ kind: z.literal("muster-point"), name: z.string().min(1) }),
-    ]),
-    receiver: DeliveryReceiverSchema.default({ kind: "buyer" }),
-    delegatedByParticipantId: z.string().min(1).optional(),
-    stops: z.array(z.object({
-      sellerName: z.string().min(1),
-      storeId: z.string().min(1).optional(),
-      sellerParticipantId: z.string().min(1).optional(),
-      exchangePoint: z.string().min(1),
-      shopItems: z.array(z.string().min(1)),
-      status: z.enum(["next", "upcoming", "completed"]),
-      legDistanceMeters: z.number().nonnegative().optional(),
-      legDurationSeconds: z.number().nonnegative().optional(),
-      location: GeoPointValueSchema.optional(),
-    })),
-    /** Routed trip path + totals when OSRM was reachable at checkout; absent otherwise. */
-    route: RunRouteSchema.optional(),
-  }),
-  legs: z.array(z.object({
-    /** Participant id remains the payout identity; Store id keys stop completion. */
-    sellerId: z.string().min(1),
-    amountKobo: KoboSchema,
-    storeId: z.string().min(1).optional(),
-  })).min(1),
-  settlement: z.object({
-    goodsCommissionBps: z.number().int().min(0).max(10_000),
-    deliveryMarginKobo: KoboSchema,
-  }),
-  /** Durable identities carried from checkout through to the archive records. */
-  buyerId: z.string().min(1),
-  runnerId: z.string().min(1).nullable(),
-  sellerParticipantIds: z.array(z.string().min(1)).optional(),
-  /** Actual confirmed holds only; omitted in the legacy unpaid development posture. */
-  buyerHoldKobo: KoboSchema.optional(),
-  proposedDeliveryPriceKobo: KoboSchema.optional(),
-  paymentRefs: z.array(z.string().min(1)).default([]),
-});
-export type SeedRunRequest = z.infer<typeof SeedRunRequestSchema>;
-
-export const ClaimRunRequestSchema = z.object({ participantId: z.string().min(1), location: LocationFixSchema.optional() });
-export type ClaimRunRequest = z.infer<typeof ClaimRunRequestSchema>;
-
-export const RunnerTelemetryRequestSchema = RunnerTelemetrySchema;
-export type RunnerTelemetryRequest = z.infer<typeof RunnerTelemetryRequestSchema>;
-
-export const RunnerAssignmentRequestSchema = z.object({
-  runnerId: z.string().min(1),
-  runId: z.string().min(1),
-  destination: RunKindSchema,
-});
-export type RunnerAssignmentRequest = z.infer<typeof RunnerAssignmentRequestSchema>;
-
-export const RunnerAssignmentResponseSchema = z.object({
-  runnerId: z.string().min(1),
-  runnerKind: RunnerKindSchema,
-  poolId: z.string().min(1).optional(),
-  recipient: RunRecipientSnapshotSchema.optional(),
-  operationalStatus: RunnerOperationalStatusSchema,
-  telemetry: RunnerTelemetrySchema,
-  batteryLevel: z.number().int().min(0).max(100),
-});
-export type RunnerAssignmentResponse = z.infer<typeof RunnerAssignmentResponseSchema>;
-
-export const RunnerReleaseRequestSchema = z.object({ runnerId: z.string().min(1), runId: z.string().min(1) });
-export type RunnerReleaseRequest = z.infer<typeof RunnerReleaseRequestSchema>;
-
-export const TripAuctionOfferRequestSchema = z.object({
-  offerId: z.string().min(1),
-  runnerId: z.string().min(1),
-  deliveryPriceKobo: KoboSchema,
-});
-export type TripAuctionOfferRequest = z.infer<typeof TripAuctionOfferRequestSchema>;
-
-export const TripAuctionSelectionRequestSchema = z.object({
-  offerId: z.string().min(1),
-  buyerId: z.string().min(1),
-  /** Confirmed additional hold references; amounts and ownership are read from payments. */
-  paymentRefs: z.array(z.string().min(1)).max(20).default([]),
-});
-export type TripAuctionSelectionRequest = z.infer<typeof TripAuctionSelectionRequestSchema>;
-
-export const MusterAcceptRequestSchema = z.object({ runnerId: z.string().min(1) });
-export type MusterAcceptRequest = z.infer<typeof MusterAcceptRequestSchema>;
-
-export const MusterReceiptRequestSchema = z.object({
-  challengeId: z.string().min(1),
-  challenge: z.string().min(6).max(1000),
-  photoCaptureRef: z.string().min(1),
-  receivedByOperatorId: z.string().min(1),
-});
-export type MusterReceiptRequest = z.infer<typeof MusterReceiptRequestSchema>;
-
-export const BuyerCollectionRequestSchema = z.object({
-  challengeId: z.string().min(1),
-  challenge: z.string().min(6).max(1000),
-  photoCaptureRef: z.string().min(1),
-  collectedByParticipantId: z.string().min(1).nullable().optional(),
-  designatedReceiverName: z.string().trim().min(1).max(100).nullable().optional(),
-  confirmedByOperatorId: z.string().min(1),
-});
-export type BuyerCollectionRequest = z.infer<typeof BuyerCollectionRequestSchema>;
-
-export const MusterMeasurementRequestSchema = z.object({
-  id: z.string().min(1),
-  pointId: z.string().min(1),
-  packages: z.array(PackageMeasurementSchema).min(1),
-  totalActualWeightKg: z.number().finite().positive(),
-  scaleId: z.string().min(1),
-  scaleDisplayCaptureRefs: z.array(z.string().min(1)).min(1),
-  measuredByOperatorId: z.string().min(1),
-  notes: z.string().trim().min(1).max(2000).optional(),
-});
-export type MusterMeasurementRequest = z.infer<typeof MusterMeasurementRequestSchema>;
-
-export const MusterFollowUpRequestSchema = z.object({
-  runId: z.string().min(1),
-  pointId: z.string().min(1),
-  receivedAt: TimestampSchema,
-});
-export type MusterFollowUpRequest = z.infer<typeof MusterFollowUpRequestSchema>;
-
-export const RunTelemetryRequestSchema = z.object({
-  location: LocationFixSchema.optional(),
-  heartbeatAt: TimestampSchema,
-  batteryLevel: z.number().int().min(0).max(100),
-  batteryObservedAt: TimestampSchema,
-});
-export type RunTelemetryRequest = z.infer<typeof RunTelemetryRequestSchema>;
-
-
-export const DisputeRunRequestSchema = z.object({
-  reason: z.string().min(1),
-  /** The disputing participant, adopted from the identity headers at the edge route (ADR-0015). */
-  raisedByParticipantId: z.string().min(1).optional(),
-  /**
-   * Evidence the raiser attaches (ADR-0007: disputes resolve evidence-first).
-   * The RunDO merges these with every handoff photo reference the run holds.
-   */
-  evidenceRefs: z.array(z.string().min(1)).optional(),
-});
-export type DisputeRunRequest = z.infer<typeof DisputeRunRequestSchema>;
-
-/**
- * Ops console → RunDO settle-only adjustment (ADR-0013). The adjustment is
- * expressed entirely as settlement-function inputs; `reason` is human context
- * echoed in the response, not a side channel.
- */
-export const OpsSettleRequestSchema = z.object({
-  mode: z.enum(["completed", "aborted", "disputed"]),
-  /** Disputed mode: whether the evidence was ambiguous (loss absorbed, capped). */
-  ambiguous: z.boolean().optional(),
-  requestedPlatformLossKobo: KoboSchema.optional(),
-  reason: z.string().min(1).optional(),
-});
-export type OpsSettleRequest = z.infer<typeof OpsSettleRequestSchema>;

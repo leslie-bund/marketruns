@@ -1,8 +1,8 @@
 import { DurableObject } from "cloudflare:workers";
 import { z } from "zod";
 import { TelemetryReporter } from "./telemetry.js";
-import { INTENT_TTL_MS, PRESENCE_HEARTBEAT_TTL_MS, marketCloseGateOk, runnerNewWorkEligibility, validateLocationWithinFence } from "@market-runs/domain";
-import type { DiscoveryResponse, Intent, IntentPosted, MarketJoined, Product, RunRecipientSnapshot, RunnerOperationalStatus, RunnerTelemetry, ServerEvent, Store, StoreRegistered } from "@market-runs/proto";
+import { INTENT_TTL_MS, PRESENCE_HEARTBEAT_TTL_MS, marketCloseGateOk, validateLocationWithinFence } from "@market-runs/domain";
+import type { DiscoveryResponse, Intent, IntentPosted, MarketJoined, Product, RunnerOperationalStatus, ServerEvent, Store, StoreRegistered } from "@market-runs/proto";
 import { ProductOfferedSchema, ShopItemRecordSchema } from "@market-runs/proto";
 import type { Env } from "../config/env.js";
 import {
@@ -26,7 +26,6 @@ import { fetchInternal, internalPost } from "./transport.js";
 import { STATE_KEY } from "./state.js";
 import { coreRegistry, headerAuthAllowed } from "../registry/index.js";
 import { validateCaptureMedia } from "../media.js";
-import { approvedInternalRunnerPool } from "../app/runner-work.js";
 import { resolveShopItemDictionaryEntry } from "../app/shop-item-dictionary.js";
 import {
   IntentProductRequestSchema,
@@ -38,10 +37,6 @@ import {
   type IntentProductRequest,
   type IntentProductsResponse,
   type MarketConfig,
-  RunnerTelemetryRequestSchema,
-  RunnerAssignmentRequestSchema,
-  RunnerReleaseRequestSchema,
-  MusterFollowUpRequestSchema,
   RematchListingCommandSchema,
   RematchListingRequestSchema,
   type RematchListingCommand,
@@ -52,16 +47,6 @@ interface StoredIntent {
   intent: Intent;
   /** createdAt + INTENT_TTL_MS; the intent dies here. */
   expiresAt: number;
-}
-
-interface MusterFollowUp {
-  runId: string;
-  pointId: string;
-  receivedAt: number;
-  reminderAt: number;
-  escalationAt: number;
-  reminderMarkedAt?: number;
-  escalationMarkedAt?: number;
 }
 
 interface MarketState {
@@ -81,12 +66,6 @@ interface MarketState {
   /** Participants who joined this market (all roles). */
   members: MarketMember[];
   config?: MarketConfig;
-  runnerTelemetry?: Record<string, RunnerTelemetry>;
-  /** Exclusive live-work ownership; durable membership is deliberately separate. */
-  activeRunnerRuns?: Record<string, string>;
-  runnerCompletedRuns?: Record<string, number>;
-  /** Persistent 24/72-hour collection clocks survive RunDO deletion. */
-  musterFollowUps?: Record<string, MusterFollowUp>;
   /** Global dictionary merges preserve matching for existing Intents. */
   shopItemDictionaryRedirects?: Record<string, string>;
   /** Durable fresh-Product commands awaiting the explicit rematch consumer. */
@@ -107,11 +86,7 @@ function emptyMarketState(): MarketState {
     intentProducts: {},
     stores: [],
     members: [],
-    runnerTelemetry: {},
     shopItemDictionaryRedirects: {},
-    activeRunnerRuns: {},
-    runnerCompletedRuns: {},
-    musterFollowUps: {},
     rematchOutbox: {},
   };
 }
@@ -140,11 +115,7 @@ export class MarketDO extends DurableObject<Env> {
     this.state.intentProducts ??= {}; // storage written before the discovery index existed
     this.state.stores ??= []; // storage written before the store registry existed
     this.state.members ??= []; // storage written before membership existed
-    this.state.runnerTelemetry ??= {};
     this.state.shopItemDictionaryRedirects ??= {};
-    this.state.activeRunnerRuns ??= {};
-    this.state.runnerCompletedRuns ??= {};
-    this.state.musterFollowUps ??= {};
     this.state.rematchOutbox ??= {};
     const url = new URL(request.url);
     const path = url.pathname.endsWith("/") && url.pathname.length > 1 ? url.pathname.slice(0, -1) : url.pathname;
@@ -153,80 +124,6 @@ export class MarketDO extends DurableObject<Env> {
     this.telemetry.beat(this.env, objectName, this.state.marketId ?? objectName);
     if (isWebSocketUpgrade(request)) return acceptHibernatedWebSocket(this.ctx, request, { marketId: this.state.marketId });
     if (request.method === "GET" && path === "/ops/telemetry") return this.telemetry.snapshot(this.env, objectName, this.state.marketId ?? objectName);
-
-    const runnerCoordinationRoute = [
-      "/runner/status",
-      "/runner/reserve",
-      "/runner/global-release",
-      "/runner/eligibility",
-      "/runner/assign",
-      "/runner/release",
-      "/runner/complete",
-      "/muster/receipt",
-      "/muster/follow-ups",
-    ].includes(path);
-    if (runnerCoordinationRoute && request.headers.has("x-resolved-participant-id")) {
-      return notFound("internal Runner coordination route is not participant-addressable");
-    }
-    if (request.method === "GET" && path === "/runner/status") {
-      const runnerId = url.searchParams.get("runnerId") ?? "";
-      return jsonResponse({ activeRunId: this.state.activeRunnerRuns?.[runnerId] ?? null });
-    }
-    if (request.method === "POST" && path === "/runner/reserve") {
-      const parsed = await parseInternal(request, RunnerReleaseRequestSchema);
-      if (!parsed.ok) return parsed.response;
-      return internalErrorGuard(() => this.ctx.blockConcurrencyWhile(async () => {
-        this.state = (await this.ctx.storage.get<MarketState>(STATE_KEY)) ?? emptyMarketState();
-        this.state.activeRunnerRuns ??= {};
-        const active = this.state.activeRunnerRuns[parsed.data.runnerId];
-        if (active && active !== parsed.data.runId) return conflict("runner already has an active Run");
-        this.state.activeRunnerRuns[parsed.data.runnerId] = parsed.data.runId;
-        await this.ctx.storage.put(STATE_KEY, this.state);
-        return jsonResponse({ reserved: true });
-      }));
-    }
-    if (request.method === "POST" && path === "/runner/global-release") {
-      const parsed = await parseInternal(request, RunnerReleaseRequestSchema);
-      if (!parsed.ok) return parsed.response;
-      if (this.state.activeRunnerRuns?.[parsed.data.runnerId] === parsed.data.runId) {
-        delete this.state.activeRunnerRuns![parsed.data.runnerId];
-        await this.ctx.storage.put(STATE_KEY, this.state);
-      }
-      return jsonResponse({ released: true });
-    }
-    if (request.method === "POST" && path === "/runner/telemetry") {
-      const parsed = await parseInternal(request, RunnerTelemetryRequestSchema);
-      if (!parsed.ok) return parsed.response;
-      return internalErrorGuard(() => this.recordRunnerTelemetry(parsed.data, request.headers.get("x-resolved-participant-id")));
-    }
-    if (request.method === "POST" && path === "/runner/eligibility") {
-      const parsed = await parseInternal(request, RunnerAssignmentRequestSchema);
-      if (!parsed.ok) return parsed.response;
-      return internalErrorGuard(async () => {
-        const eligible = await this.runnerEligibility(parsed.data.runnerId, parsed.data.destination, parsed.data.runId);
-        return eligible instanceof Response ? eligible : jsonResponse(eligible);
-      });
-    }
-    if (request.method === "POST" && path === "/runner/assign") {
-      const parsed = await parseInternal(request, RunnerAssignmentRequestSchema);
-      if (!parsed.ok) return parsed.response;
-      return internalErrorGuard(() => this.ctx.blockConcurrencyWhile(() => this.assignRunner(parsed.data)));
-    }
-    if (request.method === "POST" && (path === "/runner/release" || path === "/runner/complete")) {
-      const parsed = await parseInternal(request, RunnerReleaseRequestSchema);
-      if (!parsed.ok) return parsed.response;
-      return internalErrorGuard(() => this.releaseRunner(parsed.data.runnerId, parsed.data.runId, path === "/runner/complete"));
-    }
-    if (request.method === "POST" && path === "/muster/receipt") {
-      const parsed = await parseInternal(request, MusterFollowUpRequestSchema);
-      if (!parsed.ok) return parsed.response;
-      return internalErrorGuard(() => this.scheduleMusterFollowUp(parsed.data));
-    }
-    if (request.method === "GET" && path === "/muster/follow-ups") {
-      const runId = url.searchParams.get("runId");
-      const followUp = runId ? this.state.musterFollowUps?.[runId] : undefined;
-      return jsonResponse({ followUp: followUp ?? null });
-    }
 
     if (request.method === "POST" && path === "/rematch-outbox") {
       const parsed = await parseInternal(request, RematchListingCommandSchema);
@@ -753,195 +650,6 @@ export class MarketDO extends DurableObject<Env> {
     return this.state.config;
   }
 
-  private async recordRunnerTelemetry(data: RunnerTelemetry, resolvedRunnerId: string | null): Promise<Response> {
-    if (resolvedRunnerId !== null && resolvedRunnerId !== data.runnerId) return conflict("runner telemetry may only be written for the authenticated Runner");
-    if (this.state.marketId && this.state.marketId !== data.marketId) return conflict("runner telemetry addresses a different Market");
-    this.state.marketId ??= data.marketId;
-    this.state.runnerTelemetry![data.runnerId] = data;
-    await this.ctx.storage.put(STATE_KEY, this.state);
-    if (!data.currentRunId) return jsonResponse({ recorded: true, alerts: [] });
-    const runStub = this.env.RUN_DO.get(this.env.RUN_DO.idFromName(data.currentRunId));
-    const response = await runStub.fetch(internalPost("/telemetry", {
-      location: data.location,
-      heartbeatAt: data.heartbeatAt,
-      batteryLevel: data.batteryLevel,
-      batteryObservedAt: data.batteryObservedAt,
-    })).catch(() => null);
-    if (!response) return jsonResponse({ recorded: true, alerts: [] });
-    const body = await response.json() as { alerts?: unknown };
-    return jsonResponse({ recorded: true, alerts: body.alerts ?? [] }, response.ok ? 200 : response.status);
-  }
-
-  private globalRunnerCoordinator(): DurableObjectStub {
-    return this.env.MARKET_DO.get(this.env.MARKET_DO.idFromName("runner-assignments"));
-  }
-
-  private async runnerEligibility(runnerId: string, destination: "buyer-location" | "muster-point", forRunId?: string): Promise<Response | {
-    runnerId: string;
-    runnerKind: "internal" | "gig";
-    poolId?: string;
-    recipient?: RunRecipientSnapshot;
-    operationalStatus: RunnerOperationalStatus;
-    telemetry: RunnerTelemetry;
-    batteryLevel: number;
-  }> {
-    const registry = coreRegistry(this.env);
-    const participant = await registry.participant(runnerId);
-    if (participant && participant.kycStatus !== "verified") return conflict("runner identity is not verified");
-    if (!participant && !headerAuthAllowed(this.env)) return conflict("runner participant is unknown");
-    const capability = (await registry.participantCapabilities(runnerId)).find((entry) => entry.capability === "runner");
-    let runnerKind: "internal" | "gig" | null = capability?.runnerKind ?? null;
-    if (capability && (capability.admission !== "admitted" || capability.suspendedAt != null)) {
-      return conflict("runner capability is not admitted and active");
-    }
-    if (!capability && headerAuthAllowed(this.env) && await registry.isInternalRunner(this.state.marketId ?? "", runnerId)) runnerKind = "internal";
-    if (runnerId === "runner:internal" && !participant &&
-        headerAuthAllowed(this.env) && this.env.EDGE_ENV !== "production") {
-      let poolId: string | undefined;
-      let recipient: RunRecipientSnapshot | undefined;
-      const pool = await registry.activeRunnerPool(this.state.marketId ?? "", runnerId);
-      if (pool) {
-        if (!pool.approvedBy || !pool.approvedAt || !pool.riderAssociationId ||
-            (await registry.riderAssociation(pool.riderAssociationId))?.status !== "contracted") {
-          return conflict("legacy demo Runner pool requires approval and a contracted Rider Association");
-        }
-        const account = await registry.currentPoolSettlementAccount(pool.id);
-        if (!account) return conflict("legacy demo Runner pool requires a current Pool Settlement Account");
-        poolId = pool.id;
-        recipient = { kind: "pool", runnerKind: "internal", runnerId, poolId: pool.id, poolSettlementAccount: account };
-      }
-      const config = await this.config();
-      if (!this.state.marketId || !config.geo?.center) return conflict("legacy demo Runner requires configured Market geography");
-      const now = this.now();
-      const telemetry = {
-        runnerId,
-        marketId: this.state.marketId,
-        location: { ...config.geo.center, observedAt: now, accuracyMeters: 1 },
-        heartbeatAt: now,
-        batteryLevel: 100,
-        batteryObservedAt: now,
-      };
-      return {
-        runnerId,
-        runnerKind: "internal",
-        ...(poolId ? { poolId } : {}),
-        ...(recipient ? { recipient } : {}),
-        operationalStatus: {
-          runnerId,
-          available: true,
-          transportMode: "walking",
-          mobilityVerification: "not-required",
-          reputationBps: 0,
-          completedRunCount: this.state.runnerCompletedRuns?.[runnerId] ?? 0,
-          currentWorkload: 0,
-        },
-        telemetry,
-        batteryLevel: telemetry.batteryLevel,
-      };
-    }
-    if (!runnerKind) return conflict("runner capability is not admitted");
-
-    let poolId: string | undefined;
-    let recipient: RunRecipientSnapshot | undefined;
-    if (runnerKind === "internal") {
-      const pool = await approvedInternalRunnerPool(registry, runnerId, this.state.marketId ?? "");
-      if (!pool) return conflict("internal Runner requires an approved application, contracted Rider Association, and active approved pool in this Market");
-      const account = await registry.currentPoolSettlementAccount(pool.id);
-      if (!account) return conflict("internal Runner pool requires a current Pool Settlement Account");
-      poolId = pool.id;
-      recipient = { kind: "pool", runnerKind, runnerId, poolId: pool.id, poolSettlementAccount: account };
-    } else if (destination === "muster-point") {
-      const policy = await registry.marketMusterPolicy(this.state.marketId ?? "");
-      if (policy?.gigRunnersEligible !== true) return conflict("Gig Muster Point eligibility is disabled for this Market");
-    }
-
-    const status = await this.globalRunnerCoordinator().fetch(new Request(`http://do/runner/status?runnerId=${encodeURIComponent(runnerId)}`));
-    if (!status.ok) return errorResponse(502, "runner-availability-unresolved", "the exclusive Runner availability read failed");
-    const activeRun = (await status.json() as { activeRunId: string | null }).activeRunId ?? undefined;
-    const telemetry = this.state.runnerTelemetry?.[runnerId];
-    const now = this.now();
-    const config = await this.config();
-    const checked = runnerNewWorkEligibility({
-      now,
-      location: telemetry?.location,
-      fence: config.geo,
-      heartbeatAt: telemetry?.heartbeatAt,
-      batteryPercent: telemetry?.batteryLevel,
-      activeRunCount: activeRun && activeRun !== forRunId ? 1 : 0,
-    });
-    const reasons: string[] = [...checked.reasons];
-    if (telemetry && (telemetry.batteryObservedAt > now + 5_000 || now - telemetry.batteryObservedAt > PRESENCE_HEARTBEAT_TTL_MS)) {
-      reasons.push("battery-not-fresh");
-    }
-    const mobility = await registry.mobilityVerification(runnerId);
-    const transportMode = mobility?.transportMode ?? "walking";
-    const transportPolicy = (await registry.transportVerificationPolicies(this.state.marketId ?? ""))
-      .find((policy) => policy.transportMode === transportMode);
-    const mobilityCurrent = mobility?.status === "approved" && mobility.revalidationDueAt != null && mobility.revalidationDueAt > now;
-    if (transportPolicy?.requiresMobilityVerification && !mobilityCurrent) reasons.push("mobility-verification-required");
-    if (reasons.length > 0) return errorResponse(409, "runner-not-eligible", "Runner is not eligible for new work", { reasons });
-    const currentWorkload = activeRun && activeRun !== forRunId ? 1 : 0;
-    return {
-      runnerId,
-      runnerKind,
-      ...(poolId ? { poolId } : {}),
-      ...(recipient ? { recipient } : {}),
-      operationalStatus: {
-        runnerId,
-        available: true,
-        transportMode,
-        mobilityVerification: mobility?.status ?? "not-required",
-        reputationBps: 0,
-        completedRunCount: this.state.runnerCompletedRuns?.[runnerId] ?? 0,
-        currentWorkload,
-      },
-      telemetry: telemetry!,
-      batteryLevel: telemetry!.batteryLevel,
-    };
-  }
-
-  private async assignRunner(data: { runnerId: string; runId: string; destination: "buyer-location" | "muster-point" }): Promise<Response> {
-    this.state = (await this.ctx.storage.get<MarketState>(STATE_KEY)) ?? emptyMarketState();
-    this.state.runnerTelemetry ??= {};
-    this.state.shopItemDictionaryRedirects ??= {};
-    this.state.activeRunnerRuns ??= {};
-    this.state.runnerCompletedRuns ??= {};
-    this.state.musterFollowUps ??= {};
-    const eligible = await this.runnerEligibility(data.runnerId, data.destination, data.runId);
-    if (eligible instanceof Response) return eligible;
-    const reserved = await this.globalRunnerCoordinator().fetch(internalPost("/runner/reserve", { runnerId: data.runnerId, runId: data.runId }));
-    if (!reserved.ok) return reserved;
-    this.state.activeRunnerRuns[data.runnerId] = data.runId;
-    await this.ctx.storage.put(STATE_KEY, this.state);
-    return jsonResponse(eligible);
-  }
-
-  private async releaseRunner(runnerId: string, runId: string, completed: boolean): Promise<Response> {
-    const released = await this.globalRunnerCoordinator().fetch(internalPost("/runner/global-release", { runnerId, runId }));
-    if (!released.ok) return errorResponse(502, "runner-release-failed", "the exclusive Runner reservation could not be released");
-    if (this.state.activeRunnerRuns?.[runnerId] === runId) {
-      delete this.state.activeRunnerRuns![runnerId];
-      if (completed) this.state.runnerCompletedRuns![runnerId] = (this.state.runnerCompletedRuns?.[runnerId] ?? 0) + 1;
-      await this.ctx.storage.put(STATE_KEY, this.state);
-    }
-    return jsonResponse({ released: true });
-  }
-
-  private async scheduleMusterFollowUp(data: { runId: string; pointId: string; receivedAt: number }): Promise<Response> {
-    const existing = this.state.musterFollowUps![data.runId];
-    if (existing && (existing.pointId !== data.pointId || existing.receivedAt !== data.receivedAt)) {
-      return conflict("Muster follow-up receipt identity is immutable");
-    }
-    this.state.musterFollowUps![data.runId] = existing ?? {
-      ...data,
-      reminderAt: data.receivedAt + 24 * 60 * 60 * 1000,
-      escalationAt: data.receivedAt + 72 * 60 * 60 * 1000,
-    };
-    await this.ctx.storage.put(STATE_KEY, this.state);
-    await this.scheduleAlarm();
-    return jsonResponse({ followUp: this.state.musterFollowUps![data.runId] });
-  }
-
   private async scheduleAlarm(): Promise<void> {
     const now = this.now();
     const intentExpiry = this.state.intents
@@ -950,16 +658,8 @@ export class MarketDO extends DurableObject<Env> {
         (next, stored) => (next === undefined ? stored.expiresAt : Math.min(next, stored.expiresAt)),
         undefined,
       );
-    const followUpExpiry = Object.values(this.state.musterFollowUps ?? {}).reduce<number | undefined>((next, followUp) => {
-      const due = followUp.reminderMarkedAt === undefined
-        ? followUp.reminderAt
-        : followUp.escalationMarkedAt === undefined ? followUp.escalationAt : undefined;
-      if (due === undefined) return next;
-      return next === undefined ? due : Math.min(next, due);
-    }, undefined);
-    const nextExpiry = intentExpiry === undefined ? followUpExpiry : followUpExpiry === undefined ? intentExpiry : Math.min(intentExpiry, followUpExpiry);
-    if (nextExpiry === undefined) await this.ctx.storage.deleteAlarm();
-    else await this.ctx.storage.setAlarm(nextExpiry);
+    if (intentExpiry === undefined) await this.ctx.storage.deleteAlarm();
+    else await this.ctx.storage.setAlarm(intentExpiry);
   }
 
   async alarm(): Promise<void> {
@@ -968,11 +668,7 @@ export class MarketDO extends DurableObject<Env> {
     this.state.intentProducts ??= {};
     this.state.stores ??= [];
     this.state.members ??= [];
-    this.state.runnerTelemetry ??= {};
     this.state.shopItemDictionaryRedirects ??= {};
-    this.state.activeRunnerRuns ??= {};
-    this.state.runnerCompletedRuns ??= {};
-    this.state.musterFollowUps ??= {};
     const now = this.now();
     const expired = this.state.intents.filter((stored) => stored.expiresAt <= now);
     for (const stored of expired) {
@@ -999,39 +695,6 @@ export class MarketDO extends DurableObject<Env> {
       if (!liveIntentIds.has(intentId)) delete this.state.intentProducts[intentId];
     }
 
-    const registry = coreRegistry(this.env);
-    for (const [runId, followUp] of Object.entries(this.state.musterFollowUps)) {
-      if (await registry.buyerCollection(runId)) {
-        delete this.state.musterFollowUps[runId];
-        continue;
-      }
-      if (followUp.reminderMarkedAt === undefined && now >= followUp.reminderAt) {
-        await registry.appendGovernanceAudit({
-          id: `muster-collection-reminder:${runId}`,
-          actorId: "system:muster-collection",
-          entityType: "muster-point",
-          entityId: followUp.pointId,
-          action: "buyer-collection-reminder-due",
-          evidenceRefs: [],
-          metadata: { runId, dueAt: followUp.reminderAt },
-          occurredAt: now,
-        });
-        followUp.reminderMarkedAt = now;
-      }
-      if (followUp.escalationMarkedAt === undefined && now >= followUp.escalationAt) {
-        await registry.appendGovernanceAudit({
-          id: `muster-collection-escalation:${runId}`,
-          actorId: "system:muster-collection",
-          entityType: "muster-point",
-          entityId: followUp.pointId,
-          action: "buyer-collection-ops-escalation-due",
-          evidenceRefs: [],
-          metadata: { runId, dueAt: followUp.escalationAt },
-          occurredAt: now,
-        });
-        followUp.escalationMarkedAt = now;
-      }
-    }
     await this.ctx.storage.put(STATE_KEY, this.state);
     await this.scheduleAlarm();
   }

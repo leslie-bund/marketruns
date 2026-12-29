@@ -29,7 +29,7 @@ const category = {
 };
 const contract = {
   id: "contract:one", runnerId: "runner:one", leg: "second-mile", channel: "internal", active: true, enabled: true,
-  effectiveFrom: 1800000000000, effectiveTo: null, rate: { amountKobo: 10000, weightAmount: 100, weightUnitKg: 100, distanceKm: 1 }, weightCapacityKg: 30,
+  effectiveFrom: 1800000000000, effectiveTo: null, rate: { amountKobo: 10000, weightAmount: 100, weightUnitKg: 100, distanceKm: 1 }, weightCapacityKg: 30, volumeCapacityCm3: 100000,
 };
 const point = {
   id: "point:one", kind: "consolidation", name: "Consolidation One", location: { latitude: 6.45, longitude: 3.39 },
@@ -82,7 +82,8 @@ test("Runner Contract create, update, and retirement preserve exact ids and comm
   ]);
   await withFetch(async () => { throw new Error("fetch must not run"); }, async () => {
     await assert.rejects(api.saveRunnerContractConfiguration({ ...contract, rate: undefined }), /normalized rate/);
-    await assert.rejects(api.saveRunnerContractConfiguration({ ...contract, weightCapacityKg: undefined }), /actual weight capacity/);
+    await assert.rejects(api.saveRunnerContractConfiguration({ ...contract, weightCapacityKg: undefined }), /weight and volume capacities/);
+    await assert.rejects(api.saveRunnerContractConfiguration({ ...contract, volumeCapacityCm3: undefined }), /weight and volume capacities/);
     await assert.rejects(api.saveRunnerContractConfiguration({ ...contract, bagCapacity: 5 }), /not bag capacity/);
     await assert.rejects(api.updateRunnerContractConfiguration("contract:other", contract), /id cannot change/);
   });
@@ -99,29 +100,31 @@ test("Point writes include storage inputs and require the same returned Point id
   });
 });
 
-test("Directed Route writes preserve complete OSRM geometry and exact ids", async () => {
+test("Route Restriction create and retirement preserve exact endpoints and ids", async () => {
+  const restriction = {
+    originPointId: "point:a", destinationPointId: "point:b", reason: "No transfer vehicle", effectiveFrom: 1800000000000, active: true,
+  };
   await withFetch(async (path, init) => {
-    assert.equal(path, "/ops/api/logistics/routes");
-    assert.deepEqual(JSON.parse(init.body), route);
-    return Response.json({ id: "route:one:1" }, { status: 201 });
-  }, () => api.saveDirectedRouteConfiguration(route));
-  await withFetch(async () => Response.json({ id: "route:other:1" }, { status: 201 }), async () => {
-    await assert.rejects(api.saveDirectedRouteConfiguration(route), /different Directed Route id/);
-  });
+    assert.equal(path, "/ops/api/logistics/route-restrictions");
+    assert.deepEqual(JSON.parse(init.body), restriction);
+    return Response.json({ ...restriction, id: "restriction:one" }, { status: 201 });
+  }, () => api.saveRouteRestriction(restriction));
+  await withFetch(async (path, init) => {
+    assert.equal(path, "/ops/api/logistics/route-restrictions/restriction%3Aone");
+    assert.equal(init.method, "DELETE");
+    return Response.json({ restrictionId: "restriction:one", active: false });
+  }, () => api.retireRouteRestriction("restriction:one"));
+  await assert.rejects(api.saveRouteRestriction({ ...restriction, destinationPointId: "point:a" }), /endpoints must differ/);
 });
 
-test("Directed Route preview uses the server OSRM contract and validates the response", async () => {
-  const preview = {
-    originPointId: "point:a", destinationPointId: "point:b", marketIds: ["Balogun"],
-    geometry: { type: "LineString", coordinates: [[3.39, 6.45], [3.4, 6.46]] },
-    distanceMeters: 1400, durationMs: 300000, calculatedAt: 1800000000000, expiresAt: 1800086400000,
-  };
-  const result = await withFetch(async (path, init) => {
-    assert.equal(path, "/ops/api/logistics/routes/preview");
-    assert.deepEqual(JSON.parse(init.body), { originPointId: "point:a", destinationPointId: "point:b" });
-    return Response.json(preview);
-  }, () => api.previewDirectedRoute({ originPointId: "point:a", destinationPointId: "point:b" }));
-  assert.deepEqual(result, preview);
+test("Market Pallet policy writes use exact capacity limits", async () => {
+  const policy = { marketId: "Balogun", maxWeightKg: 500, maxVolumeCm3: 100000, maxCartCount: 10, maxBagCount: 20 };
+  await withFetch(async (path, init) => {
+    assert.equal(path, "/ops/api/logistics/markets/Balogun/pallet-policy");
+    assert.deepEqual(JSON.parse(init.body), policy);
+    return Response.json(policy);
+  }, () => api.saveMarketPalletPolicy(policy));
+  await assert.rejects(api.saveMarketPalletPolicy({ ...policy, maxWeightKg: 0 }), /greater than 0/);
 });
 
 test("Seller Penalty review posts exact evidence and parses the separate ledger", async () => {
@@ -177,34 +180,35 @@ test("interactive map selections normalize coordinates to four decimals", async 
 test("configuration forms expose leg-specific fields and disable non-authorized roles", async () => {
   const panel = (await server.ssrLoadModule("/src/components/logistics/OperationalConfigurationPanel.tsx")).default;
   const html = renderToStaticMarkup(createElement(panel, {
-    markets: [], facilities: [], discrepancies: [], canManage: false, canFinance: false, busy: false,
+    markets: [], facilities: [], discrepancies: [], restrictions: [], palletPolicies: [], canManage: false, canFinance: false, busy: false,
     categoryCount: 0, penaltyCount: 0,
     onSaveBagCategory: async () => {}, onSavePoint: async () => {},
-    onSaveRoute: async () => {}, onReviewSellerPenalty: async () => {},
+    onSaveRestriction: async () => {}, onRetireRestriction: async () => {}, onSavePalletPolicy: async () => {}, onReviewSellerPenalty: async () => {},
   }));
-  for (const label of ["Bag Categories", "Network Points", "Directed Routes", "Seller Penalty review"]) assert.match(html, new RegExp(label));
+  for (const label of ["Bag Categories", "Network Points", "Route Restrictions", "Market Pallet limits", "Seller Penalty review"]) assert.match(html, new RegExp(label));
   assert.match(html, /Save Bag Category/);
   assert.match(html, /Record Seller Penalty/);
   assert.match(html, /never deducts Settlement/);
   assert.match(html, /Search Seller Participant/);
   assert.match(html, /Search Market/);
   assert.match(html, /Search Packaging discrepancy \(optional\)/);
-  assert.match(html, /Loading map preview/);
-  assert.doesNotMatch(html, /Bag Category id|Contract id|Runner Participant id|Point id|Directed Route id|Review id|Seller Participant id|Market id/);
-  assert.equal((html.match(/<button class="primary-button" disabled="" type="submit">/g) ?? []).length, 4);
+  assert.doesNotMatch(html, /Bag Category id|Contract id|Runner Participant id|Point id|Review id|Seller Participant id|Market id/);
+  for (const label of ["Save Bag Category", "Create Point", "Create Route Restriction", "Save Market Pallet limits", "Record Seller Penalty"]) assert.match(html, new RegExp(label));
   const [source, styles, routeForm] = await Promise.all([
     readFile(new URL("../src/pages/LogisticsPage.tsx", import.meta.url), "utf8"),
     readFile(new URL("../src/pages/LogisticsPage.css", import.meta.url), "utf8"),
-    readFile(new URL("../src/components/logistics/DirectedRouteConfigurationForm.tsx", import.meta.url), "utf8"),
+    readFile(new URL("../src/components/logistics/RouteRestrictionConfigurationForm.tsx", import.meta.url), "utf8"),
   ]);
-  assert.match(routeForm, /DirectedRoutePreviewMap/);
-  assert.match(routeForm, /previewDirectedRoute/);
-  assert.doesNotMatch(routeForm, /GeoJSON LineString<textarea|OSRM distance \(meters\)|OSRM duration \(milliseconds\)/);
+  assert.match(routeForm, /PagedOptionField/);
+  assert.match(routeForm, /Create Route Restriction/);
+  assert.doesNotMatch(routeForm, /preview|GeoJSON LineString<textarea|OSRM distance \(meters\)|OSRM duration \(milliseconds\)/);
   assert.match(styles, /\.record-panel > \.form-stack \{ padding: 18px; \}/);
   assert.match(source, /id: "configuration"/);
   assert.match(source, /canManage=\{user\.role === "admin"\}/);
   assert.match(source, /await saveBagCategoryConfiguration\(value\)/);
   assert.match(source, /await reviewSellerPenalty\(value\)/);
+  assert.match(source, /await saveRouteRestriction\(value\)/);
+  assert.match(source, /await saveMarketPalletPolicy\(value\)/);
 });
 
 

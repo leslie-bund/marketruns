@@ -32,7 +32,11 @@ export function runnerTripToCard(input: RunnerProposedTrip): ProposedRunnerTrip 
           id: stop.id,
           label: stopLabels[stop.kind],
           coordinate: stop.location,
-          ...(stop.instructions === undefined ? {} : { detail: stop.instructions }),
+          ...(() => {
+            const manifest = stop.manifest ? `Load: ${stop.manifest.loadPalletIds.join(", ") || "none"}; unload: ${stop.manifest.unloadPalletIds.join(", ") || "none"}; through: ${stop.manifest.throughPalletIds.join(", ") || "none"}.` : undefined;
+            const detail = [stop.instructions, manifest].filter(Boolean).join(" ");
+            return detail ? { detail } : {};
+          })(),
         })),
       geometry: coordinates,
       distanceMeters: route.distanceMeters,

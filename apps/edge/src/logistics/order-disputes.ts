@@ -87,6 +87,7 @@ export interface OrderDisputeDirectory {
   latestResolvedForCart(cartId: string): Promise<OrderDisputeRecord | null>;
   listDisputes(query: OrderDisputeListQuery): Promise<{ items: OrderDisputeRecord[]; total: number }>;
   listSettlements(query: OrderDisputeListQuery): Promise<{ items: Array<Record<string, unknown>>; total: number }>;
+  listLedger(query: OrderDisputeListQuery): Promise<{ items: Array<Record<string, unknown>>; total: number }>;
 }
 
 export interface OrderDisputeRouteOptions {
@@ -245,6 +246,10 @@ export function opsFinalOrderRoutes(options: OrderDisputeRouteOptions = {}): Hon
     const query = ListQuerySchema.parse(c.req.query());
     return jsonResponse(await directory.listSettlements(query));
   }));
+  app.get("/final-order-ledger", withDependencies(options, async (c, { directory }) => {
+    const query = ListQuerySchema.parse(c.req.query());
+    return jsonResponse(await directory.listLedger(query));
+  }));
   app.post("/final-order-disputes/:cartId/resolution", requireOpsRole("admin"), withDependencies(options, async (c, { store, directory }) => {
     const cartId = pathParam(c, "cartId");
     const input = await jsonBody(c, ResolveDisputeSchema);
@@ -378,6 +383,47 @@ export class DrizzleOrderDisputeDirectory implements OrderDisputeDirectory {
         refundRequest: row.refund_request === null ? null : parsed(row.refund_request), evidenceSnapshot: parsed(row.evidence_snapshot),
         disputeResolutionSnapshot: row.dispute_resolution_snapshot === null ? null : parsed(row.dispute_resolution_snapshot),
         policySnapshot: parsed(row.policy_snapshot), createdAt: millis(row.created_at),
+      })),
+      total: Number(count?.count ?? 0), limit: query.limit, offset: query.offset,
+    };
+  }
+
+  async listLedger(query: OrderDisputeListQuery) {
+    const marketId = query.marketId ?? null;
+    const [items, count] = await Promise.all([
+      rows(this.db, sql`
+        SELECT * FROM (
+          SELECT entry.id, entry.settlement_id, settlement.market_id, settlement.cart_id, NULL AS trip_id,
+            entry.account, entry.party_id, entry.debit_kobo, entry.credit_kobo, entry.memo, entry.created_at
+          FROM fulfillment_order_ledger_entries entry
+          JOIN fulfillment_order_settlements settlement ON settlement.id = entry.settlement_id
+          UNION ALL
+          SELECT entry.id, entry.settlement_id, settlement.market_id, NULL AS cart_id, settlement.trip_id,
+            entry.account, entry.party_id, entry.debit_kobo, entry.credit_kobo, entry.memo, entry.created_at
+          FROM fulfillment_ledger_entries entry
+          JOIN fulfillment_leg_settlements settlement ON settlement.id = entry.settlement_id
+        ) ledger
+        WHERE (${marketId}::text IS NULL OR ledger.market_id = ${marketId})
+        ORDER BY ledger.created_at DESC, ledger.id LIMIT ${query.limit} OFFSET ${query.offset}
+      `),
+      one(this.db, sql`
+        SELECT (
+          SELECT count(*)::int FROM fulfillment_order_ledger_entries entry
+          JOIN fulfillment_order_settlements settlement ON settlement.id = entry.settlement_id
+          WHERE (${marketId}::text IS NULL OR settlement.market_id = ${marketId})
+        ) + (
+          SELECT count(*)::int FROM fulfillment_ledger_entries entry
+          JOIN fulfillment_leg_settlements settlement ON settlement.id = entry.settlement_id
+          WHERE (${marketId}::text IS NULL OR settlement.market_id = ${marketId})
+        ) AS count
+      `),
+    ]);
+    return {
+      items: items.map((row) => ({
+        id: String(row.id), settlementRecordId: String(row.settlement_id), marketId: String(row.market_id),
+        cartId: row.cart_id === null ? null : String(row.cart_id), tripId: row.trip_id === null ? null : String(row.trip_id),
+        account: String(row.account), partyId: row.party_id === null ? null : String(row.party_id),
+        debitKobo: Number(row.debit_kobo), creditKobo: Number(row.credit_kobo), memo: String(row.memo), createdAt: millis(row.created_at),
       })),
       total: Number(count?.count ?? 0), limit: query.limit, offset: query.offset,
     };

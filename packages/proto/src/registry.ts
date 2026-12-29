@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { GeoPointValueSchema } from "./run.js";
+import { GeoPointValueSchema } from "./primitives.js";
 import type { LocationFix } from "./primitives.js";
 
 export const MarketGeofenceSchema = z.object({

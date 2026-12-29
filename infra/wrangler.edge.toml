@@ -8,13 +8,12 @@ bindings = [
   { name = "MARKET_DO", class_name = "MarketDO" },
   { name = "PRODUCT_DO", class_name = "ProductDO" },
   { name = "CART_DO", class_name = "CartDO" },
-  { name = "RUN_DO", class_name = "RunDO" },
   { name = "PARTICIPANT_DO", class_name = "ParticipantDO" }
 ]
 
 [[migrations]]
 tag = "v1"
-new_sqlite_classes = ["MarketDO", "ProductDO", "CartDO", "RunDO"]
+new_sqlite_classes = ["MarketDO", "ProductDO", "CartDO"]
 
 [[migrations]]
 tag = "v2"
@@ -84,7 +83,6 @@ OSRM_BASE_URL = "https://router.project-osrm.org"
 name = "market-runs-edge-staging"
 
 [env.staging.vars]
-PAYMENTS_REQUIRED = "true"
 OPS_BASE_URL = "https://market-runs-edge-staging.leslie-bund.workers.dev"
 OPS_DASHBOARD_URL = "https://market-runs-ops-staging.leslie-bund.workers.dev"
 RESEND_FROM_EMAIL = "Market Runs <hello@updates.marketruns.org>"
@@ -99,13 +97,12 @@ bindings = [
   { name = "MARKET_DO", class_name = "MarketDO" },
   { name = "PRODUCT_DO", class_name = "ProductDO" },
   { name = "CART_DO", class_name = "CartDO" },
-  { name = "RUN_DO", class_name = "RunDO" },
   { name = "PARTICIPANT_DO", class_name = "ParticipantDO" }
 ]
 
 [[env.staging.migrations]]
 tag = "v1"
-new_sqlite_classes = ["MarketDO", "ProductDO", "CartDO", "RunDO"]
+new_sqlite_classes = ["MarketDO", "ProductDO", "CartDO"]
 
 [[env.staging.migrations]]
 tag = "v2"

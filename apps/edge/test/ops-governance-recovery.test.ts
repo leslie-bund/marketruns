@@ -5,8 +5,6 @@ import type { Env } from "../src/config/env.js";
 import { requestId } from "../src/app/middleware/request-id.js";
 import { archiveAdminRoutes } from "../src/ops-console/archive-proxy.js";
 import { managementRoutes } from "../src/ops-console/management.js";
-import { musterAdminRoutes } from "../src/app/routes/muster-admin.js";
-import { payableProxyRoutes } from "../src/app/routes/payable-proxy.js";
 import { storeGovernanceAdminRoutes } from "../src/app/routes/store-governance-admin.js";
 import { coreRegistry } from "../src/registry/index.js";
 import { bindings, readJson } from "./helpers.js";
@@ -23,8 +21,6 @@ function app(role: Role, db?: unknown): Hono<{ Bindings: Env }> {
   });
   edge.route("/ops/api", managementRoutes());
   edge.route("/ops/api", storeGovernanceAdminRoutes());
-  edge.route("/ops/api", musterAdminRoutes());
-  edge.route("/ops/api", payableProxyRoutes());
   edge.route("/ops/api", archiveAdminRoutes());
   return edge;
 }
@@ -40,40 +36,6 @@ async function request(
     ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
   }), options.env ?? bindings);
 }
-
-describe("authenticated viewer oversight", () => {
-  it("allows read-only Market, Store, Pool, Muster, Settlement, and payable GETs but not mutations", async () => {
-    const env = new Proxy(bindings, {
-      get: (target, property, receiver) => {
-        if (property === "OPS_ARCHIVE_URL") return "https://archive.example.test";
-        if (property === "ARCHIVE_SERVICE") return { fetch: async () => Response.json({ items: [], total: 0, limit: 50, offset: 0 }) } as Fetcher;
-        return Reflect.get(target, property, receiver);
-      },
-    }) as Env;
-    const viewer = app("viewer");
-    for (const path of [
-      "/ops/api/markets",
-      "/ops/api/stores",
-      "/ops/api/runner-pools",
-      "/ops/api/admin/store-revisions",
-      "/ops/api/admin/muster/points",
-      "/ops/api/admin/settlements",
-      "/ops/api/admin/platform-delivery-payables",
-    ]) {
-      const response = await request(viewer, path, { env });
-      expect(response.status, `${path}: ${await response.clone().text()}`).toBe(200);
-    }
-
-    for (const [path, body] of [
-      ["/ops/api/markets", { name: `Viewer Market ${crypto.randomUUID()}` }],
-      ["/ops/api/admin/muster/points", {}],
-      ["/ops/api/admin/platform-delivery-payables/payable:unknown/resolution", { externalReference: "x", evidenceRef: "x", note: "x" }],
-    ] as const) {
-      const response = await request(viewer, path, { body, env });
-      expect(response.status, `${path}: ${await response.clone().text()}`).toBe(403);
-    }
-  });
-});
 
 describe("recoverable Ops Market and Pool writes", () => {
   it("persists geofence columns on Market create and config update", async () => {

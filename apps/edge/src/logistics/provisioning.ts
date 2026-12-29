@@ -1,9 +1,5 @@
 import { sql, type SQL } from "drizzle-orm";
-import {
-  planCartLogisticsRoute,
-  type LogisticsNetwork,
-  type LogisticsPlanningReason,
-} from "@market-runs/domain";
+import type { LogisticsPlanningReason } from "@market-runs/domain";
 import type { LogisticsDatabase } from "./db.js";
 
 export interface RehearsalProvisioningRequest {
@@ -29,23 +25,24 @@ export interface RehearsalPointState {
   marketIds: readonly string[];
 }
 
-export interface RehearsalRouteState {
-  id: string;
-  version: number;
-  leg: "first-mile" | "second-mile" | "last-mile";
+export interface RehearsalRouteRestrictionState {
   originPointId: string;
-  destinationPointId: string | null;
-  active: boolean;
-  distanceMeters?: number;
-  durationMs?: number;
-  transportEstimateKobo?: number;
-  handlingPerBagKobo?: number;
+  destinationPointId: string;
+}
+
+export interface RehearsalPalletPolicyState {
+  marketId: string;
+  maxWeightKg: number;
+  maxVolumeCm3: number;
+  maxCartCount: number | null;
+  maxBagCount: number | null;
 }
 
 export interface RehearsalProvisioningSnapshot {
   markets: readonly RehearsalMarketState[];
   points: readonly RehearsalPointState[];
-  routes: readonly RehearsalRouteState[];
+  routeRestrictions: readonly RehearsalRouteRestrictionState[];
+  palletPolicies: readonly RehearsalPalletPolicyState[];
 }
 
 export type RehearsalProvisioningFailureCode =
@@ -55,11 +52,12 @@ export type RehearsalProvisioningFailureCode =
   | "sortation-not-operational"
   | "sortation-market-mapping-missing"
   | "missing-consolidation"
+  | "missing-pallet-policy"
   | "missing-route"
   | "no-feasible-path";
 
 export interface RehearsalProvisioningCheck {
-  code: "market-pair" | "markets-active" | "shared-sortation" | "sortation-operational" | "sortation-mappings" | "consolidation" | "second-mile-route" | "market-paths";
+  code: "market-pair" | "markets-active" | "shared-sortation" | "sortation-operational" | "sortation-mappings" | "consolidation" | "pallet-policy" | "second-mile-route" | "market-paths";
   status: "pass" | "fail";
   message: string;
   failureCode?: RehearsalProvisioningFailureCode;
@@ -126,70 +124,6 @@ function check(
   };
 }
 
-function marketNetwork(
-  marketId: string,
-  sortationPointId: string,
-  snapshot: RehearsalProvisioningSnapshot,
-): LogisticsNetwork {
-  const points: LogisticsNetwork["points"] = [{
-    id: marketId,
-    kind: "market",
-    operational: true,
-    verified: true,
-    verificationDueAt: null,
-    capacityBags: Number.MAX_SAFE_INTEGER,
-    occupiedBags: 0,
-    cutoffAt: null,
-    receivingHours: [],
-  }, ...snapshot.points.map((point) => ({
-    id: point.id,
-    kind: point.kind,
-    operational: operational(point, 0),
-    verified: point.verification === "verified",
-    verificationDueAt: point.verificationDueAt,
-    capacityBags: point.bagCapacity,
-    occupiedBags: 0,
-    cutoffAt: null,
-    receivingHours: [],
-  }))];
-  const firstMile: LogisticsNetwork["edges"] = snapshot.points.some((point) => point.id === sortationPointId && point.kind === "sortation") ? [{
-    id: `first-mile:${marketId}:${sortationPointId}`,
-    version: 1,
-    kind: "first-mile",
-    originPointId: marketId,
-    destinationPointId: sortationPointId,
-    osrmDistanceMeters: 0,
-    osrmDurationMs: 0,
-    transportEstimateKobo: 0,
-    rateSnapshot: { id: "rehearsal:first-mile", version: 1, handlingPerBagKobo: 0 },
-    active: true,
-  }] : [];
-  const directed = snapshot.routes.flatMap((route): LogisticsNetwork["edges"] => {
-    if (route.destinationPointId === null || route.leg !== "second-mile" || !Number.isSafeInteger(route.version) || route.version <= 0 ||
-        !Number.isSafeInteger(route.distanceMeters ?? 1) || !Number.isSafeInteger(route.durationMs ?? 0) ||
-        !Number.isSafeInteger(route.transportEstimateKobo ?? 0) || !Number.isSafeInteger(route.handlingPerBagKobo ?? 0)) return [];
-    const destination = snapshot.points.find((point) => point.id === route.destinationPointId);
-    if (!destination) return [];
-    return [{
-      id: route.id,
-      version: route.version,
-      kind: destination.kind === "consolidation" ? "consolidation-route" : "sortation-transfer",
-      originPointId: route.originPointId,
-      destinationPointId: route.destinationPointId,
-      osrmDistanceMeters: route.distanceMeters ?? 1,
-      osrmDurationMs: route.durationMs ?? 0,
-      transportEstimateKobo: route.transportEstimateKobo ?? 0,
-      rateSnapshot: {
-        id: `rehearsal:${route.id}`,
-        version: route.version,
-        handlingPerBagKobo: route.handlingPerBagKobo ?? 0,
-      },
-      active: route.active,
-    }];
-  });
-  return { points, edges: [...firstMile, ...directed] };
-}
-
 function pathPlans(
   request: RehearsalProvisioningRequest,
   snapshot: RehearsalProvisioningSnapshot,
@@ -197,51 +131,34 @@ function pathPlans(
 ): RehearsalMarketPathPlan[] {
   return request.marketIds.map((marketId, index) => {
     const sortationPointId = requestedSortationIds(request)[index]!;
-    const candidates = consolidationPointIds.map((consolidationPointId) => planCartLogisticsRoute({
-      ...marketNetwork(marketId, sortationPointId, snapshot),
-      cart: {
-        cartId: `rehearsal:${marketId}`,
-        buyerId: "rehearsal:buyer",
-        paymentStatus: "paid",
-        originMarketId: marketId,
-        sortationPointId,
-        bagCount: 1,
-        bagVolumeCm3: 1,
-        referenceWeightKg: 1,
-      },
-      finalConsolidationPointId: consolidationPointId,
-      now: request.now,
-    })).map((plan, consolidationIndex) => ({ plan, consolidationPointId: consolidationPointIds[consolidationIndex]! }));
-    const planned = candidates.filter((candidate) => candidate.plan.status === "planned").sort((left, right) => {
-      if (left.plan.status !== "planned" || right.plan.status !== "planned") return 0;
-      return left.plan.totalEstimatedCostKobo - right.plan.totalEstimatedCostKobo ||
-        left.plan.totalEstimatedDurationMs - right.plan.totalEstimatedDurationMs ||
-        left.plan.edgeIds.join(",").localeCompare(right.plan.edgeIds.join(","));
-    })[0];
-    if (planned?.plan.status === "planned") {
+    const feasible = consolidationPointIds.filter((consolidationPointId) => !snapshot.routeRestrictions.some((restriction) =>
+      restriction.originPointId === sortationPointId && restriction.destinationPointId === consolidationPointId
+    ));
+    const consolidationPointId = feasible[0] ?? null;
+    if (!consolidationPointId) {
       return {
         marketId,
         sortationPointId,
-        status: "planned",
-        consolidationPointId: planned.consolidationPointId,
-        pointIds: planned.plan.pointIds,
-        edgeIds: planned.plan.edgeIds,
-        routeVersions: planned.plan.transportLegs.map((leg) => ({ routeId: leg.edgeId, version: leg.edgeVersion })),
-        totalEstimatedCostKobo: planned.plan.totalEstimatedCostKobo,
-        reasons: [],
+        status: "no-path",
+        consolidationPointId: null,
+        pointIds: [],
+        edgeIds: [],
+        routeVersions: [],
+        totalEstimatedCostKobo: null,
+        reasons: [{ code: "route-restricted", pointId: sortationPointId }, { code: "no-path" }],
       };
     }
-    const reasons = candidates.flatMap((candidate) => candidate.plan.reasons);
+    const routeId = `derived:rehearsal:${marketId}:${sortationPointId}:${consolidationPointId}`;
     return {
       marketId,
       sortationPointId,
-      status: "no-path",
-      consolidationPointId: null,
-      pointIds: [],
-      edgeIds: [],
-      routeVersions: [],
-      totalEstimatedCostKobo: null,
-      reasons: [...new Map(reasons.map((reason) => [`${reason.code}:${reason.pointId ?? ""}:${reason.edgeId ?? ""}`, reason])).values()],
+      status: "planned",
+      consolidationPointId,
+      pointIds: [marketId, sortationPointId, consolidationPointId],
+      edgeIds: [routeId],
+      routeVersions: [{ routeId, version: 1 }],
+      totalEstimatedCostKobo: 0,
+      reasons: [],
     };
   });
 }
@@ -277,6 +194,10 @@ export function evaluateRehearsalProvisioning(
     reasons: [],
   }));
   const pathsReady = plans.every((plan) => plan.status === "planned");
+  const palletPoliciesReady = marketPairValid && request.marketIds.every((marketId) => {
+    const policy = snapshot.palletPolicies.find((candidate) => candidate.marketId === marketId);
+    return Boolean(policy && policy.maxWeightKg > 0 && policy.maxVolumeCm3 > 0);
+  });
   const routeVersions = [...new Map(plans.flatMap((plan) => plan.consolidationPointId === null ? [] : plan.routeVersions.map((route) => ({
     ...route,
     consolidationPointId: plan.consolidationPointId!,
@@ -301,9 +222,12 @@ export function evaluateRehearsalProvisioning(
     check("consolidation", consolidationPointIds.length > 0, "missing-consolidation",
       "At least one operational Consolidation Point with positive capacity serves both Markets.",
       "No active, verified, unexpired Consolidation Point with positive bag and volume capacity is explicitly mapped to both Markets."),
+    check("pallet-policy", palletPoliciesReady, "missing-pallet-policy",
+      "Every Market has positive Pallet weight and volume limits.",
+      "Each Market requires configured positive Pallet weight and volume limits."),
     check("second-mile-route", pathsReady, "missing-route",
-      "Active Second-Mile Route versions connect every Market path to an eligible Consolidation Point.",
-      "Each Market requires active direct or bounded multi-hop Second-Mile Route versions to an eligible Consolidation Point."),
+      "Derived Second-Mile movements connect every Market to an eligible Consolidation Point without stored route configuration.",
+      "A Route Restriction or missing point eligibility leaves at least one Market without a derived path."),
     check("market-paths", pathsReady, "no-feasible-path",
       "Every Market has an independent feasible acyclic Cart Path; see pathPlans for the selected points and edges.",
       "At least one Market has no feasible Cart Path; inspect pathPlans reasons for node, capacity, cutoff, hop, and edge failures."),
@@ -346,8 +270,8 @@ export async function readRehearsalProvisioningChecklist(
   db: LogisticsDatabase,
   request: RehearsalProvisioningRequest,
 ): Promise<RehearsalProvisioningChecklist> {
-  if (!validRequest(request)) return evaluateRehearsalProvisioning(request, { markets: [], points: [], routes: [] });
-  const [marketRows, pointRows, routeRows] = await Promise.all([
+  if (!validRequest(request)) return evaluateRehearsalProvisioning(request, { markets: [], points: [], routeRestrictions: [], palletPolicies: [] });
+  const [marketRows, pointRows, restrictionRows, palletPolicyRows] = await Promise.all([
     rows(db, sql`
       SELECT id, active FROM markets WHERE id = ANY(${textArray(request.marketIds)}::text[])
     `),
@@ -361,8 +285,12 @@ export async function readRehearsalProvisioningChecklist(
       GROUP BY p.id
     `),
     rows(db, sql`
-      SELECT id, version, leg, origin_point_id, destination_point_id, active, distance_meters, duration_ms
-      FROM logistics_routes WHERE leg = 'second-mile'
+      SELECT origin_point_id, destination_point_id FROM logistics_route_restrictions
+      WHERE active = true AND effective_from <= ${new Date(request.now).toISOString()}
+        AND (effective_to IS NULL OR effective_to > ${new Date(request.now).toISOString()})
+    `),
+    rows(db, sql`
+      SELECT * FROM market_pallet_policies WHERE market_id = ANY(${textArray(request.marketIds)}::text[])
     `),
   ]);
   return evaluateRehearsalProvisioning(request, {
@@ -377,15 +305,16 @@ export async function readRehearsalProvisioningChecklist(
       usableVolumeCm3: Number(point.usable_volume_cm3),
       marketIds: parseJson(point.market_ids as string[]),
     })),
-    routes: routeRows.map((route) => ({
-      id: String(route.id),
-      version: Number(route.version),
-      leg: String(route.leg) as RehearsalRouteState["leg"],
-      originPointId: String(route.origin_point_id),
-      destinationPointId: route.destination_point_id === null ? null : String(route.destination_point_id),
-      active: Boolean(route.active),
-      ...(Number.isFinite(Number(route.distance_meters)) ? { distanceMeters: Number(route.distance_meters) } : {}),
-      ...(Number.isFinite(Number(route.duration_ms)) ? { durationMs: Number(route.duration_ms) } : {}),
+    routeRestrictions: restrictionRows.map((restriction) => ({
+      originPointId: String(restriction.origin_point_id),
+      destinationPointId: String(restriction.destination_point_id),
+    })),
+    palletPolicies: palletPolicyRows.map((policy) => ({
+      marketId: String(policy.market_id),
+      maxWeightKg: Number(policy.max_weight_kg),
+      maxVolumeCm3: Number(policy.max_volume_cm3),
+      maxCartCount: policy.max_cart_count === null ? null : Number(policy.max_cart_count),
+      maxBagCount: policy.max_bag_count === null ? null : Number(policy.max_bag_count),
     })),
   });
 }

@@ -545,11 +545,11 @@ describe("First and Second-Mile offer economics", () => {
       route: secondRoute, policy: policy("second-mile"),
       contracts: [{
         id: "contract:second", runnerId: "runner:second", leg: "second-mile", channel: "internal",
-        rate: { amountKobo: 100, weightAmount: 2, weightUnitKg: 1, distanceKm: 2 }, weightCapacityKg: 20,
+        rate: { amountKobo: 100, weightAmount: 2, weightUnitKg: 1, distanceKm: 2 }, weightCapacityKg: 20, volumeCapacityCm3: 20_000,
       }],
       offers: [], broadcastAt: null, groups: [deliveryGroup],
       secondMileLoad: {
-        id: "load:one", palletId: "pallet:one", cartIds: ["cart:group:legs"], bagCount: 2, weightCapacityKg: 20,
+        id: "load:one", palletId: "pallet:one", palletIds: ["pallet:one"], cartIds: ["cart:group:legs"], bagCount: 2, weightCapacityKg: 20, volumeCapacityCm3: 20_000,
         declaredVolumeCm3: 2_000, actualWeightKg: null, actualVolumeCm3: null, referenceWeightKg: 10,
       },
       lastMilePlan: null,

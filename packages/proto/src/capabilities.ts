@@ -232,3 +232,24 @@ export const RunnerRiskAlertSchema = z.object({
 export type RunnerRiskAlert = z.infer<typeof RunnerRiskAlertSchema>;
 
 export const RUNNER_MINIMUM_NEW_WORK_BATTERY_PERCENT = 50;
+
+export const CalibratedScaleSchema = z.object({
+  id: z.string().min(1),
+  pointId: z.string().min(1),
+  assetTag: z.string().trim().min(1).max(200),
+  active: z.boolean(),
+  calibrationDueAt: TimestampSchema,
+  createdAt: TimestampSchema,
+  updatedAt: TimestampSchema,
+});
+export type CalibratedScale = z.infer<typeof CalibratedScaleSchema>;
+
+export const ScaleCalibrationRecordSchema = z.object({
+  id: z.string().min(1),
+  scaleId: z.string().min(1),
+  evidenceRefs: z.array(z.string().min(1)).min(1),
+  calibratedBy: z.string().min(1),
+  calibratedAt: TimestampSchema,
+  validUntil: TimestampSchema,
+}).refine((value) => value.validUntil > value.calibratedAt, { message: "calibration validity must be after calibration" });
+export type ScaleCalibrationRecord = z.infer<typeof ScaleCalibrationRecordSchema>;

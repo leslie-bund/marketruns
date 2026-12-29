@@ -27,7 +27,7 @@ export function CaptureMediaInput({ purpose, value, onChange, onBusyChange }: {
     try {
       const picture = await camera.current?.takePictureAsync({ quality: 0.6 });
       if (!picture?.uri) throw new Error("The camera did not return a picture.");
-      const photo = await uploadCapture(picture.uri, undefined, { purpose });
+      const photo = await uploadCapture(picture.uri, { purpose });
       onChange({ ...value, photo });
     } catch (error) {
       Alert.alert("Capture failed", error instanceof Error ? error.message : String(error));
@@ -55,7 +55,7 @@ export function CaptureMediaInput({ purpose, value, onChange, onBusyChange }: {
       if (!recordingResult?.uri) throw new Error("The camera did not return a video.");
       const durationMs = Date.now() - startedAt;
       const contentType = recordingResult.uri.toLowerCase().endsWith(".mov") ? "video/quicktime" : "video/mp4";
-      const video = await uploadCapture(recordingResult.uri, undefined, { contentType, durationMs, purpose });
+      const video = await uploadCapture(recordingResult.uri, { contentType, durationMs, purpose });
       onChange({ ...value, video });
     } catch (error) {
       Alert.alert("Recording failed", error instanceof Error ? error.message : String(error));

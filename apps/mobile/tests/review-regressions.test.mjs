@@ -1,50 +1,11 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { auctionTopUpKobo, recoverPendingAuctionSelection } from "../src/features/buyer/auction-state.ts";
 import { backgroundTasksActive, batteryPercent } from "../src/features/runner/presence-rules.ts";
 import { trustedEdgeMediaUrl } from "../src/api/config.ts";
 
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
-const auction = read("src/features/buyer/TripAuctionPanel.tsx");
-const auctionApi = read("src/api/adr.ts");
 const presence = read("src/features/runner/presence.tsx");
-
-test("a lower offer needs no top-up when the proposed delivery price is above Floor Rate", () => {
-  const floorRateKobo = 1_000;
-  const proposedPriceKobo = 1_200;
-  assert.equal(auctionTopUpKobo(900, proposedPriceKobo), 0);
-  assert.equal(auctionTopUpKobo(floorRateKobo, proposedPriceKobo), 0);
-  assert.equal(auctionTopUpKobo(1_500, proposedPriceKobo), 300);
-  assert.match(auction, /auctionTopUpKobo\(offer\.deliveryPriceKobo, heldDeliveryKobo\)/);
-});
-
-test("server pending selection and funding restore a higher-price selection after remount", () => {
-  const pendingSelection = {
-    offerId: "offer:higher",
-    funding: { selectedPriceKobo: 1_500, heldDeliveryKobo: 1_200, requiredTopUpKobo: 300, overHoldKobo: 0 },
-  };
-  const view = {
-    pendingSelection,
-    offers: [{ id: "offer:higher", deliveryPriceKobo: 1_500 }],
-  };
-  assert.deepEqual(recoverPendingAuctionSelection(view), pendingSelection);
-  assert.equal(recoverPendingAuctionSelection({
-    pendingSelection,
-    offers: [{ id: "offer:higher", deliveryPriceKobo: 1_400 }],
-  }), null);
-  assert.match(auctionApi, /pendingSelection\?:/);
-  assert.match(auction, /recoverPendingAuctionSelection\(auction\.data\)/);
-  assert.match(auction, /setPending\(recovered\)/);
-});
-
-test("provider-open payment recovery remains connected to the server-restored pending selection", () => {
-  assert.match(auction, /candidate\.stage === "provider-open"/);
-  assert.match(auction, /candidate\.stage === "confirmation-unknown"/);
-  assert.match(auction, /void confirmAttempt\(attempt\)/);
-  assert.match(auction, /finishSelection\(pending\.offerId/);
-  assert.match(auction, /active && active\.stage !== "ready"/);
-});
 
 test("background remount restores collection when either native task is still active", () => {
   assert.equal(backgroundTasksActive({ locationStarted: true, geofenceStarted: false }), true);

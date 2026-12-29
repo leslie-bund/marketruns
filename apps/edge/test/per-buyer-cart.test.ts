@@ -67,35 +67,6 @@ async function driveToCart(market: string, buyerId: string, suffix: string): Pro
  * buyer cannot check out the other's cart.
  */
 describe("per-buyer cart and run keys", () => {
-  it("two buyers accept → separate carts, separate runs, concurrent checkouts do not collide", async () => {
-    const cartA = await driveToCart("iso", "buyer:iso-a", "a");
-    const cartB = await driveToCart("iso", "buyer:iso-b", "b");
-    expect(cartA).toBe("cart:iso:buyer:iso-a");
-    expect(cartB).toBe("cart:iso:buyer:iso-b");
-
-    // One buyer cannot check out the other's cart.
-    const poached = await postJson(
-      "/command",
-      { type: "checkout.requested", cartId: cartB, delivery: { kind: "plus-code", plusCode: "6FR5+8X Lagos" } },
-      "buyer:iso-a",
-    );
-    expect(poached.status).toBe(409);
-
-    // Concurrent checkouts: each lands on its own cart and seeds its own run.
-    const delivery = { kind: "plus-code", plusCode: "6FR5+8X Lagos" };
-    const [checkoutA, checkoutB] = await Promise.all([
-      postJson("/command", { type: "checkout.requested", cartId: cartA, delivery }, "buyer:iso-a"),
-      postJson("/command", { type: "checkout.requested", cartId: cartB, delivery }, "buyer:iso-b"),
-    ]);
-    expect(checkoutA.status).toBe(200);
-    expect(checkoutB.status).toBe(200);
-    const eventA = await readJson(checkoutA);
-    const eventB = await readJson(checkoutB);
-    expect(eventA.runId).toBe("run:cart:iso:buyer:iso-a");
-    expect(eventB.runId).toBe("run:cart:iso:buyer:iso-b");
-    expect(eventA.runId).not.toBe(eventB.runId);
-  });
-
   it("rejects acceptance by a buyer other than the intent owner", async () => {
     expect((await postIntent("iso-owner-intent", "iso-owner", "buyer:iso-owner")).status).toBe(200);
     expect((await offerProduct("iso-owner-product", "iso-owner-intent", "iso-owner")).status).toBe(200);
@@ -181,36 +152,3 @@ describe("market close-gate rollover", () => {
 });
 
 /** Disputes record who raised them: the header identity is adopted at the route (ADR-0015). */
-describe("dispute attribution", () => {
-  it("records raisedByParticipantId from the identity headers; a second dispute is 409", async () => {
-    expect((await postIntent("dsp-intent-1", "dsp", "buyer:dsp")).status).toBe(200);
-    expect((await offerProduct("dsp-product-1", "dsp-intent-1", "dsp")).status).toBe(200);
-    expect((await acceptProduct("dsp-product-1", "buyer:dsp")).status).toBe(200);
-    const accepted = await checkout("cart:dsp:buyer:dsp", { kind: "plus-code", plusCode: "6FR5+8X Lagos" }, "buyer:dsp");
-    expect(accepted.status).toBe(200);
-    const runId = String((await readJson(accepted)).runId);
-
-    const raised = await postJson(`/runs/${runId}/dispute`, { reason: "items missing from the bag" }, "buyer:dsp");
-    expect(raised.status).toBe(200);
-    const body = await readJson(raised);
-    expect(body.disputed).toBe(true);
-    expect(body.reason).toBe("items missing from the bag");
-    expect(body.raisedByParticipantId).toBe("buyer:dsp");
-
-    const again = await postJson(`/runs/${runId}/dispute`, { reason: "still unhappy" }, "buyer:dsp");
-    expect(again.status).toBe(409);
-  });
-
-  it("anonymous disputes still work, with no attribution", async () => {
-    expect((await postIntent("dsp-intent-2", "dsp2")).status).toBe(200);
-    expect((await offerProduct("dsp-product-2", "dsp-intent-2", "dsp2")).status).toBe(200);
-    expect((await acceptProduct("dsp-product-2")).status).toBe(200);
-    const accepted = await checkout("cart:dsp2:buyer:anonymous");
-    expect(accepted.status).toBe(200);
-    const runId = String((await readJson(accepted)).runId);
-
-    const raised = await postJson(`/runs/${runId}/dispute`, { reason: "late delivery" });
-    expect(raised.status).toBe(200);
-    expect((await readJson(raised)).raisedByParticipantId).toBeNull();
-  });
-});

@@ -18,7 +18,7 @@ If you change anything these documents describe, update them in the same change.
 - Cloudflare Workers, Queues, R2, and Cron Triggers; ProductDO and CartDO remain for serialized live commerce concurrency, but logistics is not DO-per-object and timers are not restricted to DO alarms
 - **One unsharded Postgres** on Neon via Hyperdrive — system of record and ledger, never D1 for money — with schemas/migrations bundled by owning domain and a transactional outbox
 - **Selective serverless Redis** for bounded-staleness display/observability caches and distributed rate limits — with epoch invalidation, request coalescing, origin-fill budgets, and fresh Postgres authorization for every mutation. Redis holds derived ephemeral state only (ADR-0045)
-- TypeScript everywhere; zod schemas shared between edge and clients in `packages/proto`, with buyer-safe schemas that omit internal supply-chain data by construction
+- TypeScript everywhere; zod schemas shared between edge and clients in `packages/proto`, with buyer-safe schemas that expose only the explicit checkout Sortation choice and omit internal supply-chain execution data by construction
 - Expo React Native remains the single Participant client; one new Next.js Muster operator app with its own BFF and Better Auth Organizations/point roles is the target point-operations surface; the existing dedicated Ops app remains
 - Payments and KYC vendors behind internal abstractions (ADR-0009); vendor names never appear in the domain model
 - OSRM self-hosted for quotes and runner route proposals; results cached for at most 24 hours, and unavailable/expired routing means **no quote**, never a straight-line/static fallback
@@ -36,7 +36,7 @@ apps/edge/         # domain authority; current legacy Hono app/five DOs/operator
 apps/archive/      # current retirement/history consumer; replacement durable logistics reads move to domain-owned Postgres and outbox consumers
 apps/identity/     # current hybrid biometric worker; target augments canonical Participants through Better Auth without replacing HMAC/device/fresh-face controls
 apps/biometrics/   # private identity-only ArcFace/MiniFASNet service; no mobile route or capture persistence (ADR-0027)
-apps/payments/     # provider execution/refunds/holds; target automatic weekly First/Last-Mile legs only, never synthetic manual-finance Dispatch
+apps/payments/     # provider execution/refunds/holds; target weekly First/Last-Mile and same-day Second-Mile execution, never synthetic manual-finance Dispatch
 apps/mobile/       # Expo Participant app; target hides internal supply chain and links Muster camera confirmation without requesting media-library access
 apps/muster/       # target Next.js Muster operator app + BFF, Better Auth Organizations/point roles, linked camera operations through edge authority
 apps/ops/          # existing React + Vite global Ops app; target gains mapped logistics network, finance, and monitoring
@@ -55,7 +55,7 @@ Account/Profile onboarding precedes post-onboarding Smile ID identity verificati
 ## Target state mapping (ADR-0039, 0040, 0042, 0044)
 
 - **ProductDO** per fresh Product: negotiation, accept-once, retirement. **CartDO** per buyer per Market: shared pre-payment deadline and checkout concurrency. Their live state may be deleted only after checkout and its outbox effects are durable.
-- **Postgres** owns Seller Listings, Stores, paid Cart records, Buyer Delivery Groups, Sortation/Consolidation Points, Directed Routes, Cart Paths, Delivery Legs, logical Pallets, append-only Custody Events, Runner Worksheets, finance review, auth/organization records, retention schedules, performance projections, and oversight reads. Logistics uses CRUD, never a DO per group/point/leg/pallet.
+- **Postgres** owns Seller Listings, Stores, paid Cart records, Buyer Delivery Groups, Sortation/Consolidation Points, Route Restrictions, Quoted Delivery Plans, Execution Plans, Cart Paths, Delivery Legs, logical Pallets, append-only Custody Events, Runner Contracts/Worksheets, finance review, auth/organization records, retention schedules, performance projections, and oversight reads. Logistics uses CRUD, never a DO per group/point/leg/pallet.
 - **One Postgres, no sharding.** Domain-bundled schemas/migrations have clear owners and stable cross-domain ids; this is not permission for independent databases or ad-hoc cross-domain writes.
 - **Transactional outbox** commits domain state and outgoing messages together. Queues and Cron Triggers own asynchronous/scheduled work, with idempotent consumers, retries, DLQs, and commit-before-enqueue for money. Durable checkout precedes DO deletion and supports retry without a second charge or fulfillment graph.
 - **R2** holds private listing/custody/property/identity media behind authorized capture/read contracts. Retention is listing-lifetime, final-handoff-relative, point-closure-relative, or seven-day breadcrumbs as specified below; narrow lawful holds and safe account deletion apply.
@@ -64,22 +64,23 @@ Account/Profile onboarding precedes post-onboarding Smile ID identity verificati
 
 - Seller Listings are persistent and reusable. Every seller response is a **fresh Product**; unpaid Cart release retires that Product and never restores its id, acceptance, negotiation, or retirement history. Reusing the Listing is not literal Product resurrection.
 - Carts remain single-Market. Paid Carts for one Buyer may form a multi-Market Buyer Delivery Group without losing their individual financial, custody, and dispute identities.
-- Each Cart independently selects its first operational local Sortation Point and a lowest-cost feasible directed path to its Buyer Delivery Group's final Consolidation Point. First Mile and its cost are seller/Pickup Location → that chosen Sortation Point by Runner or Seller self-submission. Direct and bounded-hop, acyclic multi-sortation paths are allowed; shared physical sortation is optional and requires explicit mappings and cheapest-feasible selection, never mandatory convergence.
-- Every facility-to-facility movement is a Second-Mile Trip in logical Pallets containing **whole Carts only**, including Sortation → Sortation transfers. Last Mile is optional Consolidation → home.
-- Path optimization uses quoted transport plus sortation handling, dwell, capacity, cutoff, and risk. OSRM geometry/distance remains mandatory where applicable but is never a straight-line-only objective or fallback.
-- Replanning is permitted only under pre-pickup/no-reprice rules. It cannot rewrite custody or silently change an assigned Runner; changed work requires the explicit assignment/acceptance transition.
-- There is **no buyer Runner auction**. Each Delivery Leg gives the preferred eligible Internal/Gig Runner a two-minute right of first refusal, then opens to all enabled channels for eight minutes. Networks are internal-only by default until Gig participation is explicitly enabled.
-- Second/Last-Mile Route Proposals include stop sequence and map geometry. Last-Mile optimization may combine multiple Delivery Groups into one Runner Trip. Buyer UI and API schemas never expose Pallet composition, other buyers/groups, internal points, Cart Paths, allocation windows, worksheets, compensation, or internal route geometry.
+- Single-Market checkout selects an operational local Sortation Point automatically. Multi-Market checkout offers the buyer Sortation A/B convergence plus nearest-Consolidation collection or home delivery, with a charge and ETA range for each choice. First Mile remains seller/Pickup Location → the applicable local Sortation Point by Runner or Seller self-submission.
+- The immutable Quoted Delivery Plan is separate from the versioned Execution Plan. Muster may coordinate routine post-checkout replanning until final Consolidation without repricing, rewriting custody, or silently changing an assigned Runner. Ordinary revisions end at Runner assignment.
+- Connectivity derives from eligible points and optional Ops Route Restrictions, never mandatory advance route provisioning. OSRM geometry/distance remains mandatory where applicable with no straight-line/static fallback.
+- A Second-Mile Runner Trip may execute multiple facility-to-facility Delivery Legs in logical Pallets containing **whole Carts only**. Per-stop manifests record loading, unloading, and through-Carts; weight and volume capacity apply to every segment. Multi-Market trips have at most three destination stops; single-Market trips may visit each eligible local Sortation Point once before final Consolidation.
+- Market-configured Pallet readiness triggers automatic sitewide routing/offers. Ready Pallets anchor capacity-compatible, OSRM-proximate multi-stop combinations. Market close automatically releases every remaining full or partial Pallet in that Market; unready Pallets in open Markets remain waiting.
+- There is **no buyer Runner auction**. First-Mile legs and complete Second/Last-Mile Runner Trips give the preferred eligible Internal/Gig Runner a two-minute right of first refusal, then open to all enabled channels for eight minutes. Networks are internal-only by default until Gig participation is explicitly enabled.
+- Second/Last-Mile Route Proposals include stop sequence, manifests, and map geometry. Last-Mile optimization may combine multiple Delivery Groups into one Runner Trip. Buyer tracking exposes only high-level status and ETA; the narrow Sortation checkout choice does not expose Pallet composition, other buyers/groups, Execution Plan changes, internal operations, allocation windows, worksheets, compensation, or internal route geometry.
 - Abandonment is server-authoritative. Presence loss or a client assertion cannot rewrite assignment, custody, or money.
 - Nonoperational points are excluded from new quotes and OSRM candidates, including as intermediate transfer nodes. Existing goods, custody, and quotes persist and require evidence-preserving recovery.
 - There is **no designated receiver feature**. Final Handoff is to the Buyer and starts a separate 30-minute dispute clock for each Cart in the group.
 
 ## Ops network and Muster performance (target ADR-0044)
 
-- The Ops performance map covers **all Markets, Sortation/Consolidation Points, and Directed Routes**, including sortation transfers, with point status/capacity and route state/direction. Multi-hop paths never hide or bypass nonoperational, unmapped, capacity-constrained, or cutoff-ineligible intermediate resources.
+- The Ops performance map covers **all Markets, Sortation/Consolidation Points, Route Restrictions, and actual/proposed routes**, including sortation transfers, with point status/capacity and route state/direction. Multi-hop paths never hide or bypass nonoperational, unmapped, capacity-constrained, or cutoff-ineligible intermediate resources.
 - Per-point reads separate inbound/outbound Cart and bag counts and report capacity use, average/p95 dwell, on-time dispatch, discrepancy/damage, evidence compliance, volume-days/demurrage, cost per Cart/bag, and platform logistics variance. Insufficient samples produce `null`, never fabricated zeroes or perfect scores.
 - Muster remains the scoped point-operations surface and evidence source through edge authority; it does not own a parallel performance ledger. Ops aggregates retain their source records, observation windows, and denominators.
-- Standalone Last-Mile customer charges, one optimized-trip Runner payable, and their platform variance remain distinct from Cart Path costs and other platform logistics variance. None creates buyer repricing, duplicate Runner payables, or synthetic sortation/Second-Mile Dispatch.
+- Standalone Last-Mile customer charges, one optimized-trip Runner payable, and their platform variance remain distinct from Second-Mile trip/point costs and other platform logistics variance. None creates buyer repricing, duplicate Runner payables, or synthetic sortation Dispatch. Accepted Second-Mile whole-trip payables use same-day Dispatch.
 
 ## Pricing and money doctrine (target ADR-0041)
 
@@ -87,8 +88,10 @@ The upfront Delivery Quote itemizes fixed First-Mile Consignment Fees + Sortatio
 
 Each Delivery Group receives a standalone Last-Mile customer quote, but an optimized multi-group Runner Trip pays the Runner **one Floor Rate for the whole trip**. The platform absorbs variance in either direction; neither buyers nor the Runner are repriced to make the allocations tie.
 
-- First/Last-Mile runner obligations use canonical Settlement and automatic weekly Dispatch with per-leg idempotency, retries/DLQ, and reconciliation.
-- Second-Mile Runner Worksheets record actual weight/distance/contract and require manual weekly approval; consolidation actual volume-days require manual monthly review. Neither automatically Dispatches nor reprices the buyer. Reviewed manual payment evidence is write-once.
+- First/Last-Mile Runner obligations use canonical Settlement and automatic weekly Dispatch with per-leg idempotency, retries/DLQ, and reconciliation.
+- A published Second-Mile offer snapshots a fixed whole-trip payable from the route estimate and normalized average of active eligible Runner Contracts. Contracts are versioned, effective-dated, historically visible, and inactivatable without rewriting existing snapshots.
+- Evidence-valid Second-Mile Runner Trips use canonical Settlement and individual same-day Dispatch. Runner Worksheets preserve actual weight/volume/distance/route and contract terms for discrepancy review and Platform Logistics Variance without changing the accepted payable or buyer quote. Only the discrepancy-affected trip waits for manual review.
+- Consolidation actual volume-days require manual monthly review with write-once payment evidence and no automatic Dispatch or buyer repricing.
 - Sortation Partner compensation is completely outside Settlement and Dispatch through external payroll/invoices. Ops may link external references for oversight but never creates synthetic money legs.
 - Seller Penalties are Ops-reviewed entries in a separate ledger, never hidden Settlement deductions, buyer charges, or logistics-variance balancing entries.
 - All other money movement remains canonical Settlement → provider execution; admin review never edits amounts arbitrarily or accepts client-supplied legs. Refund ambiguity still reconciles exact provider history before retry, and statutory consumer rights survive the fast dispute pause.
@@ -97,8 +100,8 @@ Each Delivery Group receives a standalone Last-Mile customer quote, but an optim
 
 | Clock/period | Target rule | Owner |
 |---|---|---|
-| Preferred-runner right of first refusal | 2 min per Delivery Leg | Logistics allocation |
-| All-enabled-channel allocation | Following 8 min per Delivery Leg; no automatic lowest-price/buyer selection | Logistics allocation |
+| Preferred-runner right of first refusal | 2 min per First-Mile Delivery Leg or complete Second/Last-Mile Runner Trip | Logistics allocation |
+| All-enabled-channel allocation | Following 8 min per offered leg/trip; no automatic lowest-price/buyer selection | Logistics allocation |
 | Gig supply | Disabled/internal-only until explicitly enabled | Market/network configuration |
 | OSRM route cache | Maximum 24 h; stale/unavailable route = no quote | Routing |
 | Included Consolidation Storage | First 24 h in upfront quote; actual volume-days monthly manual finance | Pricing + Ops finance |
@@ -106,7 +109,7 @@ Each Delivery Group receives a standalone Last-Mile customer quote, but an optim
 | Final dispute window | 30 min per Cart from its confirmed group Final Handoff | Settlement scheduler |
 | Logistics scheduler cadence | Dispatch/final-order/payment outbox each minute; demurrage and weekly cycle evaluation every 15 min; retention sync hourly | Edge Cron Triggers |
 | First/Last-Mile runner execution | Automatic weekly after canonical Settlement | Payments |
-| Second-Mile Runner Worksheet | Manual weekly approval; no automatic Dispatch | Ops finance |
+| Second-Mile Runner payment | Individual same-day Dispatch after valid completion; discrepancy-affected trips enter manual review | Payments + Ops finance |
 | Consolidation volume-days | Manual monthly review; no automatic Dispatch | Ops finance |
 | Seller Listing media | Until listing deletion, subject to narrow lawful/evidence hold | Retention jobs |
 | Ordinary custody evidence | 90 days after applicable Final Handoff | Retention jobs |
@@ -118,13 +121,13 @@ Account deletion removes/anonymizes everything no longer required while preservi
 
 ## Custody and evidence doctrine
 
-Custody Events are append-only and Product/Cart/Pallet-aware. A challenge/code check alone is not confirmation; a photo alone is not confirmation; offline capture is pending sync, not custody. Sortation weighs and seals whole Carts while preserving reference versus actual values. Admin triage may append audited notes/corrections but cannot fabricate, backdate, replace, or actor-shift custody evidence.
+Custody Events are append-only and Product/Cart/Pallet-aware. A challenge/code check alone is not confirmation; a photo alone is not confirmation; offline capture is pending sync, not custody. Sortation weighs and seals whole Carts while preserving reference versus actual values. Every multi-stop exchange has explicit per-Cart load/unload/through manifests, and only the affected Carts change custody. Admin triage may append audited notes/corrections but cannot fabricate, backdate, replace, or actor-shift custody evidence.
 
 Notifications use durable in-app records plus push and transactional email. **No SMS.** Buyer, Runner, Muster, and Ops response schemas are separate authorization boundaries; hiding fields only in UI is a violation.
 
 ## Scope and verification posture
 
-Multi-Market behavior is required from the first replacement release, with local two-Market acceptance tests. The launch Market name remains TBD. Not in the target: buyer Runner auctions, legacy Muster Point Runs, designated receivers, straight-line quote fallback, logistics DO-per-object, production-data migration, sharding, automatic custody confirmation, automatic Second-Mile/consolidation Dispatch, sortation Settlement legs, or SMS notifications. Previously deferred steganographic media signing, USSD commerce flows, and user-entered ratings remain out unless separately decided.
+Multi-Market behavior is required from the first replacement release, with local two-Market acceptance tests. The launch Market name remains TBD. Not in the target: buyer Runner auctions, legacy Muster Point Runs, designated receivers, straight-line quote fallback, logistics DO-per-object, production-data migration, sharding, automatic custody confirmation, automatic consolidation Dispatch, sortation Settlement legs, or SMS notifications. Previously deferred steganographic media signing, USSD commerce flows, and user-entered ratings remain out unless separately decided.
 
 The legacy `pnpm dev:all` rig and `first-live-test.md` do not establish ADR-0039–0045 acceptance unless specifically replaced and validated against every target requirement. Use `docs/runbooks/logistics-overhaul-local-rehearsal.md`; missing replacement controls are NOT TESTED, never permission to substitute the old auction/Muster flow. Legacy staging deployment docs remain scoped to the old architecture until rewritten for the replacement, and no production migration is authorized.
 

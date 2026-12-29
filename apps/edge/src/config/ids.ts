@@ -12,7 +12,3 @@
 export function cartIdForBuyer(market: string, buyerId: string): string {
   return `cart:${market}:${buyerId}`;
 }
-
-export function runIdForCart(cartId: string): string {
-  return `run:${cartId}`;
-}

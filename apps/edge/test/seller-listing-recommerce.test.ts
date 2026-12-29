@@ -1,19 +1,19 @@
-import { runDurableObjectAlarm } from "cloudflare:test";
+import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ProductOfferedSchema, ProductRetiredSchema, type PackagingSnapshot, type SellerListingSnapshot } from "@market-runs/proto";
+import { CartUpdatedSchema, ProductOfferedSchema, ProductRetiredSchema, type PackagingSnapshot, type SellerListingSnapshot } from "@market-runs/proto";
+import type { Env } from "../src/config/env.js";
+import { PostgresCheckoutRepository } from "../src/logistics/checkout-repository.js";
 import { coreRegistry } from "../src/registry/index.js";
 import { ensureShopItemDictionaryEntry } from "../src/app/shop-item-dictionary.js";
 import {
   acceptProduct,
   bindings,
   cartStub,
-  checkout,
   internalPost,
   marketStub,
   postIntent,
   productStub,
   readJson,
-  runStub,
   setMarketConfig,
   shiftTime,
 } from "./helpers.js";
@@ -103,7 +103,30 @@ describe("Seller Listing packaging and unpaid-Cart recommerce", () => {
     expect((await acceptProduct(productId, fixture.buyerId)).status).toBe(200);
     const sent = vi.spyOn(bindings.ARCHIVE_QUEUE, "send");
 
-    const accepted = await checkout(`cart:${fixture.market}:${fixture.buyerId}`, DELIVERY, fixture.buyerId);
+    const cartId = `cart:${fixture.market}:${fixture.buyerId}`;
+    const live = CartUpdatedSchema.parse(await (await cartStub(cartId).fetch(new Request("http://do/"))).json()).cart;
+    const createdAt = Date.now() - 1_000;
+    const quote = {
+      quoteId: `quote:${cartId}`, cartId, buyerId: fixture.buyerId, marketId: fixture.market,
+      deliveryGroupId: `group:${cartId}`, planId: `plan:${cartId}`, serviceDay: "2027-01-01",
+      destination: { mode: "collection", collectionPointId: "point:one", address: "Point One" },
+      goodsKobo: 165_000, deliveryKobo: 42_000, totalKobo: 207_000,
+      createdAt, expiresAt: createdAt + 60_000, status: "committed", paymentRefs: [`payment:${cartId}`],
+      snapshot: { cartFingerprint: JSON.stringify({
+        id: live.id, market: live.market, buyerId: live.buyerId, deadline: live.deadline,
+        status: live.status, paymentStatus: live.paymentStatus, products: live.products,
+      }) },
+    } as const;
+    await runInDurableObject(cartStub(cartId), async (instance) => {
+      (instance as unknown as { env: Env }).env.DATABASE_URL = "postgres://checkout-finalization-test.invalid/market_runs_test";
+    });
+    vi.spyOn(PostgresCheckoutRepository.prototype, "quoteByCart").mockResolvedValue(quote);
+    const accepted = await cartStub(cartId).fetch(internalPost("/fulfillment-checkout", {
+      type: "fulfillment.checkout.finalize", cartId, buyerId: fixture.buyerId, quoteId: quote.quoteId,
+      deliveryGroupId: quote.deliveryGroupId, planId: quote.planId, paymentRefs: quote.paymentRefs,
+      goodsKobo: quote.goodsKobo, deliveryKobo: quote.deliveryKobo, totalKobo: quote.totalKobo,
+      durableCommittedAt: createdAt + 1,
+    }));
     expect(accepted.status, await accepted.text()).toBe(200);
     const retired = sent.mock.calls
       .map(([body]) => ProductRetiredSchema.safeParse(JSON.parse(String(body))))
@@ -133,50 +156,6 @@ describe("Seller Listing packaging and unpaid-Cart recommerce", () => {
       state: "restock",
       activeProductId: null,
     });
-  });
-
-  it("refuses quote and payment before packaging is complete and before a Run custody code exists", async () => {
-    const fixture = await seedListing("missing-packaging");
-    const productId = "product:listing-missing-packaging:original";
-    expect((await offerListed(fixture, productId)).status).toBe(200);
-    expect((await acceptProduct(productId, fixture.buyerId)).status).toBe(200);
-    const cartId = `cart:${fixture.market}:${fixture.buyerId}`;
-
-    const quote = await cartStub(cartId).fetch(internalPost("/quote", { delivery: DELIVERY }));
-    expect(quote.status).toBe(409);
-    expect((await readJson(quote)).error).toBe("packaging-required");
-    const refused = await checkout(cartId, DELIVERY, fixture.buyerId);
-    expect(refused.status).toBe(409);
-    expect((await readJson(refused)).error).toBe("packaging-required");
-    expect((await runStub(`run:${cartId}`).fetch(new Request("http://do/"))).status).toBe(404);
-    expect(((await readJson(await cartStub(cartId).fetch(new Request("http://do/")))).cart as { status: string }).status).toBe("open");
-  });
-
-  it("invalidates an existing quote when accepted unpaid packaging is corrected", async () => {
-    const fixture = await seedListing("packaging-correction");
-    const productId = "product:listing-packaging-correction:original";
-    expect((await offerListed(fixture, productId, packaging())).status).toBe(200);
-    expect((await acceptProduct(productId, fixture.buyerId)).status).toBe(200);
-    const cartId = `cart:${fixture.market}:${fixture.buyerId}`;
-    const quoted = await cartStub(cartId).fetch(internalPost("/quote", { delivery: DELIVERY }));
-    expect(quoted.status).toBe(200);
-    const quoteId = String((await readJson(quoted)).quoteId);
-
-    const corrected = await productStub(productId).fetch(internalPost("/packaging", {
-      productId,
-      packaging: packaging(3),
-    }));
-    expect(corrected.status).toBe(200);
-    const stale = await cartStub(cartId).fetch(internalPost("/checkout", {
-      type: "checkout.requested",
-      cartId,
-      buyerId: fixture.buyerId,
-      delivery: DELIVERY,
-      quoteId,
-    }));
-    expect(stale.status).toBe(409);
-    expect((await readJson(stale)).error).toBe("quote-mismatch");
-    expect((await runStub(`run:${cartId}`).fetch(new Request("http://do/"))).status).toBe(404);
   });
 
   it("releases on expiry and the explicit consumer creates a fresh, unaccepted Product with negotiated defaults", async () => {

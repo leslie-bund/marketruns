@@ -1,4 +1,19 @@
 import { z } from "zod";
+import {
+  ExecutionAutomationInputSchema,
+  ExecutionPlanCreateInputSchema,
+  ExecutionPlanListSchema,
+  ExecutionPlanVersionInputSchema,
+  HomeConsolidationReplanInputSchema,
+} from "@market-runs/proto/logistics-operations";
+export {
+  ExecutionAutomationInputSchema,
+  ExecutionPlanCreateInputSchema,
+  ExecutionPlanListSchema,
+  ExecutionPlanVersionInputSchema,
+  HomeConsolidationReplanInputSchema,
+} from "@market-runs/proto/logistics-operations";
+export type { ExecutionPlanList } from "@market-runs/proto/logistics-operations";
 
 const IdSchema = z.string().trim().min(1).max(200);
 const TimestampSchema = z.number().int().nonnegative();
@@ -128,6 +143,11 @@ export const OperatorTripSchema = z.object({
     deliveryGroupId: IdSchema.optional(),
     location: GeoPointSchema,
     instructions: z.string().min(1).optional(),
+    manifest: z.object({
+      loadPalletIds: z.array(IdSchema),
+      unloadPalletIds: z.array(IdSchema),
+      throughPalletIds: z.array(IdSchema),
+    }).optional(),
   })),
 });
 export type OperatorTrip = z.infer<typeof OperatorTripSchema>;
@@ -153,6 +173,9 @@ export const RoutesSchema = z.object({
       actualWeightKg: z.number().finite().positive().nullable(),
       actualVolumeCm3: z.number().finite().positive().nullable(),
       weightCapacityKg: z.number().finite().positive().nullable(),
+      volumeCapacityCm3: z.number().finite().positive().nullable().optional(),
+      readyAt: TimestampSchema.nullable().optional(),
+      offerTrigger: z.enum(["manual", "pallet-ready", "market-close"]).optional(),
       sealedAt: TimestampSchema.nullable(),
     })),
     deliveryGroups: z.array(z.object({

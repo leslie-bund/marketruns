@@ -10,7 +10,6 @@ import {
 import { DrizzleSettlementStore } from "./settlement.js";
 import { queuePaymentNotifications } from "./notifications.js";
 import { DrizzlePayoutAccountStore } from "./payout-accounts.js";
-import { DrizzlePlatformPayableStore } from "./platform-payables.js";
 import { DrizzleRefundStore } from "./refunds.js";
 import { handlePaymentQueue } from "./queue.js";
 import { createPaymentsApp } from "./app.js";
@@ -37,7 +36,6 @@ export default {
           new DrizzleFinalOrderSettlementStore(db),
         ]),
         fulfillmentSettlements: new DrizzleFulfillmentSettlementStore(db),
-        payables: new DrizzlePlatformPayableStore(db),
         ...(env.PAYMENT_QUEUE !== undefined ? { paymentQueue: env.PAYMENT_QUEUE } : {}),
         participantAuth: {
           ...(env.PAYMENTS_INTERNAL_TOKEN !== undefined ? { internalToken: env.PAYMENTS_INTERNAL_TOKEN } : {}),

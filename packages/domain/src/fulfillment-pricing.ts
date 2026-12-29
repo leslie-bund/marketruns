@@ -154,8 +154,9 @@ export function estimateSecondMile(input: SecondMileEstimateInput): SecondMileEs
 }
 
 export interface SecondMileWorksheetInput {
+  acceptedRunnerPayableKobo: number;
   verifiedWeightKg: number;
-  actualDistanceKm: number;
+  actualDistanceKm: number | null;
   assignedContract: SecondMileRunnerContract;
 }
 
@@ -163,26 +164,22 @@ export interface SecondMileWorksheet {
   runnerId: string;
   contractId: string;
   verifiedWeightKg: number;
-  actualDistanceKm: number;
+  actualDistanceKm: number | null;
   normalizedRate: Rational;
   amountKobo: number;
 }
 
 export function actualSecondMileWorksheet(input: SecondMileWorksheetInput): SecondMileWorksheet {
+  requirePositiveInteger(input.acceptedRunnerPayableKobo, "accepted Second-Mile Runner payable");
   requirePositiveFinite(input.verifiedWeightKg, "verified weight");
-  requirePositiveFinite(input.actualDistanceKm, "actual second-mile distance");
-  const normalizedRate = normalizeRunnerRate(input.assignedContract.rate);
-  const exactKobo = multiply(
-    multiply(decimalRational(input.verifiedWeightKg, "verified weight"), decimalRational(input.actualDistanceKm, "actual second-mile distance")),
-    normalizedRate,
-  );
+  if (input.actualDistanceKm !== null) requirePositiveFinite(input.actualDistanceKm, "actual second-mile distance");
   return {
     runnerId: input.assignedContract.runnerId,
     contractId: input.assignedContract.id,
     verifiedWeightKg: input.verifiedWeightKg,
     actualDistanceKm: input.actualDistanceKm,
-    normalizedRate,
-    amountKobo: toKobo(ceilRational(exactKobo), "actual second-mile payout"),
+    normalizedRate: normalizeRunnerRate(input.assignedContract.rate),
+    amountKobo: input.acceptedRunnerPayableKobo,
   };
 }
 

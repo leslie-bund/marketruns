@@ -1,11 +1,11 @@
 import { ParticipantSelfSchema } from "@market-runs/proto";
-import type { ActiveRunsResponse, Cart, ConsumerPolicyAcceptance, DiscoveryResponse, Intent, IntentDiscoveryEntry, LocationFix, MarketRegistryEntry, ParticipantHistory, ParticipantRecorded, ParticipantSelf, PriceMove, Product, Run, ShopItemDictionaryEntry, Store } from "@market-runs/proto";
+import type { Cart, ConsumerPolicyAcceptance, DiscoveryResponse, Intent, IntentDiscoveryEntry, MarketRegistryEntry, ParticipantHistory, ParticipantRecorded, ParticipantSelf, PriceMove, Product, ShopItemDictionaryEntry, Store } from "@market-runs/proto";
 import { EDGE_URL, newId } from "./config";
 import { getActiveMarket } from "./active-market";
 import { getActiveParticipant, participantHeaders, setActiveParticipant } from "./participant";
 import { clearSession, sessionHeaders } from "./auth";
 import { getActiveStore } from "./active-store";
-import { clearCartId, clearRunId, getStoredRunId, recordCartId } from "./cart-state";
+import { clearCartId, recordCartId } from "./cart-state";
 
 /**
  * The real API client — every method maps one-to-one onto the public edge
@@ -332,124 +332,6 @@ export async function sellerOffer(productId: string, priceKobo: number): Promise
 }
 
 /* ------------------------------------------------------------------ */
-/* Runner                                                              */
-/* ------------------------------------------------------------------ */
-
-/**
- * Live-run discovery: the device's live runs in the active market, from the
- * edge's client-safe read. This is how a device that never saw the checkout
- * finds its run. Two scopes: a runner call (no scope) matches the caller's
- * runner id; a seller call (`{ storeId }`) matches runs containing that store.
- * Session callers must pass the owned store id. Transport failures stay visible
- * so an unavailable read is never presented as "no runs".
- */
-export async function listActiveRuns(scope?: { storeId?: string; buyer?: boolean }): Promise<ActiveRunsResponse> {
-  const storeId = scope?.storeId;
-  const query = storeId ? `?storeId=${encodeURIComponent(storeId)}` : "";
-  return request<ActiveRunsResponse>(`/markets/${encodeURIComponent(getActiveMarket())}/runs/active${query}`);
-}
-
-/** Atomically claim an unassigned run through the internal-pool guarded route. */
-export async function claimRun(runId: string, location: LocationFix): Promise<void> {
-  await request(`/runs/${encodeURIComponent(runId)}/claim`, {
-    method: "POST",
-    body: JSON.stringify({ location }),
-  });
-}
-
-/**
- * Every run command takes the edge-issued run id explicitly (learned from
- * `checkout.accepted.runId` and kept in the device cart state) — the app
- * never derives one.
- */
-export async function getRun(runId: string): Promise<Run | null> {
-  try {
-    const body = await request<{ run: Run }>(`/runs/${encodeURIComponent(runId)}`);
-    return body.run;
-  } catch (error) {
-    // A 404 means the run retired and its storage is gone — heal the device state.
-    if (error instanceof ApiError && error.status === 404) {
-      if (getStoredRunId(getActiveMarket()) === runId) void clearRunId(getActiveMarket());
-      return null;
-    }
-    throw error;
-  }
-}
-
-/**
- * The run's buyer, as populated by the edge when the run is issued. The app
- * never derives identity from identifiers.
- */
-export function buyerIdForRun(run: Run): string | null {
-  return run.buyerId ?? null;
-}
-
-export async function initiateHandoff(runId: string, input: { handoffId: string; handoffType: "pickup" | "delivery"; exchangePointId: string; storeId?: string | undefined; counterparty: string }): Promise<void> {
-  await request(`/runs/${encodeURIComponent(runId)}/handoffs`, { method: "POST", body: JSON.stringify(input) });
-}
-
-export async function scanChallenge(runId: string, handoffId: string, challenge: string): Promise<void> {
-  await command({ type: "handoff.challenge-scanned", handoffId, runId, challenge });
-}
-
-export async function getDeliveryCode(runId: string): Promise<{ code: string; expiresAt: number }> {
-  return request(`/runs/${encodeURIComponent(runId)}/delivery-code`, { headers: {} });
-}
-
-/** Buyer-only rotation for a delayed delivery; the previous code stops working immediately. */
-export async function rotateDeliveryCode(runId: string): Promise<{ code: string; expiresAt: number }> {
-  return request(`/runs/${encodeURIComponent(runId)}/delivery-code/rotate`, {
-    method: "POST",
-    headers: {},
-    body: "{}",
-  });
-}
-
-export async function getHandoffChallenge(runId: string, handoffId: string): Promise<string> {
-  const body = await request<{ challenge: string }>(`/runs/${encodeURIComponent(runId)}/handoffs/${encodeURIComponent(handoffId)}/challenge`);
-  return body.challenge;
-}
-
-export async function confirmHandoff(runId: string, handoffId: string): Promise<void> {
-  await request(`/runs/${encodeURIComponent(runId)}/handoffs/${encodeURIComponent(handoffId)}/confirm`, { method: "POST", body: "{}" });
-}
-
-export async function attachPhoto(runId: string, handoffId: string, photoCaptureRef: string): Promise<void> {
-  await request(`/runs/${encodeURIComponent(runId)}/handoffs/${encodeURIComponent(handoffId)}/photo`, {
-    method: "POST",
-    body: JSON.stringify({ type: "handoff.photo-captured", handoffId, photoCaptureRef }),
-  });
-}
-
-export async function finalDelivery(runId: string): Promise<void> {
-  await request(`/runs/${encodeURIComponent(runId)}/delivery/final`, { method: "POST", body: "{}" });
-}
-
-export async function locationTick(runId: string, latitude: number, longitude: number, accuracyMeters = 0): Promise<void> {
-  await command({ type: "run.location-updated", runId, latitude, longitude, accuracyMeters, observedAt: Date.now() });
-}
-
-/**
- * The buyer reports a problem inside the dispute window (GLOSSARY: Dispute →
- * settlement pauses for human evidence). The edge adopts the caller's
- * identity headers as raisedByParticipantId; a second dispute is a 409.
- * `evidenceRefs` are the capture references the disputant is relying on
- * (ADR-0007: evidence-first) — the server merges them with every handoff
- * photo ref the run already holds.
- */
-export async function fileDispute(
-  runId: string,
-  reason: string,
-  evidenceRefs: string[] = [],
-): Promise<{ disputed: boolean; reason: string; raisedByParticipantId: string | null; evidenceRefs: string[] }> {
-  return request(`/runs/${encodeURIComponent(runId)}/dispute`, {
-    method: "POST",
-    headers: {},
-    body: JSON.stringify({ reason, evidenceRefs }),
-  });
-}
-
-/* ------------------------------------------------------------------ */
 /* Captures (camera-only media → R2 via the edge capture endpoint)      */
 /* ------------------------------------------------------------------ */
 
@@ -459,7 +341,6 @@ export async function fileDispute(
  */
 export async function uploadCapture(
   localUri: string,
-  runId?: string,
   media: { contentType?: string; durationMs?: number; purpose?: "product" | "intent" } = {},
 ): Promise<{ ref: string; url: string }> {
   assertAuthenticatedWrite("POST");
@@ -472,7 +353,6 @@ export async function uploadCapture(
       "content-type": contentType || "image/jpeg",
       ...authorization,
       ...participantHeaders(),
-      ...(runId ? { "x-run-id": runId } : {}),
       ...(media.purpose ? { "x-capture-purpose": media.purpose } : {}),
       ...(media.durationMs !== undefined ? { "x-capture-duration-ms": String(Math.round(media.durationMs)) } : {}),
     },

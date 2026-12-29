@@ -123,18 +123,22 @@ export function createManualPayoutSubmission(
   if (!Number.isSafeInteger(worksheet.calculation.calculatedAmountKobo) || worksheet.calculation.calculatedAmountKobo < 0) {
     throw new Error("The calculated amount must be a non-negative kobo integer.");
   }
-  const submission = {
+  const submission: ManualPayoutSubmission = {
     worksheetId: worksheet.id,
     category: worksheet.category,
     calculatedAmountKobo: worksheet.calculation.calculatedAmountKobo,
     adjustmentReason: draft.adjustmentReason.trim(),
     approvalReference: draft.approvalReference.trim(),
     approvalEvidenceRef: draft.approvalEvidenceRef.trim(),
-    externalReference: draft.externalReference.trim(),
-    externalEvidenceRef: draft.externalEvidenceRef.trim(),
+    ...(worksheet.category === "consolidation" ? {
+      externalReference: draft.externalReference.trim(),
+      externalEvidenceRef: draft.externalEvidenceRef.trim(),
+    } : {}),
   };
   if (Object.values(submission).some((value) => typeof value === "string" && value.length === 0)) {
-    throw new Error("Adjustment reason, approval reference and evidence, and external reference and evidence are required.");
+    throw new Error(worksheet.category === "consolidation"
+      ? "Adjustment reason, approval reference and evidence, and external reference and evidence are required."
+      : "Adjustment reason, approval reference, and approval evidence are required.");
   }
   return submission;
 }

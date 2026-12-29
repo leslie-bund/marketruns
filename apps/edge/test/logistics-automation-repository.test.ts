@@ -208,6 +208,7 @@ function automationDatabase(groupCount: number, withTrips = false) {
           floor_rate: { baseKobo: 1_000, perKilometerKobo: 100, perMinuteKobo: 10, bagCapacity: 5 },
         }];
       }
+      if (text.includes("FROM fulfillment_trip_pallets")) return [];
       if (text.includes("FROM fulfillment_plan_groups pg JOIN delivery_groups")) {
         return groups.filter((group) => ids.includes(group.plan_id));
       }
@@ -264,7 +265,7 @@ describe("Postgres logistics automation read batching", () => {
       expect(trip.lastMilePlan?.groupIds).toEqual([`group:00${index}`]);
       expect(trip.groups[0]?.blockingDiscrepancyIds).toEqual([`discrepancy:cart:00${index}`]);
     }
-    expect(queries).toHaveLength(13);
+    expect(queries).toHaveLength(15);
     expect(queries.filter((query) => query.includes("FROM fulfillment_trip_stops"))).toHaveLength(1);
     expect(queries.filter((query) => query.includes("FROM runner_contracts"))).toHaveLength(1);
     expect(queries.filter((query) => query.includes("FROM fulfillment_plan_groups pg"))).toHaveLength(1);

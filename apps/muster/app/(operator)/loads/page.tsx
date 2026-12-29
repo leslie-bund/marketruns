@@ -101,7 +101,7 @@ export default function LoadsPage() {
   }
 
   return <>
-    <PageHeader eyebrow="SECOND-MILE LOAD PLANNING" title="Whole Carts, measured and sealed." description="Confirm Sortation receipt, measure each whole Cart with fresh evidence, then let the edge group compatible Carts by next Directed Route and available Second-Mile Runner weight capacity. Sealing totals those Cart measurements; it never reprices the buyer." action={<button className="button secondary" onClick={refresh}>Refresh planning</button>} />
+    <PageHeader eyebrow="SECOND-MILE LOAD PLANNING" title="Whole Carts, measured and sealed." description="Confirm Sortation receipt, measure each whole Cart with fresh evidence, then let the edge derive compatible routes and check Market Pallet limits plus Runner weight and volume capacity. Readiness triggers automatic offers; sealing never reprices the buyer." action={<button className="button secondary" onClick={refresh}>Refresh planning</button>} />
     {!scope ? <ScopeRequired /> : <>
       <div className="inventory-grid">
         <section className="panel table-panel">
@@ -128,7 +128,7 @@ export default function LoadsPage() {
             {selectedCart ? <LinkedCaptureField key={selectedCart.cartId} scope={scope} subjectKind="cart" subjectId={selectedCart.cartId} label="Fresh measurement evidence" disabled={!allowed || measurementPending} value={measurementCapture} onChange={(capture) => { setMeasurementResult(null); setMeasurementCapture(capture); }} onError={setMeasurementError} /> : null}
             {!allowed ? <p className="form-message error">A receiver, manager, or owner Point Role is required.</p> : null}
             {measurementError ? <div className="form-result error" role="alert">{measurementError}</div> : null}
-            {measurementResult ? <div className="form-result success" role="status"><strong>Cart {measurementResult.cartId} measured</strong><p>{measurementResult.actualWeightKg} kg · {measurementResult.actualVolumeCm3} cm³</p><p>{measurementResult.plannedLoadIds.length > 0 ? `Pallet planning updated: ${measurementResult.plannedLoadIds.join(", ")}` : "Measurement saved. The Cart is waiting for a compatible Directed Route and Second-Mile Runner weight capacity."}</p></div> : null}
+            {measurementResult ? <div className="form-result success" role="status"><strong>Cart {measurementResult.cartId} measured</strong><p>{measurementResult.actualWeightKg} kg · {measurementResult.actualVolumeCm3} cm³</p><p>{measurementResult.plannedLoadIds.length > 0 ? `Pallet planning updated: ${measurementResult.plannedLoadIds.join(", ")}` : "Measurement saved. The Cart is waiting for Pallet readiness, Market close, or Muster coordination."}</p></div> : null}
             <button className="button" disabled={!allowed || measurementPending || !selectedCart || measurementCapture?.status !== "ready"}>{measurementPending ? "Measuring Cart…" : "Save measurement and plan"}</button>
           </form>
         </aside>
@@ -141,19 +141,19 @@ export default function LoadsPage() {
               <td><span className="mono">{load.loadId}</span><small className="mono">{load.id}</small></td>
               <td>{load.cartIds.length}<small>{load.cartIds.join(", ")}</small></td>
               <td>{load.declaredBagCount}</td>
-              <td>{load.actualWeightKg === null ? "Seal to derive" : `${load.actualWeightKg} kg / ${load.weightCapacityKg ?? "—"} kg`}<small>{load.actualVolumeCm3 === null ? "Awaiting seal evidence" : `${load.actualVolumeCm3} cm³ · ${formatDate(load.sealedAt!)}`}</small></td>
-              <td><Status value={load.status} /></td>
+              <td>{load.actualWeightKg === null ? "Seal to derive" : `${load.actualWeightKg} kg / ${load.weightCapacityKg ?? "—"} kg`}<small>{load.actualVolumeCm3 === null ? "Awaiting seal evidence" : `${load.actualVolumeCm3} / ${load.volumeCapacityCm3 ?? "—"} cm³ · ${formatDate(load.sealedAt!)}`}</small></td>
+              <td><Status value={load.status} />{load.readyAt ? <small>Ready · {load.offerTrigger}</small> : <small>Not released</small>}</td>
             </tr>)}</tbody></table></div>
           </StatePanel>
         </section>
         <aside className="panel discrepancy-submit"><span className="eyebrow">AUTHORIZED SEAL COMMAND</span><h2>Seal a measured building load</h2>
           <form className="stack-form" onSubmit={seal}>
             <label>Second-Mile load<select aria-label="Second-Mile load" value={selected?.loadId ?? ""} onChange={(event) => selectLoad(event.target.value)} required><option value="" disabled>Select a load</option>{loads.map((load) => <option key={load.loadId} value={load.loadId}>{load.loadId} · {load.status}</option>)}</select></label>
-            {selected ? <p className="form-message">{selected.cartIds.length} whole Carts · {selected.declaredBagCount} declared Bags · {selected.weightCapacityKg ?? "—"} kg Runner limit. The edge derives actual totals from the member Cart measurements.</p> : null}
+            {selected ? <p className="form-message">{selected.cartIds.length} whole Carts · {selected.declaredBagCount} declared Bags · {selected.weightCapacityKg ?? "—"} kg / {selected.volumeCapacityCm3 ?? "—"} cm³ Runner limits. The edge derives actual totals from the member Cart measurements.</p> : null}
             {selected ? <LinkedCaptureField key={selected.loadId} scope={scope} subjectKind="load" subjectId={selected.loadId} label="Fresh seal evidence" disabled={!allowed || sealPending || selected.status !== "building"} value={sealCapture} onChange={(capture) => { setSealResult(null); setSealCapture(capture); }} onError={setSealError} /> : null}
             {!allowed ? <p className="form-message error">A receiver, manager, or owner Point Role is required.</p> : null}
             {sealError ? <div className="form-result error" role="alert">{sealError}</div> : null}
-            {sealResult ? <div className="form-result success" role="status"><strong>Load {sealResult.loadId} sealed by the edge</strong><p>{sealResult.actualWeightKg} kg · {sealResult.actualVolumeCm3} cm³ · sealed by {sealResult.measuredBy}</p><p>After confirmed delivery, Ops → Logistics → Manual finance reviews the actual weight, distance, and Runner Contract weekly. No automatic Dispatch or buyer reprice is created.</p></div> : null}
+            {sealResult ? <div className="form-result success" role="status"><strong>Load {sealResult.loadId} sealed by the edge</strong><p>{sealResult.actualWeightKg} kg · {sealResult.actualVolumeCm3} cm³ · sealed by {sealResult.measuredBy}</p><p>After valid completion, the fixed whole-trip payable enters same-day Dispatch. Actual worksheet differences affect reconciliation and variance without changing the buyer quote or accepted Runner payable.</p></div> : null}
             <button className="button" disabled={!allowed || sealPending || selected?.status !== "building" || sealCapture?.status !== "ready"}>{sealPending ? "Sealing load…" : "Seal Second-Mile load"}</button>
           </form>
         </aside>

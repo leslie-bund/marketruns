@@ -1,96 +1,49 @@
-import { Hono } from "hono";
-import type { Context } from "hono";
-import {
-  OpsRunDetailSchema,
-  ParticipantHistorySchema,
-  type TripAuctionOffer,
-} from "@market-runs/proto";
+import { Hono, type Context } from "hono";
+import { sql } from "drizzle-orm";
 import type { Env } from "../config/env.js";
 import { errorResponse, jsonResponse } from "../do/runtime/index.js";
-import { coreRegistry } from "../registry/index.js";
-import { correlationHeaders } from "../app/middleware/request-id.js";
+import { createLogisticsDatabase, logisticsDatabaseConfigured } from "../logistics/db.js";
 
-type EdgeContext = Context<{ Bindings: Env }>;
-
-function offerView(offer: TripAuctionOffer): TripAuctionOffer {
-  return offer.status === "open" && Date.now() >= offer.expiresAt ? { ...offer, status: "expired" } : offer;
-}
-
-async function auctionView(c: EdgeContext): Promise<Response> {
-  const runId = decodeURIComponent(c.req.param("runId") ?? "");
-  const response = await c.env.RUN_DO.get(c.env.RUN_DO.idFromName(runId)).fetch(new Request("http://do/ops", {
-    headers: correlationHeaders(c),
-  }));
-  if (response.status !== 404 && !response.ok) return errorResponse(502, "run-read-failed", "the Run auction read failed");
-  const detail = response.ok ? OpsRunDetailSchema.safeParse(await response.json().catch(() => null)) : null;
-  if (response.ok && !detail?.success) return errorResponse(502, "bad-run-response", "the Run auction projection failed validation");
-  const run = detail?.success ? detail.data.run : null;
-  if (run?.kind === "muster-point") return errorResponse(409, "not-a-trip-auction", "Muster Point Runs do not have Runner offers");
-  const registry = coreRegistry(c.env);
-  const [offers, selection] = await Promise.all([
-    registry.listTripAuctionOffers(runId), registry.tripAuctionSelection(runId),
-  ]);
-  if (!run && offers.length === 0) return errorResponse(404, "not-found", "Trip Auction is unknown");
-  return jsonResponse({
-    runId,
-    auctionExpiresAt: run?.auctionExpiresAt ?? null,
-    offers: offers.map(offerView),
-    ...(selection ? {
-      selection: {
-        runId: selection.runId,
-        offerId: selection.offerId,
-        buyerId: selection.buyerId,
-        runnerId: selection.runnerId,
-        runnerKind: selection.runnerKind,
-        deliveryPriceKobo: selection.deliveryPriceKobo,
-        funding: selection.funding,
-        selectedAt: selection.selectedAt,
-      },
-    } : {}),
-  });
-}
-
-async function runnerContributions(c: EdgeContext): Promise<Response> {
+async function runnerContributions(c: Context<{ Bindings: Env }>): Promise<Response> {
   const runnerId = c.req.query("runnerId");
   if (!runnerId) return errorResponse(400, "invalid-query", "runnerId is required");
-  if (!c.env.OPS_ARCHIVE_URL) return errorResponse(503, "archive-unavailable", "OPS_ARCHIVE_URL is not configured on the edge worker");
-  const target = new URL("/participant/history", c.env.OPS_ARCHIVE_URL);
-  target.search = new URLSearchParams({ participantId: runnerId, role: "runner" }).toString();
-  const response = await (c.env.ARCHIVE_SERVICE ?? { fetch }).fetch(target, {
-    headers: correlationHeaders(c, {
-      ...(c.env.ARCHIVE_INTERNAL_TOKEN ? { "x-archive-internal": c.env.ARCHIVE_INTERNAL_TOKEN } : {}),
-    }),
-  }).catch(() => null);
-  if (!response) return errorResponse(503, "archive-unavailable", "archive service did not respond");
-  if (!response.ok) return new Response(response.body, {
-    status: response.status,
-    headers: { "content-type": "application/json", "x-request-id": response.headers.get("x-request-id") ?? c.get("requestId") },
-  });
-  const history = ParticipantHistorySchema.safeParse(await response.json().catch(() => null));
-  if (!history.success) return errorResponse(502, "bad-archive-response", "Runner Contribution history failed validation");
-  const poolId = c.req.query("poolId");
-  const items = (history.data.runnerContributions ?? []).filter((entry) => !poolId || entry.poolId === poolId);
-  return jsonResponse({ items, total: items.length });
+  if (!logisticsDatabaseConfigured(c.env)) return errorResponse(503, "logistics-database-unconfigured", "Configure Postgres for Runner Contribution reads");
+  const poolId = c.req.query("poolId") ?? null;
+  const resources = createLogisticsDatabase(c.env);
+  try {
+    const result = await resources.db.execute(sql`
+      SELECT settlement.id AS settlement_record_id, settlement.trip_id, settlement.runner_id,
+        settlement.recipient_id AS pool_id, settlement.accepted_runner_payable_kobo AS amount_kobo,
+        settlement.completed_at, cycle.status AS dispatch_status
+      FROM fulfillment_leg_settlements settlement
+      LEFT JOIN LATERAL (
+        SELECT cycle.id, cycle.status FROM fulfillment_payout_cycle_legs leg
+        JOIN fulfillment_payout_cycles cycle ON cycle.id = leg.cycle_id
+        WHERE leg.settlement_id = settlement.id
+        ORDER BY leg.created_at DESC, leg.cycle_id DESC LIMIT 1
+      ) cycle ON true
+      WHERE settlement.runner_id = ${runnerId} AND settlement.runner_channel = 'internal'
+        AND settlement.recipient_kind = 'pool' AND (${poolId}::text IS NULL OR settlement.recipient_id = ${poolId})
+      ORDER BY settlement.completed_at DESC, settlement.id LIMIT 200
+    `);
+    const rows = Array.isArray(result) ? result as unknown as Array<Record<string, unknown>> : Array.from(result as unknown as Iterable<Record<string, unknown>>);
+    const items = rows.map((row) => ({
+      tripId: String(row.trip_id),
+      poolId: String(row.pool_id),
+      runnerId: String(row.runner_id),
+      amountKobo: Number(row.amount_kobo),
+      settlementRecordId: String(row.settlement_record_id),
+      dispatchStatus: row.dispatch_status === null ? null : String(row.dispatch_status),
+      completedAt: new Date(String(row.completed_at)).getTime(),
+    }));
+    return jsonResponse({ items, total: items.length });
+  } finally {
+    await resources.client.end().catch(() => undefined);
+  }
 }
 
 export function runnerOversightRoutes(): Hono<{ Bindings: Env }> {
   const app = new Hono<{ Bindings: Env }>();
-  app.get("/runs/:runId/auction", auctionView);
-  app.get("/runs/:runId/offers", auctionView);
-  app.get("/runs/:runId/offers/:offerId", async (c) => {
-    const offer = await coreRegistry(c.env).tripAuctionOffer(decodeURIComponent(c.req.param("offerId")));
-    if (!offer || offer.runId !== decodeURIComponent(c.req.param("runId"))) return errorResponse(404, "not-found", "Trip Auction offer is unknown");
-    return jsonResponse({ offer: offerView(offer), operationalStatus: offer.operationalStatus });
-  });
-  app.get("/runs/:runId/runners/:runnerId/operational-status", async (c) => {
-    const runId = decodeURIComponent(c.req.param("runId"));
-    const runnerId = decodeURIComponent(c.req.param("runnerId"));
-    const offer = (await coreRegistry(c.env).listTripAuctionOffers(runId))
-      .filter((entry) => entry.runnerId === runnerId)
-      .sort((left, right) => right.createdAt - left.createdAt)[0];
-    if (!offer) return errorResponse(404, "not-found", "Runner Operational Status is unavailable for this Run");
-    return jsonResponse({ runId, offerId: offer.id, observedAt: offer.createdAt, operationalStatus: offer.operationalStatus });
-  });
   app.get("/runner-contributions", runnerContributions);
   return app;
 }

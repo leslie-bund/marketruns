@@ -5,7 +5,7 @@ import { jsonResponse } from "./runtime/responses.js";
 
 const HEARTBEAT_MS = 15_000;
 const MAX_CONNECTIONS = 100;
-export type DoClass = "MarketDO" | "ProductDO" | "CartDO" | "RunDO" | "ParticipantDO";
+export type DoClass = "MarketDO" | "ProductDO" | "CartDO" | "ParticipantDO";
 
 interface SafeAttachment { authenticated?: boolean; role?: string; connectedAt?: number; topics?: string[]; }
 

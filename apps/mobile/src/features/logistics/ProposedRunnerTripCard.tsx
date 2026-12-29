@@ -41,8 +41,9 @@ export function ProposedRunnerTripCard({
         value={`${formatRouteDistance(trip.route.distanceMeters)} · ${formatRouteDuration(trip.route.durationSeconds)}`}
       />
       <KeyValue label="Stops" value={formatProposedTripStops(trip)} />
+      {trip.route.stops.filter((stop) => stop.detail).map((stop) => <Text key={stop.id} style={s.body}>{stop.label}: {stop.detail}</Text>)}
       <KeyValue label="Load / capacity" value={formatRunnerTripLoad(trip.load)} />
-      <KeyValue label={trip.earningsLabel ?? "Estimated earnings"} value={money(trip.estimatedEarningsKobo)} strong />
+      <KeyValue label={trip.earningsLabel ?? "Trip payable"} value={money(trip.estimatedEarningsKobo)} strong />
       {disabled && disabledReason ? <Text style={s.body}>{disabledReason}</Text> : null}
       {assigned ? (
         <Button

@@ -18,10 +18,9 @@ import { paymentsRoute, webhooksRoute } from "./routes/payments.js";
 import { capturesRoute } from "./routes/captures.js";
 import { historyRoute } from "./routes/history.js";
 import { marketsRoute } from "./routes/markets.js";
-import { cartsRoute, participantsRoute, productsRoute, runsRoute } from "./routes/scopes.js";
+import { cartsRoute, participantsRoute, productsRoute } from "./routes/scopes.js";
 import { internalNotificationsRoute, notificationContactRoute, notificationsRoute } from "./routes/notifications.js";
 import { storeGovernanceRoutes } from "./routes/store-governance.js";
-import { musterOperationRoutes } from "./routes/muster-operations.js";
 import { fulfillmentListingRoutes, internalRecommerceRoutes } from "./routes/listings.js";
 import { fulfillmentCheckoutRoutes } from "../logistics/checkout.js";
 import { fulfillmentLogisticsRoutes, operatorLogisticsRoutes, operatorOrganizationRoutes, opsLogisticsRoutes } from "../logistics/routes.js";
@@ -30,6 +29,7 @@ import { operatorVerificationRoutes, opsVerificationRoutes } from "../logistics/
 import { fulfillmentOrderDisputeRoutes, opsFinalOrderRoutes } from "../logistics/order-disputes.js";
 import { opsPerformanceRoutes } from "../logistics/performance.js";
 import { secondMileOperatorRoutes } from "../logistics/second-mile.js";
+import { musterExecutionOperatorRoutes } from "../logistics/muster-execution.js";
 
 /** Hash both values first so token comparison has a fixed-length, constant-work loop. */
 async function identityTokenMatches(provided: string | undefined, expected: string): Promise<boolean> {
@@ -154,7 +154,6 @@ export function createApp(): Hono<{ Bindings: Env }> {
   app.route("/participants", participantsRoute());
   app.route("/products", productsRoute());
   app.route("/carts", cartsRoute());
-  app.route("/runs", runsRoute());
   app.route("/fulfillment", fulfillmentListingRoutes());
   app.route("/fulfillment", fulfillmentCheckoutRoutes());
   app.route("/fulfillment", fulfillmentLogisticsRoutes());
@@ -163,6 +162,7 @@ export function createApp(): Hono<{ Bindings: Env }> {
   app.route("/operator/logistics", linkedCaptureOperatorRoutes());
   app.route("/operator/logistics", operatorVerificationRoutes());
   app.route("/operator/logistics", secondMileOperatorRoutes());
+  app.route("/operator/logistics", musterExecutionOperatorRoutes());
   app.route("/operator/logistics", operatorLogisticsRoutes());
   app.route("/internal/recommerce", internalRecommerceRoutes());
 
@@ -176,7 +176,6 @@ export function createApp(): Hono<{ Bindings: Env }> {
   ops.route("/api/logistics", opsVerificationRoutes());
   ops.route("/api/logistics", opsFinalOrderRoutes());
   ops.route("/api/logistics", opsPerformanceRoutes());
-  ops.route("/api/runs", musterOperationRoutes());
   ops.route("/", opsConsole());
   app.route("/ops", ops);
 

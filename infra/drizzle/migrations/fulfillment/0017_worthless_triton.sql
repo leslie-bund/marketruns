@@ -1,0 +1,1 @@
+DROP INDEX "fulfillment_payout_cycles_recipient_cutoff_unique";

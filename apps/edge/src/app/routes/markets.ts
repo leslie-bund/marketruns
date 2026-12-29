@@ -1,19 +1,13 @@
 import { Hono } from "hono";
 import type { Context } from "hono";
 import { z } from "zod";
-import { heartbeatIsFresh, validateLocationFix, PRESENCE_HEARTBEAT_TTL_MS } from "@market-runs/domain";
+import { sql } from "drizzle-orm";
+import { heartbeatIsFresh, runnerRiskCrossings, validateLocationFix, PRESENCE_HEARTBEAT_TTL_MS } from "@market-runs/domain";
 import {
-  ActiveRunsResponseSchema,
-  AdminListSchema,
-  AdminRunEntrySchema,
   MarketRegistryResponseSchema,
   MarketCatalogResponseSchema,
-  CartQuoteRequestSchema,
   IntentSchema,
   LocationFixSchema,
-  RunSchema,
-  type ActiveRun,
-  type LiveRun,
 } from "@market-runs/proto";
 import type { Env } from "../../config/env.js";
 import { errorResponse, isWebSocketUpgrade, refusal } from "../../do/runtime/index.js";
@@ -25,11 +19,9 @@ import { requireOpsRole, withOpsAuth } from "../../ops-console/auth.js";
 import { correlationHeaders } from "../middleware/request-id.js";
 import { coreRegistry } from "../../registry/index.js";
 import { captureObjectKey } from "../../media.js";
-import { gigRunnerRecipient } from "../../do/run/payments.js";
-import { preAssignmentRunProjection } from "../run-access.js";
 import { clearanceEligibleShopItemRecords, syncStoreToMarket } from "./store-governance.js";
 import { createLogisticsDatabase } from "../../logistics/db.js";
-import { recordRunnerPresence } from "../../logistics/runner-presence.js";
+import { postgresRunnerPresenceReader, recordRunnerPresence } from "../../logistics/runner-presence.js";
 
 const RunnerTelemetryInput = z.object({
   runnerId: z.string().min(1).optional(),
@@ -69,52 +61,22 @@ async function ownedStore(c: Context<{ Bindings: Env }>, storeId: string, market
   return store.sellerParticipantId === c.get("participant").id ? store : null;
 }
 
-async function telemetryRunBelongsToRunner(c: Context<{ Bindings: Env }>, market: string, runId: string): Promise<boolean> {
-  const response = await c.env.RUN_DO.get(c.env.RUN_DO.idFromName(runId)).fetch(new Request("http://do/", { headers: correlationHeaders(c) }));
-  if (!response.ok) return false;
-  const parsed = RunSchema.safeParse((await response.json() as { run?: unknown }).run);
-  return parsed.success && parsed.data.runnerId === c.get("participant").id &&
-    parsed.data.market.toLowerCase() === market.toLowerCase() &&
-    ["assigned", "collecting", "delivering"].includes(parsed.data.status);
-}
-
-interface RunnerDiscoveryEligibility {
-  buyerLocation: boolean;
-  musterPoint: boolean;
-}
-
-async function runnerDiscoveryEligibility(
-  c: Context<{ Bindings: Env }>,
+async function telemetryTripBelongsToRunner(
+  db: ReturnType<typeof createLogisticsDatabase>["db"],
   market: string,
-): Promise<RunnerDiscoveryEligibility> {
-  const runnerId = c.get("participant").id;
-  const registry = coreRegistry(c.env);
-  const capability = (await registry.participantCapabilities(runnerId)).find((entry) => entry.capability === "runner");
-  const runnerKind = capability?.runnerKind ??
-    (await registry.isInternalRunner(market, runnerId) ? "internal" : "gig");
-  const eligible = async (destination: "buyer-location" | "muster-point"): Promise<boolean> => {
-    const response = await marketStub(c).fetch(internalPost("/runner/eligibility", {
-      runnerId,
-      runId: `discovery:${market}:${runnerId}`,
-      destination,
-    }, correlationHeaders(c))).catch(() => null);
-    return response?.ok === true;
-  };
-  if (runnerKind === "gig") {
-    const recipient = await gigRunnerRecipient(c.env, runnerId);
-    if (recipient instanceof Response || recipient.kind !== "participant" || recipient.runnerKind !== "gig" || recipient.runnerId !== runnerId) {
-      return { buyerLocation: false, musterPoint: false };
-    }
-  }
-  const [buyerLocation, musterPoint] = await Promise.all([eligible("buyer-location"), eligible("muster-point")]);
-  return { buyerLocation, musterPoint };
-}
-
-function eligibleUnassignedRun(entry: LiveRun, eligibility: RunnerDiscoveryEligibility, now: number): boolean {
-  if (entry.runnerId !== null || entry.status !== "unassigned") return false;
-  const kind = entry.runKind ?? "buyer-location";
-  if (kind === "muster-point") return eligibility.musterPoint;
-  return eligibility.buyerLocation && entry.auctionExpiresAt !== undefined && entry.auctionExpiresAt > now;
+  tripId: string,
+  runnerId: string,
+): Promise<boolean> {
+  const result = await db.execute(sql`
+    SELECT 1 FROM fulfillment_trips trip
+    JOIN dispatch_assignments assignment ON assignment.trip_id = trip.id
+    JOIN fulfillment_plan_groups membership ON membership.plan_id = trip.plan_id
+    JOIN fulfillment_carts cart ON cart.delivery_group_id = membership.delivery_group_id
+    WHERE trip.id = ${tripId} AND assignment.runner_id = ${runnerId}
+      AND trip.status IN ('assigned', 'in-progress') AND cart.market_id = ${market}
+    LIMIT 1
+  `);
+  return (Array.isArray(result) ? result : Array.from(result as unknown as Iterable<unknown>)).length === 1;
 }
 
 export function marketsRoute(): Hono<{ Bindings: Env }> {
@@ -168,34 +130,6 @@ export function marketsRoute(): Hono<{ Bindings: Env }> {
     return stub.fetch(internalPost("/offer", data, correlationHeaders(c, { "x-market-id": market, ...resolvedHeaders(c) })));
   });
 
-  app.post("/:market/cart/quote", async (c) => {
-    const denied = await requireTransactionRole(c, "buyer");
-    if (denied) return denied;
-    let raw: unknown;
-    try { raw = await c.req.json(); } catch { return errorResponse(400, "invalid-body", "request body is not valid JSON"); }
-    const parsed = CartQuoteRequestSchema.safeParse(raw);
-    if (!parsed.success) return errorResponse(400, "invalid-body", "request body failed quote validation", { issues: parsed.error.issues });
-    const market = decodeURIComponent(c.req.param("market"));
-    const who = c.get("participant");
-    const buyerId = who.source === "anonymous" ? "buyer:anonymous" : who.id;
-    const cartId = cartIdForBuyer(market, buyerId);
-    return c.env.CART_DO.get(c.env.CART_DO.idFromName(cartId)).fetch(
-      internalPost("/quote", parsed.data, correlationHeaders(c, { "x-participant-id": buyerId })),
-    );
-  });
-
-  app.get("/:market/cart/delivery-options", async (c) => {
-    const denied = await requireTransactionRole(c, "buyer");
-    if (denied) return denied;
-    const market = decodeURIComponent(c.req.param("market"));
-    const who = c.get("participant");
-    const buyerId = who.source === "anonymous" ? "buyer:anonymous" : who.id;
-    const cartId = cartIdForBuyer(market, buyerId);
-    return c.env.CART_DO.get(c.env.CART_DO.idFromName(cartId)).fetch(
-      new Request("http://do/delivery-options", { headers: correlationHeaders(c) }),
-    );
-  });
-
   app.get("/:market/cart", (c) => {
     const market = decodeURIComponent(c.req.param("market"));
     const who = c.get("participant");
@@ -223,94 +157,41 @@ export function marketsRoute(): Hono<{ Bindings: Env }> {
     if (parsed.data.batteryObservedAt > now + 5_000 || now - parsed.data.batteryObservedAt > PRESENCE_HEARTBEAT_TTL_MS) {
       return refusal("battery-not-fresh", "Runner battery observation is stale or in the future");
     }
-    if (parsed.data.currentRunId && !(await telemetryRunBelongsToRunner(c, market, parsed.data.currentRunId))) {
-      return errorResponse(403, "forbidden", "currentRunId must be an active Run assigned to the resolved Runner");
-    }
-    const response = await marketStub(c).fetch(internalPost("/runner/telemetry", {
-      ...parsed.data,
-      runnerId,
-      marketId: market,
-    }, correlationHeaders(c, resolvedHeaders(c))));
-    if (response.ok) {
-      const resources = createLogisticsDatabase(c.env);
-      try {
-        await recordRunnerPresence(resources.db, market, runnerId, {
-          heartbeatAt: parsed.data.heartbeatAt,
-          location: parsed.data.location,
-          batteryLevel: parsed.data.batteryLevel,
-          batteryObservedAt: parsed.data.batteryObservedAt,
-        });
-      } finally {
-        await resources.client.end().catch(() => undefined);
+    const resources = createLogisticsDatabase(c.env);
+    try {
+      const tripId = parsed.data.currentRunId;
+      if (tripId && !(await telemetryTripBelongsToRunner(resources.db, market, tripId, runnerId))) {
+        return errorResponse(403, "forbidden", "The current Trip must be active and assigned to the resolved Runner");
       }
+      const previous = tripId ? await postgresRunnerPresenceReader(resources.db).read(market, runnerId) : null;
+      await recordRunnerPresence(resources.db, market, runnerId, {
+        heartbeatAt: parsed.data.heartbeatAt,
+        location: parsed.data.location,
+        batteryLevel: parsed.data.batteryLevel,
+        batteryObservedAt: parsed.data.batteryObservedAt,
+      });
+      const risks = tripId ? runnerRiskCrossings({
+        present: previous !== null && previous.expiresAt > now && heartbeatIsFresh(previous.heartbeatAt, now),
+        batteryPercent: previous?.batteryLevel ?? null,
+      }, { present: true, batteryPercent: parsed.data.batteryLevel }) : [];
+      return c.json({
+        recorded: true,
+        alerts: risks.map((kind) => ({
+          id: `runner-risk:${tripId}:${kind}:${now}`,
+          runId: tripId,
+          runnerId,
+          kind: kind === "battery-low" ? "battery-below-50" : kind,
+          observedAt: now,
+        })),
+      });
+    } finally {
+      await resources.client.end().catch(() => undefined);
     }
-    return response;
   });
   app.all("/:market/runner/*", (c) => errorResponse(404, "not-found", `no route: ${c.req.method} ${new URL(c.req.url).pathname}`));
   app.all("/:market/ops/*", (c) => errorResponse(404, "not-found", `no route: ${c.req.method} ${new URL(c.req.url).pathname}`));
   app.all("/:market/muster/receipt", (c) => errorResponse(404, "not-found", `no route: ${c.req.method} ${new URL(c.req.url).pathname}`));
   app.all("/:market/muster/follow-ups", (c) => errorResponse(404, "not-found", `no route: ${c.req.method} ${new URL(c.req.url).pathname}`));
-
-  app.get("/:market/runs/active", async (c) => {
-    const market = decodeURIComponent(c.req.param("market"));
-    const who = c.get("participant");
-    if (who.source === "unauthenticated") return errorResponse(401, "unauthorized", "a Bearer session is required");
-    if (who.source === "anonymous") return c.json(ActiveRunsResponseSchema.parse({ runs: [] }));
-    const degraded = (warning: string) => c.json(ActiveRunsResponseSchema.parse({ runs: [], warning }));
-    let sellerStoreId = "";
-    let includeUnassigned = false;
-    let discoveryEligibility: RunnerDiscoveryEligibility | null = null;
-    const buyerScope = who.role === "buyer";
-    if (who.role !== "buyer" && who.role !== "seller" && who.role !== "runner") return errorResponse(403, "forbidden", "invalid participant role");
-    if (who.role === "seller") {
-      sellerStoreId = c.req.query("storeId") ?? "";
-      if (!sellerStoreId) return errorResponse(400, "invalid-query", "seller run discovery requires storeId");
-      if (who.source === "session" && !(await ownedStore(c, sellerStoreId, market))) {
-        return errorResponse(403, "forbidden", "seller does not own this store in the market");
-      }
-    } else if (who.role === "runner" && who.source === "session") {
-      includeUnassigned = true;
-      discoveryEligibility = await runnerDiscoveryEligibility(c, market);
-    }
-    if (!c.env.OPS_ARCHIVE_URL) return degraded("live run discovery is unavailable: the live_runs index is not configured");
-    const target = new URL("/admin/runs", c.env.OPS_ARCHIVE_URL);
-    target.searchParams.set("market", market);
-    if (sellerStoreId) target.searchParams.set("storeId", sellerStoreId);
-    else if (!includeUnassigned && !buyerScope) target.searchParams.set("runnerId", who.id);
-    target.searchParams.set("kind", "live");
-    target.searchParams.set("limit", "200");
-    let upstream: Response;
-    try {
-      upstream = await (c.env.ARCHIVE_SERVICE ?? { fetch }).fetch(target, {
-        headers: correlationHeaders(c, {
-          ...(c.env.ARCHIVE_INTERNAL_TOKEN ? { "x-archive-internal": c.env.ARCHIVE_INTERNAL_TOKEN } : {}),
-        }),
-      });
-    }
-    catch { return degraded("live run discovery is unavailable: the live_runs index did not respond"); }
-    if (!upstream.ok) return degraded(`live run discovery is unavailable: the live_runs index answered ${upstream.status}`);
-    let raw: unknown;
-    try { raw = await upstream.json(); } catch { return degraded("live run discovery is unavailable: the live_runs index returned non-JSON"); }
-    const parsed = AdminListSchema(AdminRunEntrySchema).safeParse(raw);
-    if (!parsed.success) return degraded("live run discovery is unavailable: the live_runs index returned an unexpected shape");
-    const eligibleEntries = parsed.data.items
-      .filter((entry): entry is LiveRun => entry.kind === "live" && entry.retiredAt === null &&
-        (sellerStoreId ? entry.storeIds.includes(sellerStoreId) : buyerScope ? entry.buyerId === who.id :
-          entry.runnerId === who.id || (includeUnassigned && discoveryEligibility !== null && eligibleUnassignedRun(entry, discoveryEligibility, Date.now()))))
-      .sort((a, b) => b.startedAt - a.startedAt);
-    const runs = await Promise.all(eligibleEntries.map(async (entry) => {
-      if (!includeUnassigned || entry.runnerId !== null) {
-        const active: ActiveRun = { runId: entry.runId, market: entry.market, status: entry.status, buyerId: entry.buyerId, startedAt: entry.startedAt, stopCount: entry.stopCount };
-        return active;
-      }
-      const response = await c.env.RUN_DO.get(c.env.RUN_DO.idFromName(entry.runId)).fetch(new Request("http://do/", { headers: correlationHeaders(c) })).catch(() => null);
-      if (!response?.ok) return null;
-      const current = RunSchema.safeParse((await response.json().catch(() => null) as { run?: unknown } | null)?.run);
-      if (!current.success || current.data.runnerId || current.data.status !== "unassigned") return null;
-      return { ...preAssignmentRunProjection(current.data), runId: entry.runId, startedAt: entry.startedAt, stopCount: entry.stopCount };
-    }));
-    return c.json({ runs: runs.filter((run) => run !== null) });
-  });
 
   /** Market config writes are ops-only; Better Auth is the deployed guard. */
   app.post("/:market/config", withOpsAuth(), requireOpsRole("admin"), (c) =>

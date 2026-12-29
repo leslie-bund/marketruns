@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { sql } from "drizzle-orm";
 import { Hono } from "hono";
+import { SellerTripListSchema } from "@market-runs/proto";
 import { resolveIntegrationDatabase } from "../../../packages/test-db/src/integration-db.js";
 import { createLogisticsDatabase } from "../src/logistics/db.js";
 import { LogisticsService } from "../src/logistics/service.js";
@@ -11,6 +12,7 @@ import { FulfillmentCheckoutService } from "../src/logistics/checkout-service.js
 import { PostgresLogisticsRouteCache } from "../src/logistics/postgres-route-cache.js";
 import { runPostgresScheduledLogisticsAutomation } from "../src/logistics/automation.js";
 import { measureSortationCart, secondMileOperatorRoutes } from "../src/logistics/second-mile.js";
+import { MusterExecutionService } from "../src/logistics/muster-execution.js";
 import { cleanupEligibleInternalRunner, freshRunnerPresence, seedEligibleInternalRunner } from "./logistics-runner-eligibility.js";
 import { cleanupLinkedCaptures, seedLinkedCapture } from "./linked-capture-fixture.js";
 import {
@@ -22,7 +24,9 @@ import {
 } from "../src/logistics/order-settlement.js";
 import {
   DrizzleFulfillmentPayoutStore,
+  runSameDaySecondMilePayoutScheduler,
   runWeeklyPayoutScheduler,
+  settleCompletedRunnerAssignment,
 } from "../src/logistics/payouts.js";
 
 const NOW = 1_800_000_000_000;
@@ -41,6 +45,7 @@ const carts = [`${PREFIX}-cart-a`, `${PREFIX}-cart-b`];
 const paymentsRefs = [`${PREFIX}-payment-a`, `${PREFIX}-payment-b`];
 const sortation = `${PREFIX}-shared-sortation`;
 const consolidation = `${PREFIX}-consolidation`;
+const replannedConsolidation = `${PREFIX}-replanned-consolidation`;
 const secondMileRoute = `${PREFIX}-second-mile-route`;
 const organization = `${PREFIX}-organization`;
 const user = `${PREFIX}-user`;
@@ -93,6 +98,19 @@ async function cleanup() {
   const client = resources.client;
   const like = `%${PREFIX}%`;
   const eventLike = `custody-event:${PREFIX}%`;
+  const payoutCycles = await client`SELECT id FROM fulfillment_payout_cycles WHERE market_id = ANY(${[...markets, emptyMarket]})`;
+  const payoutCycleIds = payoutCycles.map((row) => row.id);
+  if (payoutCycleIds.length) {
+    await client`DELETE FROM fulfillment_payout_cycle_legs WHERE cycle_id = ANY(${payoutCycleIds})`;
+    await client`DELETE FROM fulfillment_payout_cycles WHERE id = ANY(${payoutCycleIds})`;
+  }
+  const tripRows = await client`SELECT id FROM fulfillment_trips WHERE id LIKE ${like}`;
+  const tripIds = tripRows.map((row) => row.id);
+  const legSettlementIds = tripIds.length ? (await client`SELECT id FROM fulfillment_leg_settlements WHERE trip_id = ANY(${tripIds})`).map((row) => row.id) : [];
+  if (legSettlementIds.length) {
+    await client`DELETE FROM fulfillment_ledger_entries WHERE settlement_id = ANY(${legSettlementIds})`;
+    await client`DELETE FROM fulfillment_leg_settlements WHERE id = ANY(${legSettlementIds})`;
+  }
   const settlementIds = (await client`SELECT id FROM fulfillment_order_settlements WHERE cart_id = ANY(${carts})`).map((row) => row.id);
   if (settlementIds.length) await client`DELETE FROM fulfillment_order_ledger_entries WHERE settlement_id = ANY(${settlementIds})`;
   await client`DELETE FROM fulfillment_order_settlements WHERE cart_id = ANY(${carts})`;
@@ -103,20 +121,22 @@ async function cleanup() {
   await client`DELETE FROM custody_events WHERE id LIKE ${eventLike}`;
   if (challenges.length) await client`DELETE FROM custody_challenges WHERE id = ANY(${challenges})`;
   await client`DELETE FROM custody_challenges WHERE issued_by_actor_id = ANY(${[...Object.values(runners), ...sellers, operatorParticipant]})`;
-  const tripRows = await client`SELECT id FROM fulfillment_trips WHERE id LIKE ${like}`;
-  const tripIds = tripRows.map((row) => row.id);
   if (tripIds.length) {
+    await client`DELETE FROM manual_payout_worksheets WHERE trip_id = ANY(${tripIds})`;
     await client`DELETE FROM dispatch_assignments WHERE trip_id = ANY(${tripIds})`;
     await client`DELETE FROM dispatch_offers WHERE trip_id = ANY(${tripIds})`;
+    await client`DELETE FROM fulfillment_trip_pallets WHERE trip_id = ANY(${tripIds})`;
     await client`DELETE FROM fulfillment_trip_stops WHERE trip_id = ANY(${tripIds})`;
     await client`DELETE FROM fulfillment_route_revisions WHERE trip_id = ANY(${tripIds})`;
   }
   await client`DELETE FROM fulfillment_trips WHERE id LIKE ${like}`;
+  await client`DELETE FROM execution_plan_approvals WHERE plan_id LIKE ${like} OR plan_id LIKE ${`execution:home-consolidation:group:${PREFIX}%`}`;
+  await client`DELETE FROM execution_plans WHERE id LIKE ${like} OR id LIKE ${`execution:home-consolidation:group:${PREFIX}%`}`;
   await client`DELETE FROM logistics_routes WHERE id LIKE ${like}`;
   await client`DELETE FROM logistics_route_cache WHERE cache_key LIKE ${like}`;
   await client`DELETE FROM packaging_discrepancies WHERE cart_id = ANY(${carts})`;
   await client`DELETE FROM second_mile_load_carts WHERE cart_id = ANY(${carts})`;
-  await client`DELETE FROM second_mile_loads WHERE sortation_point_id = ${sortation}`;
+  await client`DELETE FROM second_mile_loads WHERE id LIKE ${like}`;
   await client`DELETE FROM fulfillment_cart_paths WHERE cart_id = ANY(${carts})`;
   await cleanupLinkedCaptures(client, PREFIX);
   await client`DELETE FROM sortation_cart_measurements WHERE cart_id = ANY(${carts})`;
@@ -130,8 +150,11 @@ async function cleanup() {
   await client`DELETE FROM archived_products WHERE id = ANY(${products})`;
   await client`DELETE FROM seller_listings WHERE id = ANY(${listings})`;
   await client`DELETE FROM stores WHERE id = ANY(${stores})`;
+  await client`DELETE FROM runner_contract_history WHERE id LIKE ${PREFIX + "-contract-%"}`;
   await client`DELETE FROM runner_contracts WHERE id LIKE ${PREFIX + "-contract-%"}`;
-  await cleanupEligibleInternalRunner(client, `${PREFIX}-second-eligibility`, runners.second);
+  for (const [leg, runnerId] of Object.entries(runners).reverse()) {
+    await cleanupEligibleInternalRunner(client, `${PREFIX}-${leg}-eligibility`, runnerId, { sharedPool: leg !== "first" });
+  }
   await client`DELETE FROM dispatch_policies WHERE id LIKE ${PREFIX + "-policy-%"}`;
   await client`DELETE FROM fulfillment_payout_schedules WHERE market_id = ${emptyMarket}`;
   await client`DELETE FROM governance_audit WHERE actor_id = ${ops} OR entity_id LIKE ${like}`;
@@ -139,7 +162,8 @@ async function cleanup() {
   await client`DELETE FROM operator_member WHERE id = ${member}`;
   await client`DELETE FROM participant_auth_user WHERE id = ${user}`;
   await client`DELETE FROM operator_organization WHERE id = ${organization}`;
-  await client`DELETE FROM logistics_network_points WHERE id = ANY(${[sortation, consolidation]})`;
+  await client`DELETE FROM logistics_network_points WHERE id = ANY(${[sortation, consolidation, replannedConsolidation]})`;
+  await client`DELETE FROM market_pallet_policies WHERE market_id = ANY(${[...markets, emptyMarket]})`;
   await client`DELETE FROM markets WHERE id = ANY(${[...markets, emptyMarket]})`;
   challenges = [];
   liveCarts.clear();
@@ -378,9 +402,17 @@ before(async () => {
       await service.saveDispatchPolicy(ops, { id: `${PREFIX}-policy-${market}-${leg}`, marketId: market, leg, preferredChannel: "internal", gigEnabled: false });
     }
   }
-  await seedEligibleInternalRunner(client, { prefix: `${PREFIX}-second-eligibility`, runnerId: runners.second, marketIds: markets, now: NOW - 20_000 });
+  for (const marketId of markets) {
+    await service.saveMarketPalletPolicy(ops, { marketId, maxWeightKg: 20, maxVolumeCm3: 100_000, maxCartCount: null, maxBagCount: null });
+  }
+  for (const [leg, runnerId] of Object.entries(runners)) {
+    await seedEligibleInternalRunner(client, {
+      prefix: `${PREFIX}-${leg}-eligibility`, runnerId, marketIds: markets, now: NOW - 20_000,
+      ...(leg === "first" ? {} : { sharePoolFrom: `${PREFIX}-first-eligibility` }),
+    });
+  }
   await service.saveRunnerContract(ops, { id: `${PREFIX}-contract-first`, runnerId: runners.first, leg: "first-mile", channel: "internal", fixedConsignmentFeeKobo: 1_000, effectiveFrom: NOW - 20_000 });
-  await service.saveRunnerContract(ops, { id: `${PREFIX}-contract-second`, runnerId: runners.second, leg: "second-mile", channel: "internal", rate: { amountKobo: 100, weightAmount: 2, weightUnitKg: 1, distanceKm: 2 }, weightCapacityKg: 20, effectiveFrom: NOW - 20_000 });
+  await service.saveRunnerContract(ops, { id: `${PREFIX}-contract-second`, runnerId: runners.second, leg: "second-mile", channel: "internal", rate: { amountKobo: 100, weightAmount: 2, weightUnitKg: 1, distanceKm: 2 }, weightCapacityKg: 20, volumeCapacityCm3: 100_000, effectiveFrom: NOW - 20_000 });
   await service.saveRunnerContract(ops, { id: `${PREFIX}-contract-last`, runnerId: runners.last, leg: "last-mile", channel: "internal", floorRate: { baseKobo: 1_000, perKilometerKobo: 100, perMinuteKobo: 10 }, bagCapacity: 10, effectiveFrom: NOW - 20_000 });
 });
 
@@ -404,7 +436,7 @@ test("connected two-Market replacement rehearsal", { timeout: TEST_TIMEOUT_MS },
       ...gate,
       sharedSortationPoint: pointWrite(sortation, "sortation"),
       consolidationPoint: pointWrite(consolidation, "consolidation"),
-      secondMileRoute: routeWrite(),
+      palletPolicies: markets.map((marketId) => ({ marketId, maxWeightKg: 20, maxVolumeCm3: 100_000, maxCartCount: null, maxBagCount: null })) as never,
     });
     assert.equal(provisioned.provisioning.ready, true);
     assert.deepEqual(provisioned.sharedSortationPoint.marketIds, markets);
@@ -429,7 +461,7 @@ test("connected two-Market replacement rehearsal", { timeout: TEST_TIMEOUT_MS },
     createHold(0, quoteA.totalKobo);
     const commandA = { cartId: carts[0], quoteId: quoteA.quoteId, paymentRefs: [paymentsRefs[0]] };
     await checkout.checkout(buyer, commandA);
-    const quoteB = await checkout.quote(buyer, { cartId: carts[1], destination, deliveryGroupId: quoteA.deliveryGroupId });
+    const quoteB = await checkout.quote(buyer, { cartId: carts[1], destination: { ...destination, sortationPointId: sortation }, deliveryGroupId: quoteA.deliveryGroupId });
     createHold(1, quoteB.totalKobo);
     const commandB = { cartId: carts[1], quoteId: quoteB.quoteId, paymentRefs: [paymentsRefs[1]] };
     await checkout.checkout(buyer, commandB);
@@ -471,13 +503,28 @@ test("connected two-Market replacement rehearsal", { timeout: TEST_TIMEOUT_MS },
     const firstOffers = await service.runnerOffers(participant(runners.first, "runner"), "first-mile");
     assert.equal(firstOffers.length, 1);
     await service.acceptRunnerOffer(participant(runners.first, "runner"), firstOffers[0].id);
+    const sellerTrips = SellerTripListSchema.parse({ trips: await service.sellerTrips(participant(sellers[0], "seller")) });
+    assert.deepEqual(sellerTrips.trips.map((trip) => ({ tripId: trip.tripId, productIds: trip.productIds })), [{
+      tripId: `trip:first-mile:${carts[0]}`, productIds: [products[0]],
+    }]);
+    const sellerChallenge = await service.issueParticipantCustodyChallenge(participant(sellers[0], "seller"), {
+      action: "pickup", subjects: { productIds: [products[0]] }, tripId: `trip:first-mile:${carts[0]}`,
+    });
+    assert.ok(sellerChallenge.qrPayload.length > 0);
+    assert.deepEqual(await service.sellerTrips(participant(sellers[1], "seller")), []);
     const runner = participant(runners.first, "runner");
     await confirmCustody(runner, null, { challenge: { action: "pickup", subjects: { cartIds: [carts[0]] }, tripId: `trip:first-mile:${carts[0]}` } }, "first-pickup");
     const seller = participant(sellers[1], "seller");
     await confirmCustody(seller, null, { challenge: { action: "pickup", subjects: { cartIds: [carts[1]] } } }, "self-submit");
     const sortationScope = await service.operatorScope(user, organization, sortation);
     for (let index = 0; index < carts.length; index += 1) {
-      const receipt = await confirmCustody(null, sortationScope, { pointId: sortation, challenge: { action: "sortation-receipt", subjects: { cartIds: [carts[index]] } } }, `sortation-receipt-${index}`);
+      const receipt = await confirmCustody(null, sortationScope, {
+        pointId: sortation,
+        challenge: {
+          action: "sortation-receipt", subjects: { cartIds: [carts[index]] },
+          ...(index === 0 ? { tripId: `trip:first-mile:${carts[0]}` } : {}),
+        },
+      }, `sortation-receipt-${index}`);
       if (index === 0) await retryCustody(receipt);
     }
     assert.equal((await rows(sql`SELECT id FROM second_mile_loads WHERE sortation_point_id = ${sortation}`)).length, 0);
@@ -501,7 +548,6 @@ test("connected two-Market replacement rehearsal", { timeout: TEST_TIMEOUT_MS },
     pallets.push(...assignedLoads.map((load) => load.pallet_id));
     const assignedTrips = await rows(sql`SELECT id FROM fulfillment_trips WHERE second_mile_load_id = ${loads[0]}`);
     assert.equal(assignedTrips.length, 1);
-    secondTrips.push(...assignedTrips.map((trip) => trip.id));
     const sealed = await seal(loads[0], "shared");
     assert.equal(sealed.status, "sealed");
     assert.equal(sealed.actualWeightKg, 12.5);
@@ -509,6 +555,23 @@ test("connected two-Market replacement rehearsal", { timeout: TEST_TIMEOUT_MS },
     const retry = await seal(loads[0], "shared");
     assert.equal(retry.idempotent, true);
     await automate();
+    const execution = new MusterExecutionService(resources.db, {
+      osrmBaseUrl: "https://osrm.test",
+      routeCache: new PostgresLogisticsRouteCache(resources.db),
+      fetchImpl: osrmFetch(),
+      presence,
+    });
+    const draft = await execution.create(sortationScope, {
+      id: `${PREFIX}-execution-shared`,
+      originPointId: sortation,
+      palletIds: [pallets[0]],
+      stops: [{ pointId: consolidation, kind: "consolidation", loadPalletIds: [], unloadPalletIds: [pallets[0]] }],
+      runnerId: runners.second,
+      reason: "Underfilled Pallet coordinated by Muster",
+    }, clock);
+    const published = await execution.publish(sortationScope, draft.executionPlanId, draft.version, clock);
+    assert.equal(published.offer.runnerId, runners.second);
+    secondTrips.push(published.tripId);
     const runnerActor = participant(runners.second, "runner");
     const secondOffers = await service.runnerOffers(runnerActor, "second-mile");
     assert.equal(secondOffers.length, 1);
@@ -522,13 +585,69 @@ test("connected two-Market replacement rehearsal", { timeout: TEST_TIMEOUT_MS },
     assert.equal(received.every((load) => load.status === "received" && load.received_at !== null), true);
     const ready = await rows(sql`SELECT cart_id,preparation_status,ready_at FROM fulfillment_carts WHERE cart_id = ANY(${textArray(carts)}::text[])`);
     assert.equal(ready.every((cart) => cart.preparation_status === "ready-for-collection" && cart.ready_at !== null), true);
+    const beforeReplan = await service.buyerDeliveryGroup(participant(buyer, "buyer"), group);
+    await service.savePoint(ops, pointWrite(replannedConsolidation, "consolidation"));
+    const replanned = await execution.changeHomeConsolidation(consolidationScope, group, replannedConsolidation, clock);
+    assert.equal(replanned.chargeChanged, false);
+    assert.equal(replanned.consolidationPointId, replannedConsolidation);
+    assert.ok(replanned.arrivalAt <= beforeReplan.etaRange.latestAt);
+    await assert.rejects(execution.changeHomeConsolidation(consolidationScope, group, replannedConsolidation, clock), (error) => error.code === "not-found");
     const projection = await service.buyerDeliveryGroup(participant(buyer, "buyer"), group);
+    assert.deepEqual(projection.charges, beforeReplan.charges);
+    assert.deepEqual(projection.etaRange, { earliestAt: replanned.arrivalAt, latestAt: replanned.arrivalAt });
     const serialized = JSON.stringify(projection);
-    assert.deepEqual(Object.keys(projection), ["deliveryGroupId", "status", "destination", "charges", "collectionAvailableFrom", "prepaidStorageEndsAt", "actionRequired", "updatedAt"]);
+    assert.deepEqual(Object.keys(projection), ["deliveryGroupId", "status", "destination", "charges", "etaRange", "collectionAvailableFrom", "prepaidStorageEndsAt", "actionRequired", "updatedAt"]);
     for (const forbidden of ["pallet", "route", "geometry", "seller", "contact", "margin", "runner", "sortation", "worksheet", "Private"]) {
       assert.equal(serialized.toLowerCase().includes(forbidden.toLowerCase()), false, forbidden);
     }
-    console.log(`REHEARSAL 3 PASS fresh challenge+photo custody; sealed/received loads=${loads.join(",")}; both Carts ready; buyer projection safe`);
+    const cancelledDraft = await execution.create(consolidationScope, {
+      id: `${PREFIX}-execution-cancelled-transfer`,
+      originPointId: consolidation,
+      palletIds: pallets,
+      stops: [{ pointId: replannedConsolidation, kind: "consolidation", loadPalletIds: [], unloadPalletIds: pallets }],
+      runnerId: runners.second,
+      reason: "Accepted transfer cancelled before work",
+      cancellationAmountKobo: 250,
+    }, clock);
+    const cancelledPublication = await execution.publish(consolidationScope, cancelledDraft.executionPlanId, cancelledDraft.version, clock);
+    const cancelledOffer = (await service.runnerOffers(runnerActor, "second-mile")).find((offer) => offer.tripId === cancelledPublication.tripId);
+    assert.ok(cancelledOffer);
+    await service.acceptRunnerOffer(runnerActor, cancelledOffer.id);
+    const cancelled = await execution.cancel(consolidationScope, cancelledDraft.executionPlanId, cancelledDraft.version, clock);
+    assert.equal(cancelled.cancellationAmountKobo, 250);
+    const cancellationSettlement = await rows(sql`SELECT id,accepted_runner_payable_kobo FROM fulfillment_leg_settlements WHERE id = ${cancelled.cancellationSettlementId}`);
+    assert.deepEqual(cancellationSettlement.map((row) => Number(row.accepted_runner_payable_kobo)), [250]);
+    const transferDraft = await execution.create(consolidationScope, {
+      id: `${PREFIX}-execution-home-transfer`,
+      originPointId: consolidation,
+      palletIds: pallets,
+      stops: [{ pointId: replannedConsolidation, kind: "consolidation", loadPalletIds: [], unloadPalletIds: pallets }],
+      runnerId: runners.second,
+      reason: "Physical transfer after approved home Consolidation replan",
+    }, clock);
+    const transferPublished = await execution.publish(consolidationScope, transferDraft.executionPlanId, transferDraft.version, clock);
+    const dynamicDispatch = await automate();
+    assert.equal(dynamicDispatch.dispatchTriages, 0);
+    const transferOffers = await service.runnerOffers(runnerActor, "second-mile");
+    const transferOffer = transferOffers.find((offer) => offer.tripId === transferPublished.tripId);
+    assert.ok(transferOffer);
+    await service.acceptRunnerOffer(runnerActor, transferOffer.id);
+    await confirmCustody(runnerActor, null, { challenge: { action: "load", subjects: { palletIds: pallets }, tripId: transferPublished.tripId } }, "home-transfer-load");
+    const replannedScope = await service.operatorScope(user, organization, replannedConsolidation);
+    await confirmCustody(null, replannedScope, { pointId: replannedConsolidation, challenge: { action: "consolidation-receipt", subjects: { palletIds: pallets }, tripId: transferPublished.tripId } }, "home-transfer-receipt");
+    assert.equal((await rows(sql`SELECT status FROM fulfillment_trips WHERE id = ${transferPublished.tripId}`))[0].status, "completed");
+    assert.equal((await rows(sql`SELECT COUNT(*)::int AS count FROM fulfillment_carts WHERE delivery_group_id = ${group} AND preparation_status = 'ready-for-collection'`))[0].count, 2);
+    const payoutStore = new DrizzleFulfillmentPayoutStore(resources.db);
+    const payoutMessages = [];
+    const payoutQueue = { send: async (body) => { payoutMessages.push(JSON.parse(body)); } };
+    const payout = await runSameDaySecondMilePayoutScheduler(payoutStore, payoutQueue, new Date(clock + 8 * 86_400_000));
+    assert.ok(payout.cyclesCommitted >= 1);
+    const secondSettlement = await rows(sql`SELECT * FROM fulfillment_leg_settlements WHERE trip_id = ${secondTrips[0]} AND leg = 'second-mile'`);
+    assert.equal(secondSettlement.length, 1, JSON.stringify(secondSettlement));
+    const secondCycle = await rows(sql`SELECT cycle.id FROM fulfillment_payout_cycles cycle JOIN fulfillment_payout_cycle_legs leg ON leg.cycle_id = cycle.id WHERE leg.settlement_id = ${secondSettlement[0].id} AND leg.status = 'pending' AND cycle.status = 'enqueued'`);
+    assert.equal(secondCycle.length, 1, JSON.stringify({ secondSettlement, payout, cycles: await rows(sql`SELECT cycle.id,cycle.status,leg.settlement_id,leg.status AS leg_status FROM fulfillment_payout_cycles cycle JOIN fulfillment_payout_cycle_legs leg ON leg.cycle_id = cycle.id WHERE cycle.market_id = ANY(${textArray(markets)}::text[])`) }));
+    assert.equal(payoutMessages.filter((message) => message.runId === secondTrips[0]).length, 1);
+    console.log(`REHEARSAL 3 PASS Muster publication; custody and readiness; home Consolidation replan kept charges and improved ETA; Second-Mile same-day Settlement=${secondSettlement[0].id}; buyer projection safe`);
     secondMileCompleted = true;
   });
 
@@ -540,11 +659,11 @@ test("connected two-Market replacement rehearsal", { timeout: TEST_TIMEOUT_MS },
     }
     const planned = await automate();
     assert.equal(planned.plannedTrips, 0);
-    const consolidationScope = await service.operatorScope(user, organization, consolidation);
-    const locked = await service.operatorLockDeliveryGroup(consolidationScope, consolidation, group);
+    const consolidationScope = await service.operatorScope(user, organization, replannedConsolidation);
+    const locked = await service.operatorLockDeliveryGroup(consolidationScope, replannedConsolidation, group);
     assert.equal(locked.status, "locked");
     assert.equal(locked.carts.length, 2);
-    await service.operatorLockDeliveryGroup(consolidationScope, consolidation, group);
+    await service.operatorLockDeliveryGroup(consolidationScope, replannedConsolidation, group);
     assert.equal((await rows(sql`SELECT id FROM fulfillment_outbox WHERE event_type = 'logistics.delivery-group.locked' AND aggregate_id = ${group}`)).length, 1);
     const automation = await automate();
     assert.equal(automation.plannedTrips, 1);
@@ -562,7 +681,7 @@ test("connected two-Market replacement rehearsal", { timeout: TEST_TIMEOUT_MS },
     const trip = (await rows(sql`SELECT status,completed_at FROM fulfillment_trips WHERE id = ${lastMileTrip}`))[0];
     assert.equal(trip.status, "completed");
     assert.notEqual(trip.completed_at, null);
-    console.log(`REHEARSAL 4 PASS premature lock=group-not-ready; valid lock after both receipts; Last-Mile=${lastMileTrip} manifest locked/completed`);
+    console.log(`REHEARSAL 4 PASS readiness lock after both receipts; Last-Mile=${lastMileTrip} manifest locked and completed`);
     handoffCompleted = true;
   });
 
@@ -604,18 +723,33 @@ test("connected two-Market replacement rehearsal", { timeout: TEST_TIMEOUT_MS },
     finalSettlementCompleted = true;
   });
 
-  await t.test("6 empty-fixture weekly payout no-op", async () => {
+  await t.test("6 empty Market adds no payout work and a drained scheduler is idempotent", async () => {
+    if (!handoffCompleted) {
+      t.skip("BLOCKED: First/Last-Mile payouts require completed custody");
+      return;
+    }
     await resources.client`INSERT INTO markets (id,name,opens_at,closes_at,config,active,created_at,updated_at) VALUES (${emptyMarket},'Empty payout rehearsal','00:00','23:59','{}'::jsonb,true,${iso(clock)},${iso(clock)})`;
     const sent = [];
     const store = new DrizzleFulfillmentPayoutStore(resources.db);
     const queue = { send: async (body) => { sent.push(body); } };
     const now = new Date(clock + 8 * 86_400_000);
+    const firstMileTrip = `trip:first-mile:${carts[0]}`;
+    for (const tripId of [firstMileTrip, lastMileTrip]) {
+      const assignment = (await rows(sql`SELECT id FROM dispatch_assignments WHERE trip_id = ${tripId}`))[0];
+      assert.ok(assignment);
+      await settleCompletedRunnerAssignment(store, assignment.id);
+    }
     const first = await runWeeklyPayoutScheduler(store, queue, now);
     const second = await runWeeklyPayoutScheduler(store, queue, now);
-    for (const result of [first, second]) assert.deepEqual(result, { cyclesCommitted: 0, outboxAttempted: 0, published: 0, failed: 0, failures: [] });
-    assert.equal(sent.length, 0);
+    assert.ok(first.cyclesCommitted >= 1);
+    assert.ok(sent.some((body) => JSON.parse(body).runId === lastMileTrip));
+    assert.ok(sent.some((body) => JSON.parse(body).runId === firstMileTrip));
+    assert.equal((await resources.client`SELECT COUNT(*)::int AS count FROM fulfillment_leg_settlements WHERE trip_id = ${lastMileTrip} AND leg = 'last-mile'`)[0].count, 1);
+    assert.equal((await resources.client`SELECT COUNT(*)::int AS count FROM fulfillment_leg_settlements WHERE trip_id = ${firstMileTrip} AND leg = 'first-mile'`)[0].count, 1);
+    assert.deepEqual(second, { cyclesCommitted: 0, outboxAttempted: 0, published: 0, failed: 0, failures: [] });
+    assert.equal(sent.some((body) => JSON.parse(body).market === emptyMarket), false);
     assert.equal((await resources.client`SELECT COUNT(*)::int AS count FROM fulfillment_payout_cycles WHERE market_id = ${emptyMarket}`)[0].count, 0);
-    console.log(`REHEARSAL 6 PASS empty Market=${emptyMarket}; cycles=0 outbox attempts=0 provider calls=0 on both runs`);
+    console.log(`REHEARSAL 6 PASS empty Market=${emptyMarket} created no cycles/outbox; drained rerun committed=0 published=0`);
   });
 
   await t.test("7 rerun idempotency, no legacy records, and cleanup scope", async () => {

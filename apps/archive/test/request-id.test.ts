@@ -49,15 +49,12 @@ describe("archive x-request-id", () => {
   it("keeps requestId through queue message parsing", () => {
     const withId = parseArchiveMessage(
       JSON.stringify({
-        type: "run.started",
-        runId: "run:cart:Balogun:buyer:1",
+        type: "cart.retired",
+        cartId: "cart:1",
         market: "Balogun",
-        status: "assigned",
-        runnerId: "runner:internal",
-        buyerId: "buyer:1",
-        startedAt: 1,
-        stopCount: 1,
-        storeIds: ["Amina's Fresh Store"],
+        reason: "deadline-expired",
+        retiredAt: 1,
+        snapshot: { id: "cart:1", market: "Balogun", products: [], firstAcceptedAt: 1, acceptanceCount: 0, deadline: 1, status: "retired" },
         requestId: "rid-arch-1",
       }),
     );
@@ -67,15 +64,12 @@ describe("archive x-request-id", () => {
     // Absent stays valid (append-only), malformed ids dead-letter as before.
     const without = parseArchiveMessage(
       JSON.stringify({
-        type: "run.started",
-        runId: "run:cart:Balogun:buyer:1",
+        type: "cart.retired",
+        cartId: "cart:1",
         market: "Balogun",
-        status: "assigned",
-        runnerId: "runner:internal",
-        buyerId: "buyer:1",
-        startedAt: 1,
-        stopCount: 1,
-        storeIds: [],
+        reason: "deadline-expired",
+        retiredAt: 1,
+        snapshot: { id: "cart:1", market: "Balogun", products: [], firstAcceptedAt: 1, acceptanceCount: 0, deadline: 1, status: "retired" },
       }),
     );
     expect(without.success).toBe(true);

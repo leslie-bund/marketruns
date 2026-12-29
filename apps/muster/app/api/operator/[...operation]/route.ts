@@ -13,6 +13,10 @@ import {
   PackagingDiscrepancyInputSchema,
   SecondMileSealInputSchema,
   SortationCartMeasurementInputSchema,
+  ExecutionPlanCreateInputSchema,
+  ExecutionPlanVersionInputSchema,
+  ExecutionAutomationInputSchema,
+  HomeConsolidationReplanInputSchema,
 } from "../../../../src/lib/logistics";
 import {
   PremisesEvidenceCreateInputSchema,
@@ -30,6 +34,12 @@ const MutationSchemas: Partial<Record<OperatorOperation, z.ZodTypeAny>> = {
   "second-mile-load-seal": SecondMileSealInputSchema,
   "sortation-cart-measurement": SortationCartMeasurementInputSchema,
   "dispatch-offers": DispatchOfferInputSchema,
+  "execution-plan-create": ExecutionPlanCreateInputSchema,
+  "execution-plan-approve": ExecutionPlanVersionInputSchema,
+  "execution-plan-publish": ExecutionPlanVersionInputSchema,
+  "execution-plan-cancel": ExecutionPlanVersionInputSchema,
+  "execution-automation": ExecutionAutomationInputSchema,
+  "home-consolidation-replan": HomeConsolidationReplanInputSchema,
   "discrepancy-record": PackagingDiscrepancyInputSchema,
   "delivery-group-lock": DeliveryGroupLockInputSchema,
   "verification-document-create": VerificationDocumentCreateInputSchema,
@@ -39,9 +49,19 @@ const MutationSchemas: Partial<Record<OperatorOperation, z.ZodTypeAny>> = {
   "custody-confirm": CustodyConfirmInputSchema,
   "custody-pending": CustodyConfirmInputSchema,
 };
+const ExecutionPlanVersionOperations = new Set<OperatorOperation>([
+  "execution-plan-approve",
+  "execution-plan-publish",
+  "execution-plan-cancel",
+]);
 const BodyIdempotencyOperations = new Set<OperatorOperation>([
   "inventory-movements",
   "dispatch-offers",
+  "execution-plan-create",
+  "execution-plan-approve",
+  "execution-plan-publish",
+  "execution-plan-cancel",
+  "execution-automation",
   "custody-confirm",
   "custody-pending",
 ]);
@@ -86,8 +106,12 @@ async function handle(request: Request, context: { params: Promise<{ operation: 
       const parsed = schema?.safeParse(mutationPayload(jsonBody));
       if (!parsed || !parsed.success) return invalid("The operator mutation failed validation.");
       const data = parsed.data as Record<string, unknown>;
-      if (operation === "delivery-group-lock") {
+      if (operation === "delivery-group-lock" || operation === "home-consolidation-replan") {
         pathParameters = { deliveryGroupId: data.deliveryGroupId as string };
+        if (operation === "home-consolidation-replan") {
+          body = JSON.stringify({ nextPointId: data.nextPointId });
+          contentType = "application/json";
+        }
       } else if (operation === "second-mile-load-seal") {
         const { loadId, ...seal } = data;
         pathParameters = { loadId: loadId as string };
@@ -97,6 +121,10 @@ async function handle(request: Request, context: { params: Promise<{ operation: 
         const { cartId, ...measurement } = data;
         pathParameters = { cartId: cartId as string };
         body = JSON.stringify(measurement);
+        contentType = "application/json";
+      } else if (ExecutionPlanVersionOperations.has(operation)) {
+        pathParameters = { planId: data.planId as string };
+        body = JSON.stringify({ version: data.version });
         contentType = "application/json";
       } else {
         body = JSON.stringify(BodyIdempotencyOperations.has(operation) ? { ...data, idempotencyKey } : data);

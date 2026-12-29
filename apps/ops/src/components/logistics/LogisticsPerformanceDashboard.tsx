@@ -51,7 +51,7 @@ export default function LogisticsPerformanceDashboard({ data, loading, error, on
     <div className="metric-grid four compact-metrics performance-summary">
       <section className="metric-card"><span>Onboarded Markets</span><strong>{markets.length}</strong></section>
       <section className="metric-card"><span>Muster points</span><strong>{musterPoints.length}</strong></section>
-      <section className="metric-card"><span>Directed routes</span><strong>{data.routes.length}</strong></section>
+      <section className="metric-card"><span>Execution routes</span><strong>{data.routes.length}</strong></section>
       <section className={`metric-card${overdueCount > 0 ? " attention" : ""}`}><span>Overdue records</span><strong>{overdueCount}</strong></section>
     </div>
     {selection && <div className="performance-filter" role="status"><span>Filtered by {selection.kind}: <strong>{selectedLabel}</strong></span><button type="button" className="secondary-button compact-button" onClick={() => setSelection(null)}><X size={14} />Clear filter</button></div>}
@@ -59,7 +59,7 @@ export default function LogisticsPerformanceDashboard({ data, loading, error, on
     {selectedRoute && <section className="record-panel performance-route-detail">
       <div className="panel-heading"><div><h2>{selectedRoute.label ?? selectedRoute.id}</h2><span>{titleCase(selectedRoute.kind)} · {performanceRouteGeometry(selectedRoute).length} geometry points</span></div><div className="performance-statuses"><StatusBadge status={selectedRoute.operationalState} />{selectedRoute.overdue && <StatusBadge status="overdue" />}</div></div>
       <DetailGrid>
-        <DetailRow label="Directed route">{selectedOrigin?.name ?? selectedRoute.originPointId} → {selectedDestination?.name ?? selectedRoute.destinationPointId}</DetailRow>
+        <DetailRow label="Execution route">{selectedOrigin?.name ?? selectedRoute.originPointId} → {selectedDestination?.name ?? selectedRoute.destinationPointId}</DetailRow>
         <DetailRow label="Capacity">{selectedRoute.capacity ? `${selectedRoute.capacity.used} / ${selectedRoute.capacity.limit} ${selectedRoute.capacity.unit}` : "No data"}</DetailRow>
         <DetailRow label="Distance">{selectedRoute.distanceMeters === null ? "No data" : distance(selectedRoute.distanceMeters)}</DetailRow>
         <DetailRow label="Duration">{selectedRoute.durationMs === null ? "No data" : duration(selectedRoute.durationMs)}</DetailRow>

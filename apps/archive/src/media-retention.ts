@@ -7,9 +7,9 @@ import {
   type ProductRetired,
   type RetainedMediaStatus,
   type RetainedMediaView,
-  type RunRetired,
 } from "@market-runs/proto";
-import { retainedMedia, runsArchive } from "../../../infra/drizzle/schema.js";
+import { retainedMedia } from "../../../infra/drizzle/schema.js";
+import { fulfillmentFinalHandoffs } from "../../../infra/drizzle/fulfillment.js";
 import type { ArchiveTx } from "./persist.js";
 import type { ListParams } from "./admin.js";
 
@@ -39,13 +39,13 @@ export async function recordRetiredMedia(tx: ArchiveTx, message: ProductRetired 
   const snapshot = message.snapshot;
   if (!snapshot) return;
   const product = message.type === "product.retired" ? message : null;
-  const run = product?.reason === "sold" && product.cartId
-    ? (await tx.select({ id: runsArchive.id, closedAt: runsArchive.closedAt }).from(runsArchive).where(eq(runsArchive.cartId, product.cartId)).limit(1))[0]
+  const finalHandoff = product?.reason === "sold" && product.cartId
+    ? (await tx.select({ occurredAt: fulfillmentFinalHandoffs.occurredAt }).from(fulfillmentFinalHandoffs).where(eq(fulfillmentFinalHandoffs.cartId, product.cartId)).orderBy(desc(fulfillmentFinalHandoffs.occurredAt)).limit(1))[0]
     : undefined;
   const subjectType = message.type === "product.retired" ? "product" : "intent";
   const subjectId = message.type === "product.retired" ? message.productId : message.intentId;
   const retiredAt = message.type === "product.retired" ? message.retiredAt : message.expiredAt;
-  const deleteAfter = new Date(retainedMediaDeleteAfter(message, run?.closedAt.getTime()));
+  const deleteAfter = new Date(retainedMediaDeleteAfter(message, finalHandoff?.occurredAt.getTime()));
   for (const [mediaKind, captureRef] of [["image", snapshot.photoCaptureRef], ["video", snapshot.videoCaptureRef]] as const) {
     if (!captureRef) continue;
     const objectKey = captureObjectKey(captureRef);
@@ -59,21 +59,13 @@ export async function recordRetiredMedia(tx: ArchiveTx, message: ProductRetired 
       mediaKind,
       ownerId: message.type === "product.retired" ? message.snapshot.sellerParticipantId ?? null : message.snapshot?.buyerId ?? null,
       cartId: product?.cartId ?? null,
-      runId: run?.id ?? null,
+      runId: null,
       status: "retained",
       retiredAt: new Date(retiredAt),
       deleteAfter,
       updatedAt: new Date(retiredAt),
     }).onConflictDoNothing();
   }
-}
-
-export async function markRunRetainedMediaClosed(tx: ArchiveTx, message: RunRetired): Promise<void> {
-  await tx.update(retainedMedia).set({
-    runId: message.runId,
-    deleteAfter: new Date(message.closedAt + ACCEPTED_MEDIA_RETENTION_MS),
-    updatedAt: new Date(message.closedAt),
-  }).where(and(eq(retainedMedia.cartId, message.cartId), isNull(retainedMedia.deletedAt)));
 }
 
 function retainedMediaView(row: typeof retainedMedia.$inferSelect): RetainedMediaView {
@@ -88,14 +80,13 @@ function retainedMediaView(row: typeof retainedMedia.$inferSelect): RetainedMedi
 
 export async function listRetainedMedia(
   tx: ArchiveTx,
-  filters: { status: RetainedMediaStatus | null; subjectType: "product" | "intent" | null; subjectId: string | null; runId: string | null },
+  filters: { status: RetainedMediaStatus | null; subjectType: "product" | "intent" | null; subjectId: string | null },
   params: ListParams,
 ) {
   const conditions = [];
   if (filters.status) conditions.push(eq(retainedMedia.status, filters.status));
   if (filters.subjectType) conditions.push(eq(retainedMedia.subjectType, filters.subjectType));
   if (filters.subjectId) conditions.push(eq(retainedMedia.subjectId, filters.subjectId));
-  if (filters.runId) conditions.push(eq(retainedMedia.runId, filters.runId));
   const where = conditions.length ? and(...conditions) : undefined;
   const rows = await tx.select().from(retainedMedia).where(where).orderBy(desc(retainedMedia.updatedAt)).limit(params.limit).offset(params.offset);
   const countRows = await tx.select({ count: sql<number>`count(*)::int` }).from(retainedMedia).where(where);

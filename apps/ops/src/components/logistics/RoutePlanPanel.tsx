@@ -3,7 +3,7 @@ import { AlertTriangle, Boxes, Route } from "lucide-react";
 import { CopyValue, DetailGrid, DetailRow, EmptyState, LoadingState, StatusBadge } from "../ops";
 import { dateTime, distance, duration, titleCase } from "../../lib/format";
 import { routeLegGeometry, routePlanWarnings, summarizeRouteGeometry } from "./utils";
-import type { LogisticsRouteLeg, LogisticsRoutePlan, RouteRunnerPreferenceChange, RunnerChannel } from "./types";
+import type { LogisticsRouteLeg, LogisticsRoutePlan } from "./types";
 import "./logistics.css";
 
 const legOrder = { "first-mile": 0, "second-mile": 1, "last-mile": 2 };
@@ -22,8 +22,6 @@ export interface RoutePlanPanelProps {
   loading?: boolean;
   now?: number;
   cutoffWarningMs?: number;
-  readOnly?: boolean;
-  onRunnerChannelPreferenceChange?: (change: RouteRunnerPreferenceChange) => void;
 }
 
 export default function RoutePlanPanel({
@@ -31,8 +29,6 @@ export default function RoutePlanPanel({
   loading = false,
   now,
   cutoffWarningMs,
-  readOnly = false,
-  onRunnerChannelPreferenceChange,
 }: RoutePlanPanelProps) {
   const [currentTime] = useState(Date.now);
   if (loading) return <section className="record-panel logistics-panel"><LoadingState label="Loading route plan…" /></section>;
@@ -41,7 +37,6 @@ export default function RoutePlanPanel({
   const summary = summarizeRouteGeometry(plan);
   const warnings = routePlanWarnings(plan, now ?? currentTime, cutoffWarningMs);
   const legs = [...plan.legs].sort((left, right) => legOrder[left.kind] - legOrder[right.kind]);
-  const canChangePreference = !readOnly && Boolean(onRunnerChannelPreferenceChange);
 
   return <section className="record-panel logistics-panel logistics-route-plan">
     <div className="panel-heading"><div><h2>{plan.name ?? "Planned route"}</h2><span>{plan.marketId} · {plan.legs.length} legs</span></div><StatusBadge status={plan.active} /></div>
@@ -65,15 +60,6 @@ export default function RoutePlanPanel({
             <DetailRow label="Cutoff">{dateTime(leg.cutoffAt)}</DetailRow>
             <DetailRow label="Capacity">{leg.capacity ? `${leg.capacity.used} / ${leg.capacity.limit} ${leg.capacity.unit}` : "—"}</DetailRow>
           </DetailGrid>
-          <label className="logistics-preference-field"><span>Runner assignment preference</span><select
-            aria-label={`${leg.label ?? titleCase(leg.kind)} Runner assignment preference`}
-            value={leg.runnerChannelPreference ?? ""}
-            disabled={!canChangePreference}
-            onChange={(event) => {
-              const channel = event.target.value;
-              if (channel === "internal" || channel === "gig") onRunnerChannelPreferenceChange?.({ routeId: plan.id, legId: leg.id, channel: channel as RunnerChannel });
-            }}
-          ><option value="" disabled>Not set</option><option value="internal">Internal Runner</option><option value="gig">Gig Runner</option></select></label>
           <GeometryDetails leg={leg} />
         </article>)}</div>
       </section>

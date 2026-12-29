@@ -27,7 +27,7 @@ describe("participant history", () => {
     let path = "";
     fetchMock.get("http://localhost:8788").intercept({ path: /\/participant\/history.*/ }).reply(200, (options) => {
       path = String(options.path);
-      return { carts: [], sales: [], runs: [] };
+      return { carts: [], sales: [] };
     }, { headers: { "content-type": "application/json" } });
     const env = new Proxy(bindings, {
       get: (target, property, receiver) => property === "IDENTITY_SESSION_SECRET" ? "market-runs-dev-session-secret" : Reflect.get(target, property, receiver),
@@ -35,7 +35,7 @@ describe("participant history", () => {
 
     const response = await createApp().fetch(new Request(`${BASE}/history`, { headers: { authorization: `Bearer ${token}` } }), env);
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ carts: [], sales: [], runs: [] });
+    expect(await response.json()).toEqual({ carts: [], sales: [] });
     expect(path).toContain(`participantId=${encodeURIComponent("participant:buyer-history")}`);
     expect(path).toContain("role=buyer");
   });

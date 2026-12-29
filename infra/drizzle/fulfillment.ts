@@ -107,6 +107,7 @@ export const logisticsNetworkPoints = pgTable("logistics_network_points", {
   verifiedBy: text("verified_by"),
   verifiedAt: timestamp("verified_at", { withTimezone: true }),
   verificationDueAt: timestamp("verification_due_at", { withTimezone: true }),
+  automationPausedAt: timestamp("automation_paused_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [
@@ -245,8 +246,16 @@ export const secondMileLoads = pgTable("second_mile_loads", {
   palletId: text("pallet_id").notNull(),
   sortationPointId: text("sortation_point_id").notNull().references(() => logisticsNetworkPoints.id),
   consolidationPointId: text("consolidation_point_id").notNull().references(() => logisticsNetworkPoints.id),
+  marketId: text("market_id"),
   status: text("status").notNull().default("building"),
   weightCapacityKg: doublePrecision("weight_capacity_kg"),
+  volumeCapacityCm3: doublePrecision("volume_capacity_cm3"),
+  palletMaxWeightKg: doublePrecision("pallet_max_weight_kg"),
+  palletMaxVolumeCm3: doublePrecision("pallet_max_volume_cm3"),
+  palletMaxCartCount: integer("pallet_max_cart_count"),
+  palletMaxBagCount: integer("pallet_max_bag_count"),
+  readyAt: timestamp("ready_at", { withTimezone: true }),
+  offerTrigger: text("offer_trigger").notNull().default("manual"),
   declaredBagCount: integer("declared_bag_count").notNull().default(0),
   actualWeightKg: doublePrecision("actual_weight_kg"),
   actualVolumeCm3: doublePrecision("actual_volume_cm3"),
@@ -263,6 +272,8 @@ export const secondMileLoads = pgTable("second_mile_loads", {
   check("second_mile_loads_status_valid", sql`${table.status} IN ('building', 'sealed', 'in-transit', 'received')`),
   check("second_mile_loads_declared_bag_count_nonnegative", sql`${table.declaredBagCount} >= 0`),
   check("second_mile_loads_weight_capacity_positive", sql`${table.weightCapacityKg} IS NULL OR ${table.weightCapacityKg} > 0`),
+  check("second_mile_loads_volume_capacity_positive", sql`${table.volumeCapacityCm3} IS NULL OR ${table.volumeCapacityCm3} > 0`),
+  check("second_mile_loads_offer_trigger_valid", sql`${table.offerTrigger} IN ('manual', 'pallet-ready', 'market-close')`),
   check("second_mile_loads_actual_measurements_positive", sql`${table.actualWeightKg} IS NULL OR (${table.actualWeightKg} > 0 AND ${table.actualVolumeCm3} > 0)`),
   check("second_mile_loads_sortation_verification_shape", sql`(
     ${table.actualWeightKg} IS NOT NULL AND ${table.actualVolumeCm3} IS NOT NULL AND
@@ -357,6 +368,12 @@ export const fulfillmentTrips = pgTable("fulfillment_trips", {
   proposedDistanceMeters: doublePrecision("proposed_distance_meters").notNull(),
   proposedDurationMs: bigint("proposed_duration_ms", { mode: "number" }).notNull(),
   secondMileLoadId: text("second_mile_load_id").references(() => secondMileLoads.id),
+  executionPlanId: text("execution_plan_id"),
+  executionPlanVersion: integer("execution_plan_version"),
+  offerTrigger: text("offer_trigger").notNull().default("manual"),
+  preferredRunnerId: text("preferred_runner_id"),
+  fixedRunnerPayableKobo: bigint("fixed_runner_payable_kobo", { mode: "number" }),
+  payableSnapshot: jsonb("payable_snapshot"),
   status: text("status").notNull().default("proposed"),
   actualDistanceMeters: doublePrecision("actual_distance_meters"),
   actualDurationMs: bigint("actual_duration_ms", { mode: "number" }),
@@ -370,6 +387,9 @@ export const fulfillmentTrips = pgTable("fulfillment_trips", {
   check("fulfillment_trips_leg_valid", sql`${table.leg} IN ('first-mile', 'second-mile', 'last-mile')`),
   check("fulfillment_trips_status_valid", sql`${table.status} IN ('proposed', 'dispatching', 'assigned', 'in-progress', 'completed', 'cancelled')`),
   check("fulfillment_trips_route_version_positive", sql`${table.routeVersion} > 0`),
+  check("fulfillment_trips_execution_version_positive", sql`${table.executionPlanVersion} IS NULL OR ${table.executionPlanVersion} > 0`),
+  check("fulfillment_trips_offer_trigger_valid", sql`${table.offerTrigger} IN ('manual', 'pallet-ready', 'market-close')`),
+  check("fulfillment_trips_fixed_payable_valid", sql`${table.fixedRunnerPayableKobo} IS NULL OR ${table.fixedRunnerPayableKobo} > 0`),
   check("fulfillment_trips_proposed_measurements_nonnegative", sql`${table.proposedDistanceMeters} >= 0 AND ${table.proposedDurationMs} >= 0`),
   check("fulfillment_trips_actual_measurements_nonnegative", sql`(${table.actualDistanceMeters} IS NULL OR ${table.actualDistanceMeters} >= 0) AND (${table.actualDurationMs} IS NULL OR ${table.actualDurationMs} >= 0)`),
   check("fulfillment_trips_second_mile_load_valid", sql`(${table.leg} = 'second-mile') = (${table.secondMileLoadId} IS NOT NULL)`),
@@ -386,6 +406,7 @@ export const fulfillmentTripStops = pgTable("fulfillment_trip_stops", {
   latitude: doublePrecision("latitude").notNull(),
   longitude: doublePrecision("longitude").notNull(),
   instructions: text("instructions"),
+  manifest: jsonb("manifest"),
   arrivedAt: timestamp("arrived_at", { withTimezone: true }),
   completedAt: timestamp("completed_at", { withTimezone: true }),
 }, (table) => [
@@ -402,6 +423,7 @@ export const runnerContracts = pgTable("runner_contracts", {
   runnerId: text("runner_id").notNull(),
   leg: text("leg").notNull(),
   channel: text("channel").notNull(),
+  version: integer("version").notNull().default(1),
   active: boolean("active").notNull().default(true),
   fixedConsignmentFeeKobo: bigint("fixed_consignment_fee_kobo", { mode: "number" }),
   rateAmountKobo: bigint("rate_amount_kobo", { mode: "number" }),
@@ -409,6 +431,7 @@ export const runnerContracts = pgTable("runner_contracts", {
   rateWeightUnitKg: doublePrecision("rate_weight_unit_kg"),
   rateDistanceKm: doublePrecision("rate_distance_km"),
   weightCapacityKg: doublePrecision("weight_capacity_kg"),
+  volumeCapacityCm3: doublePrecision("volume_capacity_cm3"),
   floorRate: jsonb("floor_rate"),
   effectiveFrom: timestamp("effective_from", { withTimezone: true }).notNull(),
   effectiveTo: timestamp("effective_to", { withTimezone: true }),
@@ -419,9 +442,10 @@ export const runnerContracts = pgTable("runner_contracts", {
   check("runner_contracts_leg_valid", sql`${table.leg} IN ('first-mile', 'second-mile', 'last-mile')`),
   check("runner_contracts_channel_valid", sql`${table.channel} IN ('internal', 'gig')`),
   check("runner_contracts_weight_capacity_positive", sql`${table.weightCapacityKg} IS NULL OR ${table.weightCapacityKg} > 0`),
+  check("runner_contracts_volume_capacity_positive", sql`${table.volumeCapacityCm3} IS NULL OR ${table.volumeCapacityCm3} > 0`),
   check("runner_contracts_effective_range_valid", sql`${table.effectiveTo} IS NULL OR ${table.effectiveTo} > ${table.effectiveFrom}`),
   check("runner_contracts_first_mile_shape", sql`${table.leg} <> 'first-mile' OR (${table.fixedConsignmentFeeKobo} >= 0 AND ${table.rateAmountKobo} IS NULL AND ${table.floorRate} IS NULL)`),
-  check("runner_contracts_second_mile_shape", sql`${table.leg} <> 'second-mile' OR (${table.fixedConsignmentFeeKobo} IS NULL AND ${table.rateAmountKobo} >= 0 AND ${table.rateWeightAmount} > 0 AND ${table.rateWeightUnitKg} > 0 AND ${table.rateDistanceKm} > 0 AND ${table.floorRate} IS NULL)`),
+  check("runner_contracts_second_mile_shape", sql`${table.leg} <> 'second-mile' OR (${table.fixedConsignmentFeeKobo} IS NULL AND ${table.rateAmountKobo} >= 0 AND ${table.rateWeightAmount} > 0 AND ${table.rateWeightUnitKg} > 0 AND ${table.rateDistanceKm} > 0 AND ${table.weightCapacityKg} > 0 AND ${table.volumeCapacityCm3} > 0 AND ${table.floorRate} IS NULL)`),
   check("runner_contracts_last_mile_shape", sql`${table.leg} <> 'last-mile' OR (${table.fixedConsignmentFeeKobo} IS NULL AND ${table.rateAmountKobo} IS NULL AND ${table.floorRate} IS NOT NULL)`),
 ]);
 
@@ -461,7 +485,7 @@ export const dispatchOffers = pgTable("dispatch_offers", {
   index("dispatch_offers_trip_status_idx").on(table.tripId, table.status),
   check("dispatch_offers_channel_valid", sql`${table.runnerChannel} IN ('internal', 'gig')`),
   check("dispatch_offers_preference_valid", sql`${table.channelPreference} IN ('internal', 'gig', 'any')`),
-  check("dispatch_offers_status_valid", sql`${table.status} IN ('open', 'accepted', 'expired', 'rejected')`),
+  check("dispatch_offers_status_valid", sql`${table.status} IN ('open', 'accepted', 'expired', 'rejected', 'withdrawn')`),
   check("dispatch_offers_expiry_valid", sql`${table.expiresAt} > ${table.offeredAt}`),
 ]);
 
@@ -577,7 +601,7 @@ export const packagingDiscrepancies = pgTable("packaging_discrepancies", {
   check("packaging_discrepancies_resolution_valid", sql`(${table.status} = 'open') = (${table.resolvedBy} IS NULL AND ${table.resolvedAt} IS NULL)`),
 ]);
 
-/** Manual finance has exactly two subjects: actual Second-Mile work and Consolidation volume-days. */
+/** Manual finance covers Consolidation volume-days and Second-Mile discrepancy review. */
 export const manualPayoutWorksheets = pgTable("manual_payout_worksheets", {
   id: text("id").primaryKey(),
   worksheetType: text("worksheet_type").notNull(),
@@ -608,12 +632,12 @@ export const manualPayoutWorksheets = pgTable("manual_payout_worksheets", {
   index("manual_payout_worksheets_point_period_idx").on(table.pointId, table.periodStart, table.periodEnd),
   check("manual_payout_worksheets_type_valid", sql`${table.worksheetType} IN ('second-mile', 'consolidation')`),
   check("manual_payout_worksheets_status_valid", sql`${table.status} IN ('pending', 'approved', 'rejected', 'paid')`),
-  check("manual_payout_worksheets_period_valid", sql`${table.periodEnd} > ${table.periodStart}`),
+  check("manual_payout_worksheets_period_valid", sql`(${table.worksheetType} = 'second-mile' AND ${table.periodEnd} >= ${table.periodStart}) OR (${table.worksheetType} = 'consolidation' AND ${table.periodEnd} > ${table.periodStart})`),
   check("manual_payout_worksheets_amounts_nonnegative", sql`${table.calculatedAmountKobo} >= 0 AND ${table.proposedAmountKobo} >= 0`),
   check("manual_payout_worksheets_second_mile_shape", sql`${table.worksheetType} <> 'second-mile' OR (
     ${table.tripId} IS NOT NULL AND ${table.runnerId} IS NOT NULL AND ${table.contractId} IS NOT NULL AND
-    ${table.actualWeightKg} IS NOT NULL AND ${table.actualDistanceKm} IS NOT NULL AND
-    ${table.actualWeightKg} > 0 AND ${table.actualDistanceKm} > 0 AND ${table.normalizedRate} IS NOT NULL AND
+    ${table.actualWeightKg} IS NOT NULL AND ${table.actualWeightKg} > 0 AND
+    (${table.actualDistanceKm} IS NULL OR ${table.actualDistanceKm} > 0) AND ${table.normalizedRate} IS NOT NULL AND
     ${table.pointId} IS NULL AND ${table.organizationId} IS NULL AND ${table.actualVolumeDays} IS NULL AND ${table.dailyRentKobo} IS NULL
   )`),
   check("manual_payout_worksheets_consolidation_shape", sql`${table.worksheetType} <> 'consolidation' OR (
@@ -770,7 +794,7 @@ export const fulfillmentLegSettlements = pgTable("fulfillment_leg_settlements", 
   uniqueIndex("fulfillment_leg_settlements_assignment_unique").on(table.assignmentId),
   index("fulfillment_leg_settlements_eligibility_idx").on(table.lastExecutionStatus, table.completedAt),
   index("fulfillment_leg_settlements_recipient_idx").on(table.marketId, table.runnerChannel, table.recipientKind, table.recipientId, table.completedAt),
-  check("fulfillment_leg_settlements_leg_valid", sql`${table.leg} IN ('first-mile', 'last-mile')`),
+  check("fulfillment_leg_settlements_leg_valid", sql`${table.leg} IN ('first-mile', 'second-mile', 'last-mile')`),
   check("fulfillment_leg_settlements_channel_valid", sql`${table.runnerChannel} IN ('internal', 'gig')`),
   check("fulfillment_leg_settlements_recipient_valid", sql`(${table.runnerChannel} = 'internal' AND ${table.recipientKind} = 'pool') OR (${table.runnerChannel} = 'gig' AND ${table.recipientKind} = 'participant' AND ${table.recipientId} = ${table.runnerId})`),
   check("fulfillment_leg_settlements_payable_positive", sql`${table.acceptedRunnerPayableKobo} > 0`),
@@ -811,7 +835,6 @@ export const fulfillmentPayoutCycles = pgTable("fulfillment_payout_cycles", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [
-  uniqueIndex("fulfillment_payout_cycles_recipient_cutoff_unique").on(table.marketId, table.channel, table.recipientKind, table.recipientId, table.cutoffAt),
   index("fulfillment_payout_cycles_status_process_idx").on(table.status, table.processAt),
   check("fulfillment_payout_cycles_channel_valid", sql`${table.channel} IN ('internal', 'gig')`),
   check("fulfillment_payout_cycles_recipient_valid", sql`${table.recipientKind} IN ('pool', 'participant')`),

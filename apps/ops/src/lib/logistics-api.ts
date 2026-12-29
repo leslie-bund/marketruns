@@ -121,7 +121,6 @@ const routeLegSchema = z.object({
   durationMs: z.number().finite().nonnegative().nullish(),
   cutoffAt: z.union([z.number(), z.string()]).nullish(),
   capacity: z.object({ used: z.number().finite().nonnegative(), limit: z.number().finite().nonnegative(), unit: z.string().min(1) }).nullish(),
-  runnerChannelPreference: channelPreferenceSchema,
   channelPreference: channelPreferenceSchema,
 }).transform((leg) => {
   const kind = leg.kind ?? leg.leg;
@@ -137,7 +136,6 @@ const routeLegSchema = z.object({
     durationMs: leg.durationMs,
     cutoffAt: leg.cutoffAt,
     capacity: leg.capacity,
-    runnerChannelPreference: leg.runnerChannelPreference ?? leg.channelPreference ?? null,
   };
 });
 
@@ -327,12 +325,6 @@ export async function getLogisticsPayoutWorksheets(): Promise<ManualPayoutWorksh
   return parseWith(worksheetListSchema, raw, "payout worksheets");
 }
 
-const runnerPreferenceSchema = z.object({ routeId: z.string().min(1), legId: z.string().min(1), channel: z.enum(["internal", "gig"]) });
-
-export async function updateRouteRunnerPreference(input: { routeId: string; legId: string; channel: "internal" | "gig" }): Promise<void> {
-  const value = parseWith(runnerPreferenceSchema, input, "Runner preference");
-  await post(`/ops/api/logistics/routes/${id(value.routeId)}/legs/${id(value.legId)}/runner-preference`, { channel: value.channel });
-}
 
 const policyMutationSchema = z.object({
   marketId: z.string().min(1),
@@ -360,8 +352,17 @@ const manualSubmissionSchema = z.object({
   adjustmentReason: z.string().trim().min(1).max(2000),
   approvalReference: z.string().trim().min(1).max(255),
   approvalEvidenceRef: z.string().trim().min(1).max(2048),
-  externalReference: z.string().trim().min(1).max(255),
-  externalEvidenceRef: z.string().trim().min(1).max(2048),
+  externalReference: z.string().trim().min(1).max(255).optional(),
+  externalEvidenceRef: z.string().trim().min(1).max(2048).optional(),
+}).superRefine((submission, context) => {
+  for (const field of ["externalReference", "externalEvidenceRef"] as const) {
+    if (submission.category === "consolidation" && !submission[field]) {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: [field], message: "Consolidation review requires external payment evidence" });
+    }
+    if (submission.category === "second-mile" && submission[field] !== undefined) {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: [field], message: "Second-Mile uses canonical Settlement, not external payment evidence" });
+    }
+  }
 });
 
 export async function submitLogisticsPayoutWorksheet(input: ManualPayoutSubmission): Promise<void> {

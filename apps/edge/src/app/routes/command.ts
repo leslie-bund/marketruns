@@ -758,7 +758,6 @@ export function commandRoute(): Hono<{ Bindings: Env }> {
     if (command.type !== "participant.onboarded") {
       const requiredRole =
         command.type === "store.registered" ? "seller" :
-        command.type === "run.location-updated" || command.type === "handoff.challenge-scanned" ? "runner" :
         command.type === "market.joined" ? who.role :
         command.type === "negotiation.price-adjusted" ? command.by : "buyer";
       if (requiredRole !== "buyer" && requiredRole !== "seller" && requiredRole !== "runner") {
@@ -768,7 +767,7 @@ export function commandRoute(): Hono<{ Bindings: Env }> {
       if (denied) return denied;
     }
 
-    if ((command.type === "intent.posted" || command.type === "checkout.requested") && who.source !== "anonymous" && who.source !== "unauthenticated") {
+    if (command.type === "intent.posted" && who.source !== "anonymous" && who.source !== "unauthenticated") {
       if (command.buyerId !== undefined && command.buyerId !== who.id) {
         return errorResponse(403, "forbidden", "buyerId must match the resolved caller");
       }
@@ -808,20 +807,6 @@ export function commandRoute(): Hono<{ Bindings: Env }> {
         return c.env.PRODUCT_DO.get(c.env.PRODUCT_DO.idFromName(command.productId)).fetch(
           internalPost("/accept", command, correlationHeaders(c, { ...(who.source === "anonymous" ? {} : { "x-participant-id": who.id }), ...identityHeaders(c) })),
         );
-      case "checkout.requested":
-        return c.env.CART_DO.get(c.env.CART_DO.idFromName(command.cartId)).fetch(
-          internalPost("/checkout", command, correlationHeaders(c, identityHeaders(c))),
-        );
-      case "handoff.challenge-scanned":
-        return c.env.RUN_DO.get(c.env.RUN_DO.idFromName(command.runId)).fetch(
-          internalPost("/handoff/scan", command, correlationHeaders(c, identityHeaders(c))),
-        );
-      case "run.location-updated":
-        return c.env.RUN_DO.get(c.env.RUN_DO.idFromName(command.runId)).fetch(
-          internalPost("/location", command, correlationHeaders(c, identityHeaders(c))),
-        );
-      case "handoff.photo-captured":
-        return errorResponse(400, "unroutable-command", "handoff.photo-captured has no runId; POST it to /runs/:runId/handoffs/:handoffId/photo");
     }
   });
 

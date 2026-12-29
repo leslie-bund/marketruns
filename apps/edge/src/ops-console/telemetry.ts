@@ -6,7 +6,7 @@ import type { Env } from "../config/env.js";
 import { errorResponse } from "../do/runtime/index.js";
 import { correlationHeaders } from "../app/middleware/request-id.js";
 
-const classes = ["MarketDO", "ProductDO", "CartDO", "RunDO", "ParticipantDO"] as const;
+const classes = ["MarketDO", "ProductDO", "CartDO", "ParticipantDO"] as const;
 type ClassName = (typeof classes)[number];
 
 export function telemetryRoutes(): Hono<{ Bindings: Env }> {
@@ -45,6 +45,6 @@ async function locate(c: Context<{ Bindings: Env }>) {
   const [indexed] = await db.select({ objectName: doTelemetry.objectName }).from(doTelemetry).where(and(eq(doTelemetry.objectClass, className), eq(doTelemetry.objectName, objectName))).limit(1);
   if (!indexed) return errorResponse(404, "telemetry-not-indexed", "instance is not in the explicit live telemetry index");
   const env = c.env as Env;
-  const namespace = env[className === "MarketDO" ? "MARKET_DO" : className === "ProductDO" ? "PRODUCT_DO" : className === "CartDO" ? "CART_DO" : className === "RunDO" ? "RUN_DO" : "PARTICIPANT_DO"];
+  const namespace = env[className === "MarketDO" ? "MARKET_DO" : className === "ProductDO" ? "PRODUCT_DO" : className === "CartDO" ? "CART_DO" : "PARTICIPANT_DO"];
   return { stub: namespace.get(namespace.idFromName(objectName)) };
 }

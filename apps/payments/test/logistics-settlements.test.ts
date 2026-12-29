@@ -146,6 +146,26 @@ describe("fulfillment Settlement payment authority", () => {
     expect(dispatcher.calls[0]?.recipientSnapshot).toMatchObject({ kind: "participant", runnerKind: "gig" });
   });
 
+  it("executes an accepted Second-Mile payable through the same canonical Dispatch authority", async () => {
+    const durable = authorization({
+      leg: "second-mile",
+      providerLeg: { account: "runner", partyId: "runner:1", amountKobo: 4_000, memo: "Second-Mile Runner Trip same-day settlement" },
+    });
+    const dispatcher = new RecordingDispatcher();
+    const app = createPaymentsApp(new InMemoryDispatchStore(), dispatcher, {
+      settlements: new InMemorySettlementStore([]),
+      fulfillmentSettlements: storeFor(durable),
+    });
+    const message = new FakeMessage("second-mile", expectedFulfillmentPaymentRequest(durable));
+
+    await app.queue(batch(message));
+
+    expect(message.acked).toBe(true);
+    expect(message.retries).toHaveLength(0);
+    expect(dispatcher.calls).toHaveLength(1);
+    expect(dispatcher.calls[0]).toMatchObject({ amountKobo: 4_000, recipient: { partyId: "runner:1" } });
+  });
+
   it("rejects unknown and tampered Settlements without a row or provider call", async () => {
     const durable = authorization();
     const dispatches = new InMemoryDispatchStore();

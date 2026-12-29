@@ -21,12 +21,7 @@ export function eventTopics(event: ServerEvent): string[] {
     case "negotiation.price-adjusted": return [`product:${event.productId}`];
     case "product.retired": return [`product:${event.productId}`, `intent:${event.intentId}`];
     case "cart.updated": return [`cart:${event.cart.id}`];
-    case "checkout.accepted": return [`cart:${event.cartId}`, `run:${event.runId}`];
     case "cart.retired": return [`cart:${event.cartId}`];
-    case "run.updated": return [`run:${event.run.id}`];
-    case "run.started": case "handoff.initiated": case "handoff.confirmed": case "settlement.released":
-      return [`run:${event.runId}`];
-    case "run.retired": case "run.expired": return [`run:${event.runId}`, `cart:${event.cartId}`];
     case "store.recorded": case "market.member-recorded": return ["market"];
     default: return [];
   }

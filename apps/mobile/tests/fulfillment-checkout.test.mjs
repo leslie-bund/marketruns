@@ -5,6 +5,15 @@ import test from "node:test";
 import vm from "node:vm";
 
 const require = createRequire(import.meta.url);
+const { registerHooks } = require("node:module");
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier.endsWith(".js") && context.parentURL?.includes("/packages/proto/src/")) {
+      return nextResolve(`${specifier.slice(0, -3)}.ts`, context);
+    }
+    return nextResolve(specifier, context);
+  },
+});
 const ts = require("typescript");
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
 
@@ -44,6 +53,7 @@ function loadApi(fetchImpl) {
         sessionHeaders: () => ({ authorization: "Bearer participant-session" }),
         clearSession: async () => { sessionClears += 1; },
       };
+      if (id === "@market-runs/proto") return require(id);
       throw new Error(`Unexpected fulfillment checkout dependency: ${id}`);
     },
     fetch: fetchImpl,
@@ -68,7 +78,11 @@ const collectionOption = {
   deliveryKobo: 2500,
   totalKobo: 12500,
   estimateExpiresAt: 2000,
+  etaRange: { earliestAt: 4000, latestAt: 5000 },
 };
+
+const buyerLocation = { latitude: 6.5244, longitude: 3.3792 };
+const multiMarketHome = { address: "12 Market Street", location: buyerLocation };
 
 const quote = {
   quoteId: "quote:one",
@@ -80,17 +94,17 @@ const quote = {
   expiresAt: 3000,
 };
 
-test("delivery-options sends only cartId when loading collection estimates", async () => {
+test("delivery-options sends cartId and buyer location for nearest collection estimates", async () => {
   const calls = [];
   const { api, writes } = loadApi(async (url, init) => {
     calls.push({ url, init });
     return response({ cartId: "cart:one", quoteRequired: true, options: [collectionOption], unavailableCount: 0 });
   });
 
-  const result = await api.getFulfillmentDeliveryOptions({ cartId: "cart:one" });
+  const result = await api.getFulfillmentDeliveryOptions({ cartId: "cart:one", location: buyerLocation });
   assert.equal(calls[0].url, "https://edge.test/fulfillment/delivery-options");
   assert.equal(calls[0].init.method, "POST");
-  assert.deepEqual(JSON.parse(calls[0].init.body), { cartId: "cart:one" });
+  assert.deepEqual(JSON.parse(calls[0].init.body), { cartId: "cart:one", location: buyerLocation });
   assert.equal(calls[0].init.headers.authorization, "Bearer participant-session");
   assert.equal(calls[0].init.headers["x-participant-id"], "buyer:one");
   assert.deepEqual(writes, ["POST"]);
@@ -111,16 +125,16 @@ test("home estimates and quotes send the exact same complete public destination"
       return response({
         cartId: "cart:one",
         quoteRequired: true,
-        options: [{ kind: "home", goodsKobo: 10000, deliveryKobo: 2500, totalKobo: 12500, estimateExpiresAt: 2000 }],
+        options: [{ kind: "home", goodsKobo: 10000, deliveryKobo: 2500, totalKobo: 12500, estimateExpiresAt: 2000, etaRange: { earliestAt: 4000, latestAt: 5000 } }],
         unavailableCount: 0,
       });
     }
     return response(quote);
   });
 
-  await api.getFulfillmentDeliveryOptions({ cartId: "cart:one", home });
+  await api.getFulfillmentDeliveryOptions({ cartId: "cart:one", location: buyerLocation, home });
   await api.createFulfillmentQuote({ cartId: "cart:one", destination: { mode: "home", ...home } });
-  assert.deepEqual(JSON.parse(calls[0].init.body), { cartId: "cart:one", home });
+  assert.deepEqual(JSON.parse(calls[0].init.body), { cartId: "cart:one", location: buyerLocation, home });
   assert.deepEqual(JSON.parse(calls[1].init.body), { cartId: "cart:one", destination: { mode: "home", ...home } });
   assert.equal(calls[1].url, "https://edge.test/fulfillment/quote");
 });
@@ -141,12 +155,12 @@ test("collection and checkout requests use exact replacement identifiers and all
 
   await api.createFulfillmentQuote({
     cartId: "cart:one",
-    destination: { mode: "collection", collectionPointId: "point:public", instructions: "Buyer collection" },
+    destination: { mode: "collection", collectionPointId: "point:public", instructions: "Buyer collection", location: buyerLocation },
   });
   const confirmed = await api.checkoutFulfillment({ cartId: "cart:one", quoteId: "quote:one", paymentRefs: ["pay:one", "pay:two"] });
   assert.deepEqual(JSON.parse(calls[0].init.body), {
     cartId: "cart:one",
-    destination: { mode: "collection", collectionPointId: "point:public", instructions: "Buyer collection" },
+    destination: { mode: "collection", collectionPointId: "point:public", instructions: "Buyer collection", location: buyerLocation },
   });
   assert.deepEqual(JSON.parse(calls[1].init.body), { cartId: "cart:one", quoteId: "quote:one", paymentRefs: ["pay:one", "pay:two"] });
   assert.equal(calls[1].url, "https://edge.test/fulfillment/checkout");
@@ -161,12 +175,12 @@ test("strict responses reject internal fields, inconsistent totals, and wrong ca
     { ...quote, totalKobo: quote.totalKobo + 1 },
   ]) {
     const { api } = loadApi(async () => response(body));
-    await assert.rejects(api.createFulfillmentQuote({ cartId: "cart:one", destination: { mode: "collection", collectionPointId: "point:public" } }),
+    await assert.rejects(api.createFulfillmentQuote({ cartId: "cart:one", destination: { mode: "collection", collectionPointId: "point:public", location: buyerLocation } }),
       (error) => error?.code === "invalid-fulfillment-response" && error?.status === 502);
   }
 
   const wrongCart = loadApi(async () => response({ ...quote, cartId: "cart:other" }));
-  await assert.rejects(wrongCart.api.createFulfillmentQuote({ cartId: "cart:one", destination: { mode: "collection", collectionPointId: "point:public" } }),
+  await assert.rejects(wrongCart.api.createFulfillmentQuote({ cartId: "cart:one", destination: { mode: "collection", collectionPointId: "point:public", location: buyerLocation } }),
     /different Cart/);
 
   const internalPoint = loadApi(async () => response({
@@ -175,7 +189,8 @@ test("strict responses reject internal fields, inconsistent totals, and wrong ca
     options: [{ ...collectionOption, collectionPoint: { ...collectionOption.collectionPoint, runnerCompensationKobo: 400 } }],
     unavailableCount: 0,
   }));
-  await assert.rejects(internalPoint.api.getFulfillmentDeliveryOptions({ cartId: "cart:one" }), /non-public or unknown field/);
+  await assert.rejects(internalPoint.api.getFulfillmentDeliveryOptions({ cartId: "cart:one" }),
+    (error) => error?.code === "invalid-fulfillment-response" && error?.status === 502);
 });
 
 test("checkout source uses only replacement APIs and the returned edge Delivery Group", () => {
@@ -201,6 +216,9 @@ test("checkout source uses only replacement APIs and the returned edge Delivery 
   assert.match(checkout, /result\.deliveryGroupId !== quote\.deliveryGroupId/);
   assert.match(checkout, /quoteStorageKey/);
   assert.match(checkout, /JSON\.stringify\(\{ destination: selectedDestination, quote: result \}\)/);
+  assert.match(checkout, /readDeliveryGroupContinuation\(buyerId\)/);
+  assert.match(checkout, /recordDeliveryGroupContinuation\(buyerId, \{ deliveryGroupId: result\.deliveryGroupId, marketId: cart\.data!\.market \}\)/);
+  assert.match(checkout, /Combine with my previous Market delivery/);
 });
 
 test("payment errors preserve confirmed holds and make ambiguous states explicit", () => {
@@ -216,4 +234,40 @@ test("payment errors preserve confirmed holds and make ambiguous states explicit
   assert.match(checkout, /await clearPayment\(\)\.catch\(\(\) => undefined\)/);
   assert.ok(checkout.indexOf("const result = await checkoutFulfillment") < checkout.indexOf("await clearPayment().catch"));
   assert.ok(checkout.indexOf("await clearPayment().catch") < checkout.indexOf('pathname: "/buyer/fulfillment"'));
+});
+
+test("multi-Market checkout sends the selected Sortation convergence and Delivery Group", async () => {
+  const calls = [];
+  const { api } = loadApi(async (url, init) => {
+    calls.push({ url, init });
+    if (url.endsWith("/delivery-options")) {
+      return response({
+        cartId: "cart:one",
+        quoteRequired: true,
+        options: [{
+          kind: "home",
+          goodsKobo: 10000,
+          deliveryKobo: 2500,
+          totalKobo: 12500,
+          estimateExpiresAt: 2000,
+          etaRange: { earliestAt: 4000, latestAt: 5000 },
+          sortationPoint: { id: "sort:a", name: "Sortation A" },
+        }],
+        unavailableCount: 0,
+      });
+    }
+    return response(quote);
+  });
+  await api.getFulfillmentDeliveryOptions({ cartId: "cart:one", deliveryGroupId: "group:edge", location: buyerLocation });
+  await api.createFulfillmentQuote({
+    cartId: "cart:one",
+    deliveryGroupId: "group:edge",
+    destination: { mode: "home", ...multiMarketHome, sortationPointId: "sort:a" },
+  });
+  assert.deepEqual(JSON.parse(calls[0].init.body), { cartId: "cart:one", location: buyerLocation, deliveryGroupId: "group:edge" });
+  assert.deepEqual(JSON.parse(calls[1].init.body), {
+    cartId: "cart:one",
+    destination: { mode: "home", ...multiMarketHome, sortationPointId: "sort:a" },
+    deliveryGroupId: "group:edge",
+  });
 });

@@ -141,8 +141,8 @@ async function seedOperations() {
   };
   await client`INSERT INTO fulfillment_checkout_quotes (quote_id,cart_id,buyer_id,market_id,delivery_group_id,plan_id,service_day,destination,goods_kobo,delivery_kobo,total_kobo,status,payment_refs,snapshot,created_at,expires_at)
     VALUES (${PREFIX + "-quote"},${cart},${PREFIX + "-buyer"},${marketA},${group},${plan},'2027-01-15','{}'::jsonb,1000,4400,5400,'committed','[]'::jsonb,${JSON.stringify(quote)}::jsonb,${iso(NOW - 3500000)},${iso(NOW + 3500000)})`;
-  await client`INSERT INTO second_mile_loads (id,pallet_id,sortation_point_id,consolidation_point_id,status,weight_capacity_kg,declared_bag_count,actual_weight_kg,actual_volume_cm3,sortation_evidence_snapshot,sortation_verified_by,sortation_verified_at,created_at,sealed_at)
-    VALUES (${load},${pallet},${sortA},${consolidation},'in-transit',20,2,12,2000,'{}'::jsonb,${PREFIX + "-operator"},${iso(NOW - 3100000)},${iso(NOW - 3200000)},${iso(NOW - 3100000)})`;
+  await client`INSERT INTO second_mile_loads (id,pallet_id,sortation_point_id,consolidation_point_id,status,weight_capacity_kg,volume_capacity_cm3,declared_bag_count,actual_weight_kg,actual_volume_cm3,sortation_evidence_snapshot,sortation_verified_by,sortation_verified_at,created_at,sealed_at)
+    VALUES (${load},${pallet},${sortA},${consolidation},'in-transit',20,100000,2,12,2000,'{}'::jsonb,${PREFIX + "-operator"},${iso(NOW - 3100000)},${iso(NOW - 3200000)},${iso(NOW - 3100000)})`;
   await client`INSERT INTO second_mile_load_carts (load_id,cart_id,sequence,added_at) VALUES (${load},${cart},1,${iso(NOW - 3200000)})`;
   const transferGeometry = geometry({ latitude: 6.5, longitude: 3.3 }, { latitude: 6.51, longitude: 3.31 });
   await client`INSERT INTO fulfillment_trips (id,plan_id,leg,route_id,route_version,proposed_geometry,proposed_distance_meters,proposed_duration_ms,second_mile_load_id,status,created_at,started_at)
@@ -158,8 +158,8 @@ async function seedOperations() {
   await custody(client, "consolidation-receipt", consolidation, "consolidation-receipt", NOW - 600000);
   await client`INSERT INTO packaging_discrepancies (id,product_id,cart_id,expected_snapshot,observed_snapshot,evidence_refs,status,recorded_by,recorded_at)
     VALUES (${PREFIX + "-discrepancy"},${product},${cart},'{}'::jsonb,${JSON.stringify({ bagCount: 3 })}::jsonb,${["r2://archive/private-discrepancy.jpg"]},'open',${PREFIX + "-operator"},${iso(NOW - 2700000)})`;
-  await client`INSERT INTO runner_contracts (id,runner_id,leg,channel,active,rate_amount_kobo,rate_weight_amount,rate_weight_unit_kg,rate_distance_km,effective_from,created_at)
-    VALUES (${PREFIX + "-contract"},${PREFIX + "-runner"},'second-mile','internal',true,100,2,1,2,${iso(NOW - 3500000)},${iso(NOW - 3500000)})`;
+  await client`INSERT INTO runner_contracts (id,runner_id,leg,channel,active,rate_amount_kobo,rate_weight_amount,rate_weight_unit_kg,rate_distance_km,weight_capacity_kg,volume_capacity_cm3,effective_from,created_at)
+    VALUES (${PREFIX + "-contract"},${PREFIX + "-runner"},'second-mile','internal',true,100,2,1,2,20,100000,${iso(NOW - 3500000)},${iso(NOW - 3500000)})`;
   await client`INSERT INTO manual_payout_worksheets (id,worksheet_type,trip_id,runner_id,contract_id,actual_weight_kg,actual_distance_km,normalized_rate,period_start,period_end,calculation_snapshot,calculated_amount_kobo,proposed_amount_kobo,status,created_by,created_at)
     VALUES (${secondWorksheet},'second-mile',${secondTrip},${PREFIX + "-runner"},${PREFIX + "-contract"},12,10,'{}'::jsonb,${window.from},${window.to},'{}'::jsonb,3000,3000,'approved','ops:finance',${iso(NOW - 500000)})`;
   await client`INSERT INTO manual_payout_worksheets (id,worksheet_type,point_id,organization_id,actual_volume_days,daily_rent_kobo,period_start,period_end,calculation_snapshot,calculated_amount_kobo,proposed_amount_kobo,status,created_by,created_at)
@@ -359,4 +359,16 @@ test("real Postgres accepts one Pallet on successive Trips only with the nonuniq
       SELECT ${successiveTrip},plan_id,leg,${directRoute},1,proposed_geometry,proposed_distance_meters,proposed_duration_ms,second_mile_load_id,'proposed',${iso(NOW)}
       FROM fulfillment_trips WHERE id = ${secondTrip}`, (error) => error.code === "23505");
   }
+});
+
+test("Execution Plan routes appear without a preconfigured route row", async () => {
+  await seedOperations();
+  const derivedRoute = `${PREFIX}-derived-route`;
+  await resources.client`INSERT INTO fulfillment_trips (id,plan_id,leg,route_id,route_version,proposed_geometry,proposed_distance_meters,proposed_duration_ms,second_mile_load_id,status,created_at)
+    VALUES (${successiveTrip},${plan},'second-mile',${derivedRoute},1,${JSON.stringify(geometry({ latitude: 6.5, longitude: 3.3 }, { latitude: 6.51, longitude: 3.31 }))}::jsonb,10000,300000,${load},'proposed',${iso(NOW - 300000)})`;
+  await resources.client`INSERT INTO fulfillment_trip_stops (id,trip_id,sequence,kind,point_id,latitude,longitude) VALUES
+    (${successiveTrip + "-origin"},${successiveTrip},1,'sortation',${sortA},6.5,3.3),
+    (${successiveTrip + "-destination"},${successiveTrip},2,'consolidation',${consolidation},6.51,3.31)`;
+  const body = await performance();
+  assert.ok(body.routes.some((route) => route.id === `${derivedRoute}:1` && route.kind === "second-mile"));
 });

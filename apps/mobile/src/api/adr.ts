@@ -1,17 +1,12 @@
 import type {
-  AuctionFundingRequirement,
-  BuyerCollection,
   CapabilityAdmission,
   LocationFix,
   MobilityVerification,
-  MusterPointMeasurement,
-  MusterPointReceipt,
   ParticipantCapability,
   ParticipantCapabilityHistory,
   ParticipantSelf,
   PickupLocation,
   ReservedGoodsClearance,
-  Run,
   RunnerReferralCode,
   RunnerRiskAlert,
   RunnerTelemetry,
@@ -20,9 +15,8 @@ import type {
   Store,
   StoreRevision,
   TransportMode,
-  TripAuctionOffer,
 } from "@market-runs/proto";
-import { EDGE_URL, newId } from "./config";
+import { EDGE_URL } from "./config";
 import { ApiError, assertAuthenticatedWrite } from "./client";
 import { clearSession, sessionHeaders, type AuthSession } from "./auth";
 import { getActiveParticipant, participantHeaders } from "./participant";
@@ -216,64 +210,11 @@ export async function submitClearanceEvidence(market: string, reservedGoodsId: s
   return body.clearance;
 }
 
-export interface TripAuctionView {
-  runId: string;
-  auctionExpiresAt: number | null;
-  proposedPriceKobo?: number;
-  pendingSelection?: { offerId: string; funding: AuctionFundingRequirement } | null;
-  standingInternalOption?: { deliveryPriceKobo: number; requiresBuyerSelection: true };
-  offers: TripAuctionOffer[];
-}
-
-export function getTripAuction(runId: string): Promise<TripAuctionView> {
-  return adrRequest(`/runs/${encodeURIComponent(runId)}/auction`);
-}
-
-export async function offerTripAuction(runId: string, deliveryPriceKobo: number): Promise<TripAuctionOffer> {
-  const body = await adrRequest<{ offer: TripAuctionOffer }>(`/runs/${encodeURIComponent(runId)}/auction/offer`, {
-    method: "POST",
-    body: JSON.stringify({ offerId: newId("auction-offer"), runnerId: callerId(), deliveryPriceKobo }),
-  });
-  return body.offer;
-}
-
-export function selectTripAuctionOffer(runId: string, offerId: string, paymentRefs: string[]): Promise<{ selected: true; offerId: string; run: Run }> {
-  return adrRequest(`/runs/${encodeURIComponent(runId)}/auction/select`, {
-    method: "POST",
-    body: JSON.stringify({ offerId, buyerId: callerId(), paymentRefs }),
-  });
-}
-
-export function acceptMusterRun(runId: string): Promise<{ accepted: true; run: Run }> {
-  return adrRequest(`/runs/${encodeURIComponent(runId)}/muster/accept`, {
-    method: "POST",
-    body: JSON.stringify({ runnerId: callerId() }),
-  });
-}
-
 export function reportRunnerTelemetry(input: Omit<RunnerTelemetry, "runnerId" | "marketId"> & { marketId: string; runnerId?: string }): Promise<{ recorded: boolean; alerts: RunnerRiskAlert[] }> {
   return adrRequest(`/markets/${encodeURIComponent(input.marketId)}/runner/telemetry`, {
     method: "POST",
     body: JSON.stringify({ ...input, runnerId: input.runnerId ?? callerId() }),
   });
-}
-
-export interface MusterRunView {
-  run?: Run;
-  runId?: string;
-  receipt: MusterPointReceipt;
-  collection: BuyerCollection | null;
-  measurements: MusterPointMeasurement[];
-  measurementStatus: "recorded" | "measurement-pending";
-}
-
-export function getMusterRun(runId: string): Promise<MusterRunView> {
-  return adrRequest(`/runs/${encodeURIComponent(runId)}/muster`);
-}
-
-export async function getRunnerRiskAlerts(runId: string): Promise<RunnerRiskAlert[]> {
-  const body = await adrRequest<{ alerts: RunnerRiskAlert[] }>(`/runs/${encodeURIComponent(runId)}/risks`);
-  return body.alerts;
 }
 
 export function capabilityState(capability: ParticipantCapability | undefined): { admission: CapabilityAdmission; suspended: boolean } {

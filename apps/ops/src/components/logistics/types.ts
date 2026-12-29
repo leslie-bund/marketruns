@@ -47,7 +47,6 @@ export interface LogisticsRouteLeg {
   durationMs?: number | null;
   cutoffAt?: number | string | null;
   capacity?: LogisticsCapacity | null;
-  runnerChannelPreference?: RunnerChannel | null;
 }
 
 export interface PlannedLogisticsRoute {
@@ -80,12 +79,6 @@ export interface LogisticsRoutePlan extends PlannedLogisticsRoute {
   carts: readonly LogisticsCart[];
   pallets: readonly LogisticsPallet[];
   deliveryGroups: readonly LogisticsDeliveryGroup[];
-}
-
-export interface RouteRunnerPreferenceChange {
-  routeId: string;
-  legId: string;
-  channel: RunnerChannel;
 }
 
 export interface PackagingMeasurement {
@@ -142,10 +135,12 @@ export interface ManualPayoutDraft {
   externalEvidenceRef: string;
 }
 
-export interface ManualPayoutSubmission extends ManualPayoutDraft {
+export interface ManualPayoutSubmission extends Omit<ManualPayoutDraft, "externalReference" | "externalEvidenceRef"> {
   worksheetId: string;
   category: ManualPayoutCategory;
   calculatedAmountKobo: number;
+  externalReference?: string;
+  externalEvidenceRef?: string;
 }
 
 export interface RunnerLegDispatchPolicy {

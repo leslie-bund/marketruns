@@ -13,6 +13,7 @@ import { planProposedRunnerRoute } from "./route-planner.js";
 import { PostgresLogisticsAutomationRepository } from "./automation-repository.js";
 import { PostgresLogisticsRouteCache } from "./postgres-route-cache.js";
 import { planPendingSecondMileLoads } from "./second-mile-planner.js";
+import { planSitewideSecondMileTrips } from "./sitewide-execution.js";
 import type { RunnerPresenceReader } from "./runner-presence.js";
 import type { LogisticsInvalidationRuntime } from "./repository.js";
 
@@ -80,6 +81,7 @@ export interface DispatchContract {
   };
   bagCapacity?: number;
   weightCapacityKg?: number;
+  volumeCapacityCm3?: number;
 }
 
 export interface CapacitySnapshot {
@@ -151,6 +153,9 @@ export interface DispatchTripSnapshot {
   leg: AutomationLeg;
   status: "proposed" | "dispatching" | "assigned" | "in-progress" | "completed" | "cancelled";
   marketId: string | null;
+  preferredRunnerId: string | null;
+  fixedRunnerPayableKobo: number | null;
+  payableSnapshot: Record<string, unknown> | null;
   route: LogisticsRoute | null;
   policy: RunnerDispatchPolicy | null;
   contracts: DispatchContract[];
@@ -161,9 +166,11 @@ export interface DispatchTripSnapshot {
   secondMileLoad: {
     id: string;
     palletId: string;
+    palletIds: string[];
     cartIds: string[];
     bagCount: number;
     weightCapacityKg: number | null;
+    volumeCapacityCm3: number | null;
     declaredVolumeCm3: number;
     actualWeightKg: number | null;
     actualVolumeCm3: number | null;
@@ -752,17 +759,20 @@ function offerEconomics(
     const load = trip.secondMileLoad;
     const rate = contract.rate;
     const weightCapacityKg = contract.weightCapacityKg;
+    const volumeCapacityCm3 = contract.volumeCapacityCm3;
     if (!load || !rate || load.referenceWeightKg <= 0 || load.actualWeightKg === null || load.actualWeightKg <= 0 ||
-        load.actualVolumeCm3 === null || load.actualVolumeCm3 <= 0 || load.weightCapacityKg === null ||
-        weightCapacityKg === undefined || weightCapacityKg <= 0 || load.actualWeightKg > weightCapacityKg ||
-        load.actualWeightKg > load.weightCapacityKg) return null;
+        load.actualVolumeCm3 === null || load.actualVolumeCm3 <= 0 || load.weightCapacityKg === null || load.volumeCapacityCm3 === null ||
+        weightCapacityKg === undefined || weightCapacityKg <= 0 || volumeCapacityCm3 === undefined || volumeCapacityCm3 <= 0 ||
+        load.actualWeightKg > weightCapacityKg || load.actualVolumeCm3 > volumeCapacityCm3 ||
+        (trip.fixedRunnerPayableKobo === null && (load.actualWeightKg > load.weightCapacityKg || load.actualVolumeCm3 > load.volumeCapacityCm3))) return null;
     const normalizedKoboPerKgKm = rate.amountKobo / (rate.weightAmount * rate.weightUnitKg * rate.distanceKm);
-    const runnerPayableKobo = Math.ceil(load.referenceWeightKg * (trip.route!.distanceMeters / 1_000) * normalizedKoboPerKgKm);
+    const runnerPayableKobo = trip.fixedRunnerPayableKobo ?? Math.ceil(load.referenceWeightKg * (trip.route!.distanceMeters / 1_000) * normalizedKoboPerKgKm);
     if (!Number.isSafeInteger(runnerPayableKobo) || runnerPayableKobo < 0) return null;
     return {
       load: {
         secondMileLoadId: load.id,
         palletId: load.palletId,
+        palletIds: load.palletIds,
         cartIds: load.cartIds,
         bagCount: load.bagCount,
         declaredVolumeCm3: load.declaredVolumeCm3,
@@ -775,7 +785,7 @@ function offerEconomics(
         contractId: contract.id,
         runnerPayableKobo,
         amountKobo: runnerPayableKobo,
-        calculation: { referenceWeightKg: load.referenceWeightKg, routeKm: trip.route!.distanceMeters / 1_000, rate },
+        calculation: trip.payableSnapshot ?? { referenceWeightKg: load.referenceWeightKg, routeKm: trip.route!.distanceMeters / 1_000, rate },
       },
     };
   }
@@ -829,6 +839,7 @@ async function broadcastDispatches(
     if (phase !== "expired") {
       for (const contract of trip.contracts) {
         if (contract.leg !== trip.leg || priorOffers.has(`${contract.runnerId}:${trip.route.version}`) || !channels.includes(contract.channel) ||
+            (phase === "preferred" && trip.preferredRunnerId && contract.runnerId !== trip.preferredRunnerId) ||
             (contract.channel === "gig" && !policy.gigEnabled)) continue;
         const economics = offerEconomics(trip, contract);
         if (!economics) continue;
@@ -895,10 +906,19 @@ export async function runPostgresScheduledLogisticsAutomation(
 ): Promise<LogisticsAutomationSummary> {
   const now = options.now ?? Date.now();
   await planPendingSecondMileLoads(options.db, now, options.presence);
+  const routeCache = options.routeCache ?? new PostgresLogisticsRouteCache(options.db);
+  await planSitewideSecondMileTrips({
+    db: options.db,
+    now,
+    osrmBaseUrl: options.osrmBaseUrl,
+    routeCache,
+    ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+    ...(options.presence ? { presence: options.presence } : {}),
+  });
   return runScheduledLogisticsAutomation({
     repository: new PostgresLogisticsAutomationRepository(options.db, options.redis),
     osrmBaseUrl: options.osrmBaseUrl,
-    routeCache: options.routeCache ?? new PostgresLogisticsRouteCache(options.db),
+    routeCache,
     ...(options.now !== undefined ? { now: options.now } : {}),
     ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
   });

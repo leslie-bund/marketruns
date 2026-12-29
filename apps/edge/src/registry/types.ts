@@ -1,46 +1,29 @@
 import type {
-  BuyerCollection,
-  CalibratedScale,
   ConsumerPolicyAcceptance,
   GovernanceAuditRecord,
   InternalRunnerApplication,
   InternalRunnerPool,
   LocationFix,
-  MarketMusterPolicy,
   MarketRegistryUpsert,
   MobilityVerification,
-  MusterEvidenceRecord,
-  MusterPoint,
-  MusterPointMeasurement,
-  MusterPointReceipt,
-  MusterPointStaffScope,
-  MusterAssignment,
   Participant,
   ParticipantCapability,
   ParticipantCapabilityHistory,
-  PlatformDeliveryPayable,
-  PlatformDeliveryPayableResolution,
-  PlatformDeliveryPayableView,
   PoolSettlementAccount,
   ReservedGoods,
   ReservedGoodsClearance,
   ReservedGoodsMapping,
   RevalidationAlert,
   RiderAssociation,
-  RunStarted,
   RunnerPoolMembership,
   RunnerReferralCode,
-  ScaleCalibrationRecord,
   SellerReferralAttribution,
   SellerListingSnapshot,
   ShopItemDictionaryEntry,
   ShopItemRecord,
   Store,
   StoreRevision,
-  TransportVerificationPolicy,
-  TripAuctionOffer,
-  TripAuctionSelection,
-} from "@market-runs/proto";
+  TransportVerificationPolicy} from "@market-runs/proto";
 
 export interface MarketRecord extends MarketRegistryUpsert {}
 
@@ -50,15 +33,6 @@ export function newRunnerReferralCode(): string {
   const random = crypto.getRandomValues(new Uint8Array(20));
   return `MR-${Array.from(random, (value) => REFERRAL_CODE_ALPHABET[value % REFERRAL_CODE_ALPHABET.length]).join("")}`;
 }
-
-export type MusterCustodyException = {
-  adminId: string;
-  reason: string;
-  occurredAt: number;
-} & (
-  | { event: "receipt"; receipt: MusterPointReceipt }
-  | { event: "collection"; collection: BuyerCollection }
-);
 
 export interface PresenceRecord {
   marketId: string;
@@ -145,40 +119,4 @@ export interface CoreRegistry {
   listGovernanceAudit(entityType: string, entityId: string): Promise<GovernanceAuditRecord[]>;
   saveRevalidationAlert(alert: RevalidationAlert): Promise<void>;
   listRevalidationAlerts(subjectId: string): Promise<RevalidationAlert[]>;
-
-  saveMarketMusterPolicy(policy: MarketMusterPolicy): Promise<void>;
-  marketMusterPolicy(marketId: string): Promise<MarketMusterPolicy | null>;
-  saveMusterPoint(point: MusterPoint): Promise<void>;
-  musterPoint(id: string): Promise<MusterPoint | null>;
-  listMusterPoints(marketId?: string): Promise<MusterPoint[]>;
-  saveMusterPointStaffScope(scope: MusterPointStaffScope): Promise<void>;
-  listMusterPointStaff(pointId: string): Promise<MusterPointStaffScope[]>;
-  saveMusterPointReceipt(receipt: MusterPointReceipt): Promise<void>;
-  musterPointReceipt(runId: string): Promise<MusterPointReceipt | null>;
-  saveBuyerCollection(collection: BuyerCollection): Promise<void>;
-  buyerCollection(runId: string): Promise<BuyerCollection | null>;
-  /** Global-admin route only; ordinary custody writes above remain point-staff scoped. */
-  saveMusterCustodyException(exception: MusterCustodyException): Promise<void>;
-  saveCalibratedScale(scale: CalibratedScale): Promise<void>;
-  calibratedScale(id: string): Promise<CalibratedScale | null>;
-  appendScaleCalibration(record: ScaleCalibrationRecord): Promise<void>;
-  listScaleCalibrations(scaleId: string): Promise<ScaleCalibrationRecord[]>;
-  saveMusterPointMeasurement(measurement: MusterPointMeasurement): Promise<void>;
-  listMusterPointMeasurements(runId: string): Promise<MusterPointMeasurement[]>;
-  saveMusterEvidence(evidence: MusterEvidenceRecord): Promise<void>;
-  listMusterEvidence(runId: string): Promise<MusterEvidenceRecord[]>;
-
-  saveTripAuctionOffer(offer: TripAuctionOffer, runAuctionExpiresAt: number, initialRun?: RunStarted): Promise<void>;
-  tripAuctionOffer(id: string): Promise<TripAuctionOffer | null>;
-  listTripAuctionOffers(runId: string): Promise<TripAuctionOffer[]>;
-  saveTripAuctionSelection(selection: TripAuctionSelection, initialRun?: RunStarted): Promise<void>;
-  tripAuctionSelection(runId: string): Promise<TripAuctionSelection | null>;
-  saveMusterAssignment(assignment: MusterAssignment, initialRun?: RunStarted): Promise<void>;
-  musterAssignment(runId: string): Promise<MusterAssignment | null>;
-
-  savePlatformDeliveryPayable(payable: PlatformDeliveryPayable): Promise<void>;
-  platformDeliveryPayable(id: string): Promise<PlatformDeliveryPayableView | null>;
-  listPlatformDeliveryPayables(runId?: string): Promise<PlatformDeliveryPayableView[]>;
-  resolvePlatformDeliveryPayable(resolution: PlatformDeliveryPayableResolution): Promise<PlatformDeliveryPayableView>;
-  platformDeliveryPayableResolution(payableId: string): Promise<PlatformDeliveryPayableResolution | null>;
 }

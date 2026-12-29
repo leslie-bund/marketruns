@@ -7,7 +7,7 @@ Postgres on **Neon**, reached from Workers through **Hyperdrive**, is the system
 | Order | Config | Schema | Migration output | Owner |
 |---|---|---|---|---|
 | 1 | `drizzle.config.ts` | `schema.ts` | `migrations/` | Core commerce, settlement, payments and legacy records |
-| 2 | `drizzle.fulfillment.config.ts` | `fulfillment.ts`, `logistics-route-cache.ts`, `logistics-market-points.ts`, `route-revisions.ts`, `logistics-governance.ts`, `logistics-retention.ts` | `migrations/fulfillment/` | Seller Listings, Delivery Groups, network, trips, custody and logistics finance |
+| 2 | `drizzle.fulfillment.config.ts` | `fulfillment.ts`, `logistics-route-cache.ts`, `logistics-market-points.ts`, `route-revisions.ts`, `logistics-governance.ts`, `logistics-retention.ts`, `logistics-execution.ts` | `migrations/fulfillment/` | Edge-owned Seller Listings, Delivery Groups, network, Execution Plans, trips, custody and logistics finance |
 | 3 | `drizzle.identity.config.ts` | `participant-auth.ts` | `migrations/identity/` | Participant credentials, canonical Participant links and Muster Organizations |
 
 `migrate-bundles.mjs` applies the bundles in that order and stops at the first failure. Application workers never create tables or perform runtime DDL. Cross-domain ids remain stable, and a transaction may span tables in the same database only through the domain service that owns the command.

@@ -219,6 +219,55 @@ async function readRoutes(db: LogisticsDatabase, marketId: string | null, to: st
     )`}
     ORDER BY r.id, r.version
   `);
+  const actualRoutes = await rows(db, sql`
+    SELECT trip.route_id AS id, trip.route_version AS version, trip.leg,
+      origin_stop.point_id AS origin_point_id, trip.proposed_geometry AS geometry,
+      trip.proposed_distance_meters AS distance_meters, trip.proposed_duration_ms AS duration_ms,
+      (trip.status NOT IN ('completed', 'cancelled')) AS active,
+      origin.name AS origin_name, origin.operational_state AS origin_state, origin.kind AS origin_kind,
+      destination.name AS destination_name, destination.kind AS destination_kind, destination.operational_state AS destination_state,
+      destination_stop.point_id AS destination_ref,
+      TRUE AS has_open_trip,
+      NULL::numeric AS cutoff_ms,
+      CASE WHEN load_totals.load_count > 0 AND load_totals.incomplete_count = 0 THEN jsonb_build_object(
+        'used', load_totals.used, 'limit', load_totals.capacity, 'unit', 'kg'
+      ) ELSE NULL END AS capacity
+    FROM fulfillment_trips trip
+    JOIN LATERAL (
+      SELECT stop.point_id FROM fulfillment_trip_stops stop WHERE stop.trip_id = trip.id ORDER BY stop.sequence, stop.id LIMIT 1
+    ) origin_stop ON TRUE
+    JOIN LATERAL (
+      SELECT stop.point_id FROM fulfillment_trip_stops stop WHERE stop.trip_id = trip.id ORDER BY stop.sequence DESC, stop.id DESC LIMIT 1
+    ) destination_stop ON TRUE
+    JOIN logistics_network_points origin ON origin.id = origin_stop.point_id
+    LEFT JOIN logistics_network_points destination ON destination.id = destination_stop.point_id
+    LEFT JOIN LATERAL (
+      SELECT COUNT(*)::int AS load_count, SUM(load.actual_weight_kg)::float AS used,
+        SUM(load.weight_capacity_kg)::float AS capacity,
+        COUNT(*) FILTER (WHERE load.actual_weight_kg IS NULL OR load.actual_volume_cm3 IS NULL OR load.weight_capacity_kg IS NULL)::int AS incomplete_count
+      FROM (
+        SELECT DISTINCT load.id, load.actual_weight_kg, load.actual_volume_cm3, load.weight_capacity_kg
+        FROM fulfillment_trip_pallets membership
+        JOIN second_mile_loads load ON load.id = membership.load_id
+        WHERE membership.trip_id = trip.id
+        UNION
+        SELECT DISTINCT load.id, load.actual_weight_kg, load.actual_volume_cm3, load.weight_capacity_kg
+        FROM second_mile_loads load WHERE load.id = trip.second_mile_load_id
+      ) load
+    ) load_totals ON TRUE
+    WHERE NOT EXISTS (
+      SELECT 1 FROM logistics_routes stored WHERE stored.id = trip.route_id AND stored.version = trip.route_version
+    ) AND ${marketId === null ? sql`TRUE` : sql`(
+      ${metricIdFilter(marketId, "origin")} OR ${metricIdFilter(marketId, "destination")} OR EXISTS (
+        SELECT 1 FROM fulfillment_trip_stops filter_stop
+        JOIN fulfillment_carts filter_cart ON filter_cart.delivery_group_id = filter_stop.delivery_group_id
+        WHERE filter_stop.trip_id = trip.id AND filter_cart.market_id = ${marketId}
+      )
+    )`}
+    ORDER BY trip.route_id, trip.route_version
+  `);
+  result.push(...actualRoutes);
+  result.sort((left, right) => text(left.id).localeCompare(text(right.id)) || numeric(left.version) - numeric(right.version));
   return result.map((route) => {
     if (route.destination_ref === null) throw new Error(`Performance Route ${text(route.id)} has no durable destination`);
     const originState = text(route.origin_state);

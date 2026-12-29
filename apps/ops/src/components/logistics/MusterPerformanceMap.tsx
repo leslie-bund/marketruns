@@ -100,7 +100,7 @@ export default function MusterPerformanceMap({ points, routes, selection, onSele
   if (mapPoints.length === 0) return <section className="record-panel performance-map-panel"><EmptyState title="No mapped Muster performance data" /></section>;
 
   return <section className="record-panel performance-map-panel" aria-label="Muster performance network map">
-    <div className="panel-heading"><div><h2>Muster performance network</h2><span>{marketCount} onboarded Markets · {validPoints.length - marketCount} points · {routes.length} directed routes</span></div></div>
+    <div className="panel-heading"><div><h2>Muster performance network</h2><span>{marketCount} onboarded Markets · {validPoints.length - marketCount} points · {routes.length} actual/proposed routes</span></div></div>
     {invalidCount > 0 && <p className="logistics-map-data-warning" role="status">{invalidCount} record{invalidCount === 1 ? "" : "s"} could not be drawn because coordinates or geometry are incomplete.</p>}
     <div className="performance-map-wrap">
       <MapContainer className="performance-map-canvas" center={mapPoints[0]!} zoom={13} scrollWheelZoom worldCopyJump>

@@ -18,7 +18,6 @@ const NOW = 1_800_000_000_000;
 const PREFIX = "graph-checkout-it";
 const markets = [`${PREFIX}-market-a`, `${PREFIX}-market-b`];
 const points = [`${PREFIX}-sort-a`, `${PREFIX}-sort-b`, `${PREFIX}-consolidation`];
-const routes = [`${PREFIX}-route-a-final`, `${PREFIX}-route-b-a`];
 const carts = [`${PREFIX}-cart-a`, `${PREFIX}-cart-b`];
 const products = [`${PREFIX}-product-a`, `${PREFIX}-product-b`];
 const stores = [`${PREFIX}-store-a`, `${PREFIX}-store-b`];
@@ -58,6 +57,7 @@ async function cleanup() {
   if (challenges.length) await client`DELETE FROM custody_challenges WHERE id = ANY(${challenges})`;
   await client`DELETE FROM custody_challenges WHERE issued_by_actor_id = ${operatorParticipant}`;
   await client`DELETE FROM fulfillment_trip_stops WHERE trip_id LIKE ${`trip:%${PREFIX}%`}`;
+  await client`DELETE FROM manual_payout_worksheets WHERE trip_id LIKE ${`trip:%${PREFIX}%`}`;
   await client`DELETE FROM fulfillment_trips WHERE id LIKE ${`trip:%${PREFIX}%`}`;
   await client`DELETE FROM second_mile_load_carts WHERE cart_id = ANY(${carts})`;
   await client`DELETE FROM second_mile_loads WHERE sortation_point_id = ANY(${textArray(points)}::text[])`;
@@ -72,7 +72,6 @@ async function cleanup() {
   await client`DELETE FROM delivery_groups WHERE id = ${`group:${carts[0]}`}`;
   await client`DELETE FROM fulfillment_plans WHERE id = ${`plan:${carts[0]}`}`;
   await client`DELETE FROM logistics_route_cache WHERE cache_key LIKE ${`${PREFIX}%`}`;
-  await client`DELETE FROM logistics_routes WHERE id = ANY(${routes})`;
   await client`DELETE FROM seller_listings WHERE id = ANY(${listings})`;
   await client`DELETE FROM stores WHERE id = ANY(${stores})`;
   await client`DELETE FROM runner_contracts WHERE id LIKE ${`${PREFIX}-contract-%`}`;
@@ -84,6 +83,7 @@ async function cleanup() {
   await client`DELETE FROM participant_auth_user WHERE id = ${user}`;
   await client`DELETE FROM operator_organization WHERE id = ${organization}`;
   await client`DELETE FROM logistics_network_points WHERE id = ANY(${points})`;
+  await client`DELETE FROM market_pallet_policies WHERE market_id = ANY(${markets})`;
   await client`DELETE FROM markets WHERE id = ANY(${markets})`;
   liveCarts.clear();
   holds.clear();
@@ -220,6 +220,7 @@ before(async () => {
   const client = resources.client;
   for (let index = 0; index < markets.length; index += 1) {
     await client`INSERT INTO markets (id,name,opens_at,closes_at,config,active,created_at,updated_at) VALUES (${markets[index]},${`Graph Market ${index}`},'00:00','23:59',${JSON.stringify({ closeAt: NOW + 28_800_000, bufferMs: 0, geo: { center: { latitude: 6.5, longitude: 3.3 }, radiusMeters: 100000 }, fulfillmentPricing: { sortationPerBagKobo: 100, deliveryMargin: { fixedKobo: 250, bps: 500 } } })}::jsonb,true,${iso(NOW-20000)},${iso(NOW-20000)})`;
+    await client`INSERT INTO market_pallet_policies (market_id,max_weight_kg,max_volume_cm3,max_cart_count,max_bag_count,updated_by,updated_at) VALUES (${markets[index]},20,100000,NULL,NULL,'ops:graph-it',${iso(NOW-20000)})`;
     await client`INSERT INTO stores (id,seller_id,market_id,name,exchange_point,pickup_address,pickup_latitude,pickup_longitude,joined_at) VALUES (${stores[index]},${sellers[index]},${markets[index]},${`Store ${index}`},${`Exchange ${index}`},'Private',${6.49 + index/100},${3.29 + index/100},${iso(NOW-20000)})`;
     await client`INSERT INTO seller_listings (id,seller_id,store_id,market_id,name,fulfillment,bag_category_id,bag_category_version,state,created_at,updated_at) VALUES (${listings[index]},${sellers[index]},${stores[index]},${markets[index]},${`Listing ${index}`},${index === 0 ? "runner-pickup" : "seller-self-submit"},${`${PREFIX}-bag-${index}`},1,'active',${iso(NOW-20000)},${iso(NOW-20000)})`;
     for (const leg of ["first-mile", "second-mile"]) {
@@ -232,7 +233,7 @@ before(async () => {
     batteryLevel: 100, batteryObservedAt: NOW,
   }, NOW);
   await client`INSERT INTO runner_contracts (id,runner_id,leg,channel,active,fixed_consignment_fee_kobo,effective_from,created_at) VALUES (${`${PREFIX}-contract-first`},${`${PREFIX}-runner-first`},'first-mile','internal',true,1000,${iso(NOW-20000)},${iso(NOW-20000)})`;
-  await client`INSERT INTO runner_contracts (id,runner_id,leg,channel,active,rate_amount_kobo,rate_weight_amount,rate_weight_unit_kg,rate_distance_km,weight_capacity_kg,effective_from,created_at) VALUES (${`${PREFIX}-contract-second`},${`${PREFIX}-runner-second`},'second-mile','internal',true,100,2,1,2,20,${iso(NOW-20000)},${iso(NOW-20000)})`;
+  await client`INSERT INTO runner_contracts (id,runner_id,leg,channel,active,rate_amount_kobo,rate_weight_amount,rate_weight_unit_kg,rate_distance_km,weight_capacity_kg,volume_capacity_cm3,effective_from,created_at) VALUES (${`${PREFIX}-contract-second`},${`${PREFIX}-runner-second`},'second-mile','internal',true,100,2,1,2,20,100000,${iso(NOW-20000)},${iso(NOW-20000)})`;
   await client`INSERT INTO participant_auth_user (id,name,email,email_verified,created_at,updated_at) VALUES (${user},'Graph Operator',${`${PREFIX}@example.test`},true,${iso(NOW-20000)},${iso(NOW-20000)})`;
   await client`INSERT INTO operator_organization (id,name,slug,created_at,updated_at) VALUES (${organization},'Graph Operators',${PREFIX},${iso(NOW-20000)},${iso(NOW-20000)})`;
   await client`INSERT INTO operator_member (id,organization_id,user_id,role,created_at) VALUES (${member},${organization},${user},'owner',${iso(NOW-20000)})`;
@@ -242,10 +243,6 @@ before(async () => {
     await client`INSERT INTO logistics_network_points (id,market_id,organization_id,kind,name,latitude,longitude,operational_state,bag_capacity,usable_volume_cm3,daily_rent_kobo,minimum_storage_kobo,storage_margin_snapshot,verification,verified_by,verified_at,verification_due_at,created_at,updated_at) VALUES (${points[index]},${markets[index] ?? markets[0]},${organization},${kind},${points[index]},${6.5 + index/100},${3.3 + index/100},'active',100,100000,1000,500,${JSON.stringify({ fixedKobo: 50, bps: 100 })}::jsonb,'verified','ops:graph-it',${iso(NOW-20000)},${iso(NOW+86400000)},${iso(NOW-20000)},${iso(NOW-20000)})`;
     const mappedMarkets = index === 2 ? markets : [markets[index]];
     for (const marketId of mappedMarkets) await client`INSERT INTO logistics_market_points (point_id,market_id) VALUES (${points[index]},${marketId})`;
-  }
-  const geometry = { type: "LineString", coordinates: [[3.3, 6.5], [3.31, 6.51]] };
-  for (const [index, origin, destination] of [[0, points[0], points[2]], [1, points[1], points[0]]]) {
-    await client`INSERT INTO logistics_routes (id,version,leg,origin_point_id,destination_point_id,geometry,distance_meters,duration_ms,stops,active,created_at) VALUES (${routes[index]},1,'second-mile',${origin},${destination},${JSON.stringify(geometry)}::jsonb,10000,600000,'[]'::jsonb,true,${iso(NOW-10000)})`;
   }
 });
 
@@ -262,13 +259,8 @@ test("real Postgres assigns pallets after sortation and preserves multi-hop hist
   const quoteA = await checkout.quote(buyer, { cartId: carts[0], destination });
   createHold(0, quoteA.totalKobo);
   const commandA = { cartId: carts[0], quoteId: quoteA.quoteId, paymentRefs: [paymentRefs[0]] };
-  await resources.client`UPDATE logistics_routes SET active = false WHERE id = ${routes[0]}`;
-  await assert.rejects(checkout.checkout(buyer, commandA), (error) => error.code === "route-version-changed");
-  assert.equal(holds.get(paymentRefs[0]).runId, null);
-  assert.equal(liveCarts.has(carts[0]), true);
-  await resources.client`UPDATE logistics_routes SET active = true WHERE id = ${routes[0]}`;
   await checkout.checkout(buyer, commandA);
-  const quoteB = await checkout.quote(buyer, { cartId: carts[1], destination, deliveryGroupId: quoteA.deliveryGroupId });
+  const quoteB = await checkout.quote(buyer, { cartId: carts[1], destination: { ...destination, sortationPointId: points[0] }, deliveryGroupId: quoteA.deliveryGroupId });
   createHold(1, quoteB.totalKobo);
   const commandB = { cartId: carts[1], quoteId: quoteB.quoteId, paymentRefs: [paymentRefs[1]] };
   await checkout.checkout(buyer, commandB);
@@ -313,7 +305,7 @@ test("real Postgres assigns pallets after sortation and preserves multi-hop hist
   assert.equal(firstHopLoad.status, "building");
   assert.equal(firstHopLoad.declared_bag_count, 2);
   const firstHopTrip = (await rows(sql`SELECT * FROM fulfillment_trips WHERE second_mile_load_id = ${firstHopLoad.id}`))[0];
-  assert.equal(firstHopTrip.route_id, routes[1]);
+  assert.equal(firstHopTrip.route_id, `derived:${points[1]}:${points[0]}`);
 
   const scopeA = await service.operatorScope(user, organization, points[0]);
   const firstMileTrip = trips.find((trip) => trip.leg === "first-mile");
@@ -329,7 +321,7 @@ test("real Postgres assigns pallets after sortation and preserves multi-hop hist
   await resources.client`UPDATE second_mile_loads SET status = 'sealed',actual_weight_kg = 4.5,actual_volume_cm3 = 1000,sortation_evidence_snapshot = ${JSON.stringify({ evidence: [{ ref: `r2://archive/${PREFIX}-seal.jpg`, capturedAt: clock }] })}::jsonb,sortation_verified_by = ${operatorParticipant},sortation_verified_at = ${iso(clock)},sealed_at = ${iso(clock)} WHERE id = ${firstHopLoad.id}`;
   await resources.client`UPDATE fulfillment_trips SET status = 'in-progress',started_at = ${iso(clock)} WHERE id = ${firstHopTrip.id}`;
   await resources.client`UPDATE fulfillment_trip_stops SET completed_at = ${iso(clock)} WHERE trip_id = ${firstHopTrip.id} AND sequence = 1`;
-  await confirmOperator(scopeA, points[0], "sortation-receipt", { cartIds: [carts[1]] }, firstHopTrip.id, "intermediate");
+  await confirmOperator(scopeA, points[0], "sortation-receipt", { cartIds: [carts[1]], palletIds: [firstHopLoad.pallet_id] }, firstHopTrip.id, "intermediate");
   assert.equal((await rows(sql`SELECT declared_bag_count FROM second_mile_loads WHERE id = ${directLoad.id}`))[0].declared_bag_count, 1);
   await measureCart(scopeA, points[0], carts[1], 4.5, 1000, "intermediate-b");
 
@@ -341,7 +333,7 @@ test("real Postgres assigns pallets after sortation and preserves multi-hop hist
   assert.equal((await rows(sql`SELECT status FROM second_mile_loads WHERE id = ${firstHopLoad.id}`))[0].status, "received");
   assert.equal((await rows(sql`SELECT cart_id FROM second_mile_load_carts WHERE load_id = ${firstHopLoad.id}`))[0].cart_id, carts[1]);
   const sharedTrip = (await rows(sql`SELECT * FROM fulfillment_trips WHERE second_mile_load_id = ${sharedLoad.id}`))[0];
-  assert.equal(sharedTrip.route_id, routes[0]);
+  assert.equal(sharedTrip.route_id, `derived:${points[0]}:${points[2]}`);
   assert.equal((await rows(sql`SELECT id FROM fulfillment_trips WHERE leg = 'second-mile' AND id LIKE ${`trip:%${PREFIX}%`}`)).length, 2);
 
   await resources.client`UPDATE second_mile_loads SET status = 'sealed',actual_weight_kg = 12.5,actual_volume_cm3 = 2500,sortation_evidence_snapshot = ${JSON.stringify({ evidence: [{ ref: `r2://archive/${PREFIX}-seal-final.jpg`, capturedAt: clock }] })}::jsonb,sortation_verified_by = ${operatorParticipant},sortation_verified_at = ${iso(clock)},sealed_at = ${iso(clock)} WHERE id = ${sharedLoad.id}`;

@@ -1,8 +1,14 @@
 import { z } from "zod";
+import {
+  MarketPalletPolicyMutationSchema,
+  RouteRestrictionMutationSchema,
+  RouteRestrictionRecordSchema,
+} from "@market-runs/proto";
 import type {
   BagCategoryConfiguration,
-  DirectedRouteConfiguration,
-  DirectedRoutePreview,
+  RouteRestrictionConfiguration,
+  RouteRestrictionRecord,
+  MarketPalletPolicyConfiguration,
   PointConfiguration,
   RunnerContractConfiguration,
   RunnerContractRecord,
@@ -13,6 +19,9 @@ import { OpsApiError } from "./ops-api";
 
 const idSchema = z.string().trim().min(1).max(200);
 const koboSchema = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
+const routeRestrictionSchema = RouteRestrictionMutationSchema;
+const routeRestrictionRecordSchema = RouteRestrictionRecordSchema;
+const palletPolicySchema = MarketPalletPolicyMutationSchema;
 
 const categorySchema = z.object({
   id: idSchema,
@@ -37,6 +46,7 @@ const runnerContractSchema = z.object({
   channel: z.enum(["internal", "gig"]),
   active: z.boolean(),
   enabled: z.boolean().optional(),
+  version: z.number().int().positive().optional(),
   effectiveFrom: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
   effectiveTo: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).nullish(),
   fixedConsignmentFeeKobo: koboSchema.optional(),
@@ -53,6 +63,7 @@ const runnerContractSchema = z.object({
   }).strict().optional(),
   bagCapacity: z.number().int().positive().nullish(),
   weightCapacityKg: z.number().finite().positive().nullish(),
+  volumeCapacityCm3: z.number().finite().positive().nullish(),
 }).strict().superRefine((contract, context) => {
   if (contract.leg === "first-mile" && contract.fixedConsignmentFeeKobo === undefined) {
     context.addIssue({ code: "custom", message: "First Mile requires a fixed consignment fee", path: ["fixedConsignmentFeeKobo"] });
@@ -60,8 +71,8 @@ const runnerContractSchema = z.object({
   if (contract.leg === "second-mile" && !contract.rate) {
     context.addIssue({ code: "custom", message: "Second Mile requires a normalized rate", path: ["rate"] });
   }
-  if (contract.leg === "second-mile" && contract.weightCapacityKg == null) {
-    context.addIssue({ code: "custom", message: "Second Mile requires an actual weight capacity", path: ["weightCapacityKg"] });
+  if (contract.leg === "second-mile" && (contract.weightCapacityKg == null || contract.volumeCapacityCm3 == null)) {
+    context.addIssue({ code: "custom", message: "Second Mile requires weight and volume capacities", path: ["volumeCapacityCm3"] });
   }
   if (contract.leg === "second-mile" && contract.bagCapacity != null) {
     context.addIssue({ code: "custom", message: "Second Mile uses actual weight capacity, not bag capacity", path: ["bagCapacity"] });
@@ -87,40 +98,6 @@ const pointSchema = z.object({
   organizationId: idSchema.optional(),
 }).strict();
 
-const routeSchema = z.object({
-  id: idSchema,
-  version: z.number().int().positive(),
-  leg: z.literal("second-mile"),
-  originPointId: idSchema,
-  destinationPointId: idSchema,
-  geometry: z.object({
-    type: z.literal("LineString"),
-    coordinates: z.array(z.tuple([z.number().finite().min(-180).max(180), z.number().finite().min(-90).max(90)])).min(2),
-  }).strict(),
-  distanceMeters: z.number().finite().nonnegative(),
-  durationMs: z.number().finite().nonnegative(),
-  stops: z.array(z.object({
-    id: idSchema,
-    sequence: z.number().int().positive(),
-    kind: z.enum(["sortation", "consolidation"]),
-    pointId: idSchema,
-    location: z.object({ latitude: z.number().finite().min(-90).max(90), longitude: z.number().finite().min(-180).max(180) }).strict(),
-  }).strict()).min(2),
-  active: z.literal(true),
-  marketIds: z.array(idSchema).min(1),
-}).strict();
-
-const routePreviewSchema = z.object({
-  originPointId: idSchema,
-  destinationPointId: idSchema,
-  marketIds: z.array(idSchema).min(1),
-  geometry: routeSchema.shape.geometry,
-  distanceMeters: z.number().finite().nonnegative(),
-  durationMs: z.number().finite().nonnegative(),
-  calculatedAt: z.number().int().nonnegative(),
-  expiresAt: z.number().int().nonnegative(),
-}).strict();
-
 const penaltyInputSchema = z.object({
   id: idSchema,
   sellerId: idSchema,
@@ -139,7 +116,13 @@ const penaltySchema = penaltyInputSchema.extend({
   createdAt: z.string().datetime(),
 });
 
-function parseWith<T>(schema: z.ZodType<T>, input: unknown, label: string): T {
+interface CompatibleWireSchema<T> {
+  safeParse(input: unknown):
+    | { success: true; data: T }
+    | { success: false; error: { issues: Array<{ message: string }> } };
+}
+
+function parseWith<T>(schema: CompatibleWireSchema<T>, input: unknown, label: string): T {
   const result = schema.safeParse(input);
   if (!result.success) throw new Error(`Invalid ${label}: ${result.error.issues[0]?.message ?? "validation failed"}`);
   return result.data;
@@ -156,14 +139,14 @@ async function request(path: string, init: RequestInit = {}): Promise<unknown> {
   return raw;
 }
 
-function parseList<T>(schema: z.ZodType<T>, raw: unknown, key: "items" | "penalties", label: string): T[] {
-  const envelope = z.union([
-    z.array(schema),
-    z.object({ items: z.array(schema) }),
-    z.object({ penalties: z.array(schema) }),
-  ]);
-  const data = parseWith(envelope, raw, label);
-  return Array.isArray(data) ? data : key === "items" && "items" in data ? data.items : "penalties" in data ? data.penalties : [];
+function parseList<T>(schema: CompatibleWireSchema<T>, raw: unknown, key: "items" | "penalties", label: string): T[] {
+  const values = Array.isArray(raw)
+    ? raw
+    : typeof raw === "object" && raw !== null && key in raw
+      ? (raw as Record<string, unknown>)[key]
+      : null;
+  if (!Array.isArray(values)) throw new Error(`Invalid ${label}: expected an array or ${key} envelope`);
+  return values.map((value) => parseWith(schema, value, label));
 }
 
 export async function getBagCategoryConfigurations(): Promise<BagCategoryConfiguration[]> {
@@ -203,14 +186,29 @@ export async function saveLogisticsPointConfiguration(input: PointConfiguration)
   if (response.id !== value.id) throw new Error("The edge returned a different Point id");
 }
 
-export async function previewDirectedRoute(input: { originPointId: string; destinationPointId: string }): Promise<DirectedRoutePreview> {
-  return parseWith(routePreviewSchema, await request("/ops/api/logistics/routes/preview", { method: "POST", body: JSON.stringify(input) }), "Directed Route preview");
+export async function getRouteRestrictions(): Promise<RouteRestrictionRecord[]> {
+  return parseList(routeRestrictionRecordSchema, await request("/ops/api/logistics/route-restrictions"), "items", "Route Restriction response");
 }
 
-export async function saveDirectedRouteConfiguration(input: DirectedRouteConfiguration): Promise<void> {
-  const value = parseWith(routeSchema, input, "Directed Route configuration");
-  const response = parseWith(z.object({ id: z.string() }), await request("/ops/api/logistics/routes", { method: "POST", body: JSON.stringify(value) }), "Directed Route response");
-  if (!response.id.startsWith(`${value.id}:`)) throw new Error("The edge returned a different Directed Route id");
+export async function saveRouteRestriction(input: RouteRestrictionConfiguration): Promise<void> {
+  const value = parseWith(routeRestrictionSchema, input, "Route Restriction");
+  const response = parseWith(routeRestrictionSchema, await request("/ops/api/logistics/route-restrictions", { method: "POST", body: JSON.stringify(value) }), "Route Restriction response");
+  if (response.originPointId !== value.originPointId || response.destinationPointId !== value.destinationPointId) throw new Error("The edge returned different Route Restriction endpoints");
+}
+
+export async function retireRouteRestriction(restrictionId: string): Promise<void> {
+  const result = parseWith(z.object({ restrictionId: idSchema, active: z.literal(false) }).strict(), await request(`/ops/api/logistics/route-restrictions/${encodeURIComponent(restrictionId)}`, { method: "DELETE" }), "Route Restriction retirement");
+  if (result.restrictionId !== restrictionId) throw new Error("The edge retired a different Route Restriction");
+}
+
+export async function getMarketPalletPolicies(): Promise<MarketPalletPolicyConfiguration[]> {
+  return parseList(palletPolicySchema, await request("/ops/api/logistics/pallet-policies"), "items", "Market Pallet policy response");
+}
+
+export async function saveMarketPalletPolicy(input: MarketPalletPolicyConfiguration): Promise<void> {
+  const value = parseWith(palletPolicySchema, input, "Market Pallet policy");
+  const response = parseWith(palletPolicySchema, await request(`/ops/api/logistics/markets/${encodeURIComponent(value.marketId)}/pallet-policy`, { method: "PUT", body: JSON.stringify(value) }), "Market Pallet policy response");
+  if (response.marketId !== value.marketId) throw new Error("The edge returned a different Market Pallet policy");
 }
 
 export async function getSellerPenaltyRecords(): Promise<SellerPenaltyRecord[]> {

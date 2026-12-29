@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { TimestampSchema } from "./primitives.js";
-import { GeoPointValueSchema } from "./run.js";
+import { GeoPointValueSchema } from "./primitives.js";
 
 export const STORE_PROFILE_REVIEW_DELAY_MS = 120 * 60 * 60 * 1000;
 

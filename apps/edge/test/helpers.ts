@@ -19,10 +19,6 @@ export function productStub(productId: string) {
 export function cartStub(cartId: string) {
   return bindings.CART_DO.get(bindings.CART_DO.idFromName(cartId));
 }
-export function runStub(runId: string) {
-  return bindings.RUN_DO.get(bindings.RUN_DO.idFromName(runId));
-}
-
 export async function readJson(response: Response): Promise<Record<string, unknown>> {
   return (await response.json()) as Record<string, unknown>;
 }
@@ -112,27 +108,6 @@ export async function acceptProduct(productId: string, buyerId?: string): Promis
       { type: "product.accepted", productId },
       buyerId !== undefined ? new Headers({ "x-participant-id": buyerId }) : undefined,
     ),
-  );
-}
-
-export async function checkout(
-  cartId: string,
-  delivery: { kind: "plus-code"; plusCode: string } | { kind: "muster-point"; name: string } = {
-    kind: "plus-code",
-    plusCode: "6FR5+8X Lagos",
-  },
-  buyerId?: string,
-  /** Payment hold reference (txRef) for gated checkout (PAYMENTS_REQUIRED). */
-  paymentRef?: string,
-): Promise<Response> {
-  return cartStub(cartId).fetch(
-    internalPost("/checkout", {
-      type: "checkout.requested",
-      cartId,
-      delivery,
-      ...(buyerId !== undefined ? { buyerId } : {}),
-      ...(paymentRef !== undefined ? { paymentRef } : {}),
-    }),
   );
 }
 

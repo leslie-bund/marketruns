@@ -66,8 +66,8 @@ export function RehearsalProvisioningResult({ result }: { result: RehearsalProvi
     </section>
 
     <section className="record-panel logistics-panel">
-      <div className="panel-heading"><div><h2>Second-Mile Route versions</h2><span>Active routes selected by the returned Cart Paths</span></div></div>
-      {result.routeVersions.length === 0 ? <EmptyState title="No active Second-Mile Route versions" /> : <div className="table-scroll"><table className="data-table rehearsal-route-table"><thead><tr><th>Route</th><th>Version</th><th>Consolidation Point</th></tr></thead><tbody>{result.routeVersions.map((route) => <tr key={`${route.routeId}:${route.version}:${route.consolidationPointId}`}><td><CopyValue value={route.routeId} display={route.routeId} /></td><td>v{route.version}</td><td><CopyValue value={route.consolidationPointId} display={route.consolidationPointId} /></td></tr>)}</tbody></table></div>}
+      <div className="panel-heading"><div><h2>Second-Mile Route versions</h2><span>Generated route versions returned by derived Cart Paths</span></div></div>
+      {result.routeVersions.length === 0 ? <EmptyState title="No generated Second-Mile route versions" /> : <div className="table-scroll"><table className="data-table rehearsal-route-table"><thead><tr><th>Route</th><th>Version</th><th>Consolidation Point</th></tr></thead><tbody>{result.routeVersions.map((route) => <tr key={`${route.routeId}:${route.version}:${route.consolidationPointId}`}><td><CopyValue value={route.routeId} display={route.routeId} /></td><td>v{route.version}</td><td><CopyValue value={route.consolidationPointId} display={route.consolidationPointId} /></td></tr>)}</tbody></table></div>}
     </section>
   </div>;
 }

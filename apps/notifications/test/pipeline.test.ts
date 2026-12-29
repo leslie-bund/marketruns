@@ -6,7 +6,7 @@ import { MemoryNotificationStore } from "../src/memory-store.js";
 import { mapOperationalEvent } from "../src/operational.js";
 import type { NotificationProviders } from "../src/provider.js";
 import { processScheduledNotifications, type NotificationScheduleSource } from "../src/scheduler.js";
-import { NOW, auctionOffer, emptyScheduleSnapshot, runnerRiskAlert } from "./fixtures.js";
+import { NOW, emptyScheduleSnapshot, runnerRiskAlert, sellerSuspension } from "./fixtures.js";
 
 function transition(): NotificationTransition {
   return {
@@ -123,30 +123,30 @@ describe("notification pipeline", () => {
   });
 
   it("dedupes an operational queue event against scheduled reconciliation", async () => {
-    const store = new MemoryNotificationStore();
+    const store = new MemoryNotificationStore(["ops:1"]);
     const providers: NotificationProviders = {
       websocket: vi.fn(async () => ({ kind: "delivered" as const })),
       email: vi.fn(async () => ({ kind: "delivered" as const })),
     };
-    const offer = auctionOffer();
+    const capability = sellerSuspension();
     const incoming = message({
-      sourceEventId: "edge:trip-auction.offer-recorded:offer:1",
+      sourceEventId: "edge:participant-capability.suspended:seller:1",
       occurredAt: NOW,
-      event: { type: "trip-auction.offer-recorded", buyerId: "buyer:1", offer },
+      event: { type: "participant-capability.suspended", capability, opsRecipientIds: ["ops:1"] },
     });
     await consumeNotificationMessage(store, providers, incoming);
     expect(incoming.ack).toHaveBeenCalledOnce();
     expect(store.notifications.size).toBe(2);
 
     const source: NotificationScheduleSource = {
-      load: async () => ({ ...emptyScheduleSnapshot(), offers: [{ offer, buyerId: "buyer:1" }] }),
+      load: async () => ({ ...emptyScheduleSnapshot(), operatorIds: ["ops:1"], sellerSuspensions: [capability] }),
       recordRevalidationAlerts: async () => {},
     };
     await processScheduledNotifications(source, store, providers, new Date(NOW));
     expect(store.notifications.size).toBe(2);
-    expect(store.outbox.size).toBe(2);
+    expect(store.outbox.size).toBe(3);
     expect(providers.websocket).toHaveBeenCalledTimes(2);
-    expect(providers.email).not.toHaveBeenCalled();
+    expect(providers.email).toHaveBeenCalledTimes(1);
   });
 
   it("retries a failed provider without duplicating the notification", async () => {

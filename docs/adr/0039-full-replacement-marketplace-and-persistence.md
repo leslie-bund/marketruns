@@ -26,7 +26,7 @@ Checkout is durable before any live Cart/Product state is deleted. A client time
 
 ## Buyer safety and communications
 
-Buyer-facing UI and shared API schemas expose the buyer's Carts, charge, delivery progress, and final handoff without exposing the internal supply chain. Sortation and consolidation operations, logical Pallet composition, other buyers' Carts, internal runner compensation, manual finance, and proposed multi-stop runner routes are never buyer response fields merely because an internal screen needs them. This is a server-side schema and authorization boundary, not just hidden mobile presentation.
+Buyer-facing UI and shared API schemas expose the buyer's Carts, charge, delivery progress, current ETA range, and final handoff without exposing the internal supply chain. The explicit multi-Market Sortation convergence selection under ADR-0044 is a narrow checkout contract; it does not expose internal point operations or execution detail. Consolidation operations, logical Pallet composition, Execution Plan changes, other buyers' Carts, internal Runner compensation, finance, and proposed multi-stop Runner routes are never buyer response fields merely because an internal screen needs them. Approved internal replans do not create buyer notifications. This is a server-side schema and authorization boundary, not just hidden mobile presentation.
 
 Notifications use durable in-app records, push, and transactional email. SMS is not a notification channel. Push and email delivery remain best-effort around the durable record.
 

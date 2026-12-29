@@ -1,0 +1,2 @@
+ALTER TABLE "manual_payout_worksheets" DROP CONSTRAINT "manual_payout_worksheets_period_valid";--> statement-breakpoint
+ALTER TABLE "manual_payout_worksheets" ADD CONSTRAINT "manual_payout_worksheets_period_valid" CHECK (("manual_payout_worksheets"."worksheet_type" = 'second-mile' AND "manual_payout_worksheets"."period_end" >= "manual_payout_worksheets"."period_start") OR ("manual_payout_worksheets"."worksheet_type" = 'consolidation' AND "manual_payout_worksheets"."period_end" > "manual_payout_worksheets"."period_start"));

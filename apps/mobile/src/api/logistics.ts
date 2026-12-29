@@ -1,5 +1,5 @@
-import type { BuyerFulfillmentStatus, RouteAwareRunnerOffer, SellerListingFulfillment } from "@market-runs/proto";
-import { SellerListingFulfillmentSchema } from "@market-runs/proto";
+import type { BuyerFulfillmentStatus, RouteAwareRunnerOffer, SellerListingFulfillment, SellerTrip } from "@market-runs/proto";
+import { SellerListingFulfillmentSchema, SellerTripListSchema } from "@market-runs/proto";
 import { EDGE_URL } from "./config";
 import { ApiError, assertAuthenticatedWrite } from "./client";
 import { participantHeaders } from "./participant";
@@ -64,6 +64,15 @@ async function logisticsRequest<T>(
       details,
     );
   }
+}
+
+export async function listSellerTrips(): Promise<SellerTrip[]> {
+  const result = await logisticsRequest("/fulfillment/seller/trips", (body) => SellerTripListSchema.parse(body));
+  return result.trips;
+}
+
+export function issueSellerPickupChallenge(trip: SellerTrip): Promise<RunnerCustodyChallenge> {
+  return issueRunnerCustodyChallenge(trip.tripId, "pickup", { productIds: trip.productIds });
 }
 
 export async function listRunnerTrips(leg?: "first-mile" | "second-mile" | "last-mile"): Promise<RunnerProposedTrip[]> {

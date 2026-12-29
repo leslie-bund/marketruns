@@ -20,6 +20,7 @@ export interface BuyerFulfillmentProjection {
     totalKobo: number;
     outstandingDemurrageKobo: number;
   };
+  etaRange: { earliestAt: number; latestAt: number } | null;
   collectionAvailableFrom: number | null;
   prepaidStorageEndsAt: number | null;
   actionRequired: "none" | "collect" | "pay-demurrage" | "await-triage";
@@ -33,6 +34,7 @@ export function projectBuyerFulfillment(input: {
   goodsKobo: number;
   deliveryKobo: number;
   outstandingDemurrageKobo?: number;
+  etaRange?: { earliestAt: number; latestAt: number } | null;
   collectionAvailableFrom?: number | null;
   prepaidStorageEndsAt?: number | null;
   actionRequired?: BuyerFulfillmentProjection["actionRequired"];
@@ -53,6 +55,7 @@ export function projectBuyerFulfillment(input: {
       totalKobo: input.goodsKobo + input.deliveryKobo,
       outstandingDemurrageKobo,
     },
+    etaRange: input.etaRange ?? null,
     collectionAvailableFrom: input.collectionAvailableFrom ?? null,
     prepaidStorageEndsAt: input.prepaidStorageEndsAt ?? null,
     actionRequired: input.actionRequired ?? (outstandingDemurrageKobo > 0 ? "pay-demurrage" : "none"),

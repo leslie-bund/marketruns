@@ -142,11 +142,13 @@ describe("storage and full Cart quotes", () => {
     const quote = quoteCartFulfillment(input);
     const snapshot = snapshotCartQuote("cart:1", quote, 123);
     const worksheet = actualSecondMileWorksheet({
+      acceptedRunnerPayableKobo: quote.secondMile.amountKobo,
       verifiedWeightKg: 12,
-      actualDistanceKm: 80,
+      actualDistanceKm: null,
       assignedContract: tenPerKgKm,
     });
-    expect(worksheet.amountKobo).toBe(9_600);
+    expect(worksheet.amountKobo).toBe(10_000);
+    expect(worksheet.actualDistanceKm).toBeNull();
     input.secondMile.contracts[0]!.rate.amountKobo = 999_999;
     input.lastMileStandalone.baseKobo = 999_999;
     expect(snapshot).toEqual({

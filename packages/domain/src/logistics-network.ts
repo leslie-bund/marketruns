@@ -82,6 +82,7 @@ export type LogisticsPlanningReasonCode =
   | "point-cutoff-ineligible"
   | "point-outside-receiving-hours"
   | "edge-inactive"
+  | "route-restricted"
   | "first-mile-sortation-not-selected"
   | "hop-limit-exceeded";
 

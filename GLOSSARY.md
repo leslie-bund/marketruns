@@ -129,33 +129,39 @@ The coordination of one Buyer's paid Carts, potentially from multiple Markets, t
 _Avoid_: order, merged cart, pallet
 
 **Delivery Leg**:
-One assigned movement in the logistics network: First Mile, Second Mile, or optional Last Mile. Runner allocation, custody, route, and compensation attach to the leg rather than to a buyer-selected auction.
+One movement in the logistics network: First Mile, Second Mile, or optional Last Mile. A Second-Mile Runner Trip may join an ordered sequence of facility-to-facility Delivery Legs into one accepted piece of work.
 _Avoid_: Run, Trip Auction, Dispatch
 
 **First Mile**:
-The Delivery Leg from a Seller to the Cart's independently chosen operational local Sortation Point, performed by a Runner or by Seller self-submission. Self-submission enters the same receiving process but creates no fictional Runner movement.
+The Delivery Leg from a Seller to the Cart's selected operational local Sortation Point, performed by a Runner or by Seller self-submission. Self-submission enters the same receiving process but creates no fictional Runner movement.
 
 **Second Mile**:
-A facility-to-facility Delivery Leg on a Cart Path, including Sortation-to-Sortation transfer and Sortation-to-Consolidation movement, carrying logical Pallets of whole Carts. Its runner compensation is based on a manually approved Runner Worksheet rather than automatic Dispatch.
+A facility-to-facility Delivery Leg on a Cart Path, including Sortation-to-Sortation transfer and Sortation-to-Consolidation movement, carrying logical Pallets of whole Carts. One accepted multi-stop Runner Trip has one fixed Runner payable, while its Runner Worksheet preserves actual operational values.
 _Avoid_: middle mile (in canonical identifiers)
 
-**Directed Route**:
-An explicitly mapped one-way movement between two Logistics Points, including a sortation transfer. Its direction, operational state, capacity, and cutoff constrain new Cart Paths independently of another Market or point's readiness.
+**Quoted Delivery Plan**:
+The buyer-selected checkout choice, movement assumptions, points, ETA range, and cost inputs snapshotted as the immutable Delivery Quote basis. It does not guarantee the physical path later used for execution.
+
+**Execution Plan**:
+The versioned operational plan of Delivery Legs and Runner Trips used to fulfill a paid Delivery Group. Muster-controlled changes may diverge from the Quoted Delivery Plan without changing its customer charge or custody history.
+
+**Route Restriction**:
+An Ops-controlled prohibition on movement from one Logistics Point to another. It constrains new Quoted Delivery Plans and Execution Plans without requiring a preconfigured route catalogue or rewriting existing goods, quotes, assignments, or custody.
 
 **Cart Path**:
-One Cart's acyclic, bounded-hop sequence of Directed Routes from its chosen local Sortation Point to its Buyer Delivery Group's final Consolidation Point. Direct and multi-sortation paths are valid, and Carts in one group need not share their first Sortation Point.
+One Cart's acyclic sequence of facility-to-facility movements within a Quoted Delivery Plan or Execution Plan, from its local Sortation Point to its final Consolidation Point. The execution sequence may differ from the quoted sequence under Muster-controlled replanning.
 
 **Last Mile**:
-The optional Delivery Leg from a Consolidation Point to the Buyer's home. Its customer quote is standalone per Buyer Delivery Group, while an optimized multi-group Runner Trip has one runner Floor Rate.
+The optional Delivery Leg from a Consolidation Point to the Buyer's home. Its customer quote is standalone per Buyer Delivery Group, while an optimized multi-group Runner Trip has one Runner Floor Rate.
 
 **Sortation Point**:
 A logistics point that receives First-Mile goods or sortation transfers, weighs and seals whole Carts, and releases them into Second-Mile Pallets. Nonoperational status prevents new quotes/routes, including paths where it is an intermediate node, but does not erase goods already in its custody.
 
 **Second-Mile Trip**:
-The execution of one facility-to-facility Second-Mile movement on a Directed Route, including a Sortation-to-Sortation transfer. Its Pallets preserve whole-Cart identity throughout the Cart Path.
+A Runner Trip executing an ordered sequence of Second-Mile Delivery Legs. Each stop identifies whole Carts or Pallets unloaded, loaded, or left onboard, and custody changes apply per Cart rather than implicitly to the whole trip.
 
 **Consolidation Point**:
-A logistics point that receives Second-Mile Pallets, stores whole Carts, and releases optional Last-Mile Runner Trips. Each Buyer Delivery Group has an eligible final Consolidation Point toward which its Carts' independent paths terminate; its property documents and actual volume-days support operations and monthly finance review.
+A logistics point that receives Second-Mile Pallets, stores whole Carts, and releases optional Last-Mile Runner Trips. Each Buyer Delivery Group has an eligible final Consolidation Point toward which its Carts terminate; its property documents and actual volume-days support operations and monthly finance review.
 
 **Logistics Point**:
 A Sortation Point or Consolidation Point in the mapped network. Its operational state constrains new work without rewriting existing goods, quotes, or custody.
@@ -164,14 +170,20 @@ A Sortation Point or Consolidation Point in the mapped network. Its operational 
 A logical Second-Mile grouping containing whole Carts, including during a sortation transfer. A Cart cannot be split between Pallets or lose its identity within one, and a Pallet is neither a buyer order nor a money owner.
 _Avoid_: physical pallet requirement, merged cart
 
+**Pallet Readiness**:
+The state in which a nonempty Pallet reaches a Market-configured weight, volume, or optional Cart/Bag-count limit, or cannot accept the next whole Cart without exceeding one. An oversized Cart cannot make an empty Pallet ready. Ready Pallets become eligible for automatic routing and Runner offers.
+
+**Market Close**:
+The Market operating transition that releases every remaining full or partial Pallet in that Market for automatic routing and Runner offers.
+
 **Runner Trip**:
-A Runner's accepted route, potentially an optimized multi-stop Last-Mile route containing several Buyer Delivery Groups. The route pays one Floor Rate as a whole even though each Delivery Group retains its standalone customer quote.
+A Runner's accepted route, potentially containing multiple stops and Delivery Legs. A Second-Mile trip has one fixed accepted payable; an optimized Last-Mile trip has one Floor Rate even though each Delivery Group retains its standalone customer quote.
 
 **Route Proposal**:
-The stop sequence, distance/duration, and map geometry presented to an eligible Runner before Second-Mile or Last-Mile acceptance. It is an internal supply-chain view and is not buyer-safe response content.
+The complete stop sequence, manifests, distance/duration, map geometry, and compensation basis presented to an eligible Runner before Second-Mile or Last-Mile acceptance. It is an internal supply-chain view and is not buyer-safe response content.
 
 **Right of First Refusal**:
-The preferred eligible Runner's initial two-minute opportunity to accept a Delivery Leg before it opens to all enabled supply channels for eight minutes. It is not a buyer auction or automatic award.
+The preferred eligible Runner's initial two-minute opportunity to accept the offered First-Mile Delivery Leg or complete Second/Last-Mile Runner Trip before it opens to all enabled supply channels for eight minutes. It is not a buyer auction or automatic award.
 
 **Custody Event**:
 An append-only, Product/Cart/Pallet-aware record of a logistics transfer or exception. Confirmation requires a fresh QR challenge or one-time short code plus a fresh bound photograph; offline submissions remain pending and no custody event auto-confirms.
@@ -181,8 +193,11 @@ _Avoid_: sign-off, scan, admin adjustment
 The confirmed delivery of a Buyer Delivery Group's goods to the Buyer, with each contained Cart starting its own 30-minute dispute clock. There is no designated-receiver feature.
 _Avoid_: designated receiver, Muster Point Receipt, Buyer Collection
 
+**Runner Contract**:
+A versioned, effective-dated record of a Runner's compensation terms and eligibility. Inactive or ineligible versions are excluded from new estimates and offers without rewriting existing quote, offer, or trip snapshots.
+
 **Runner Worksheet**:
-The Second-Mile record of actual weight, actual distance, and contract terms submitted for manual weekly approval. It never reprices a paid Cart and does not itself authorize automatic Dispatch.
+The Second-Mile record of actual weight, actual distance, actual volume, route, and contract terms alongside the accepted whole-trip payable and contract snapshot. It supports completion evidence, discrepancy review, and variance reconciliation without repricing a paid Cart or changing the accepted payable.
 
 **Property Document**:
 Evidence of a Sortation or Consolidation Point's right and ability to operate. It is retained while the point is active and for 90 days after closure, subject to a specific lawful hold.
@@ -190,7 +205,7 @@ Evidence of a Sortation or Consolidation Point's right and ability to operate. I
 ### Money
 
 **Delivery Quote**:
-The immutable upfront price for a Buyer Delivery Group: fixed Consignment Fees, Sortation Bag Charges, Second Mile calculated over the independently selected Cart Paths, first 24 hours of Consolidation Storage, any allocated standalone Last-Mile Floor Rate, and fixed-plus-basis-points platform margin. A confirmed hold is required before work and later actuals or permitted pre-pickup replanning never reprice it.
+The immutable upfront price for a Buyer Delivery Group: fixed Consignment Fees, Sortation Bag Charges, Second Mile calculated over the Quoted Delivery Plan, first 24 hours of Consolidation Storage, any allocated standalone Last-Mile Floor Rate, and fixed-plus-basis-points platform margin. A confirmed hold is required before work; later actuals and Execution Plan changes never reprice it.
 
 **Consignment Fee**:
 The fixed upfront charge for a First-Mile seller consignment. It is independent of later measured Second-Mile weight or distance.
@@ -215,13 +230,13 @@ The canonical computation of Seller, Runner, platform, refund, and reviewed logi
 _Avoid_: payout, reconciliation
 
 **Dispatch**:
-Provider execution of a Settlement's automatic payment legs, carrying those legs verbatim and never deciding money. First/Last-Mile runner obligations Dispatch weekly; Second-Mile, consolidation, sortation, and Seller Penalty processes do not create synthetic Dispatch rows.
+Provider execution of a Settlement's automatic payment legs, carrying those legs verbatim and never deciding money. First/Last-Mile Runner obligations Dispatch weekly; evidence-valid Second-Mile Runner Trips Dispatch individually on the same day. Consolidation, sortation, Seller Penalty, and held-discrepancy processes do not create synthetic Dispatch rows.
 
 **Payment Hold**:
 A server-confirmed buyer charge covering the complete upfront Delivery Quote and goods before fulfillment begins. It survives safe checkout retries, and actual operational discrepancies never create a post-payment top-up or reprice.
 
 **Manual Logistics Payable**:
-A durable Second-Mile or consolidation obligation released only through the applicable weekly/monthly human review and write-once external payment evidence. It is not automatic Dispatch and never changes the buyer's paid quote.
+A durable consolidation or Second-Mile discrepancy obligation released only through the applicable monthly or exception review and write-once payment evidence. Ordinary evidence-valid Second-Mile trips use same-day Dispatch instead. Manual review never changes the buyer's paid quote or an accepted Runner payable.
 
 **Seller Penalty**:
 An Ops-reviewed entry in a separate ledger for a Seller sanction. It is not an ad-hoc Settlement deduction, buyer charge, or balancing entry for logistics variance.

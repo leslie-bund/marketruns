@@ -314,29 +314,38 @@ describe("logistics service authorization, readiness, and manual finance", () =>
     await expect(service.lockDeliveryGroup("ops:admin", "group:one")).rejects.toMatchObject({ code: "group-not-ready" });
   });
 
-  it("allows only second-mile/consolidation reviews with write-once external evidence", async () => {
+  it("requires external payment evidence only for consolidation and preserves write-once review", async () => {
     const reviews = new Map<string, string>();
-    const reviewManualWorksheet = vi.fn(async (_actor, worksheetId: string, input: { externalEvidenceRef: string }) => {
+    const reviewManualWorksheet = vi.fn(async (_actor, worksheetId: string, input: { approvalEvidenceRef: string }) => {
       const existing = reviews.get(worksheetId);
-      if (existing && existing !== input.externalEvidenceRef) throw new LogisticsError(409, "review-write-once", "Evidence is write-once");
-      reviews.set(worksheetId, input.externalEvidenceRef);
+      if (existing && existing !== input.approvalEvidenceRef) throw new LogisticsError(409, "review-write-once", "Evidence is write-once");
+      reviews.set(worksheetId, input.approvalEvidenceRef);
       return { worksheetId, status: "approved", providerDispatchCreated: false };
     });
     const service = new LogisticsService({ repository: repository({ reviewManualWorksheet }), now: () => NOW });
-    const input = ManualWorksheetSubmissionSchema.parse({
+    const secondMile = ManualWorksheetSubmissionSchema.parse({
       category: "second-mile",
       calculatedAmountKobo: 50_000,
-      adjustmentReason: "Verified actual weight and distance",
+      adjustmentReason: "Reviewed discrepancy without changing the accepted payable",
       approvalReference: "approval:one",
       approvalEvidenceRef: "evidence:approval",
+    });
+    expect(secondMile.externalReference).toBeUndefined();
+    expect(secondMile.externalEvidenceRef).toBeUndefined();
+    expect(ManualWorksheetSubmissionSchema.safeParse({ ...secondMile, externalEvidenceRef: "evidence:external" }).success).toBe(false);
+    await expect(service.reviewManualWorksheet("ops:finance", "worksheet:second", secondMile)).resolves.toMatchObject({ providerDispatchCreated: false });
+    expect(ManualWorksheetSubmissionSchema.safeParse({ ...secondMile, category: "consolidation" }).success).toBe(false);
+    const consolidation = ManualWorksheetSubmissionSchema.parse({
+      ...secondMile,
+      category: "consolidation",
       externalReference: "invoice:one",
       externalEvidenceRef: "evidence:payment",
     });
-    await expect(service.reviewManualWorksheet("ops:finance", "worksheet:one", input)).resolves.toMatchObject({ providerDispatchCreated: false });
-    await expect(service.reviewManualWorksheet("ops:finance", "worksheet:one", { ...input, externalEvidenceRef: "evidence:replacement" }))
+    await service.reviewManualWorksheet("ops:finance", "worksheet:consolidation", consolidation);
+    await expect(service.reviewManualWorksheet("ops:finance", "worksheet:consolidation", { ...consolidation, approvalEvidenceRef: "evidence:replacement" }))
       .rejects.toMatchObject({ code: "review-write-once" });
-    expect(ManualWorksheetSubmissionSchema.safeParse({ ...input, category: "last-mile" }).success).toBe(false);
-    expect(ManualWorksheetSubmissionSchema.safeParse({ ...input, category: "sortation" }).success).toBe(false);
+    expect(ManualWorksheetSubmissionSchema.safeParse({ ...secondMile, category: "last-mile" }).success).toBe(false);
+    expect(ManualWorksheetSubmissionSchema.safeParse({ ...secondMile, category: "sortation" }).success).toBe(false);
   });
 
   it("requires fresh, in-Market Presence and sufficient battery for Second-Mile planning", async () => {
@@ -353,21 +362,15 @@ describe("logistics service authorization, readiness, and manual finance", () =>
     expect(await runnerPresenceAvailable(null, "market:a", "runner:one", NOW, fence)).toBe(false);
   });
 
-  it("requires Second-Mile actual weight capacity and rejects legacy bag capacity", () => {
+  it("requires Second-Mile weight and volume capacity and rejects legacy bag capacity", () => {
     const contract = {
       id: "contract:second", runnerId: "runner:one", leg: "second-mile", channel: "internal", active: true,
-      effectiveFrom: NOW, rate: { amountKobo: 100, weightAmount: 2, weightUnitKg: 1, distanceKm: 2 }, weightCapacityKg: 20,
+      effectiveFrom: NOW, rate: { amountKobo: 100, weightAmount: 2, weightUnitKg: 1, distanceKm: 2 }, weightCapacityKg: 20, volumeCapacityCm3: 100_000,
     };
     expect(RunnerContractMutationSchema.safeParse(contract).success).toBe(true);
     expect(RunnerContractMutationSchema.safeParse({ ...contract, weightCapacityKg: undefined }).success).toBe(false);
+    expect(RunnerContractMutationSchema.safeParse({ ...contract, volumeCapacityCm3: undefined }).success).toBe(false);
     expect(RunnerContractMutationSchema.safeParse({ ...contract, bagCapacity: 5 }).success).toBe(false);
   });
 
-  it("fails honestly when an active Route names a nonoperational Point", async () => {
-    const saveRoute = vi.fn(async () => { throw new LogisticsError(409, "point-not-operational", "Point is excluded from new candidates"); });
-    const service = new LogisticsService({ repository: repository({ saveRoute }), now: () => NOW });
-    await expect(service.saveRoute("ops:admin", { ...route("second-mile"), marketIds: ["market:a"] }))
-      .rejects.toMatchObject({ code: "point-not-operational" });
-    expect(saveRoute).toHaveBeenCalledOnce();
-  });
 });

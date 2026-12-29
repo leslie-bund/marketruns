@@ -8,7 +8,7 @@ import { drainAllMarketRematches } from "./recommerce-scheduler.js";
 import { runVerificationSchedulerFromEnv } from "./logistics/verification.js";
 import { EDGE_SCHEDULER_CRONS, runLogisticsSchedulersFromEnv } from "./logistics/scheduled.js";
 
-export { MarketDO, ProductDO, CartDO, RunDO, ParticipantDO } from "./do/index.js";
+export { MarketDO, ProductDO, CartDO, ParticipantDO } from "./do/index.js";
 export type { Env } from "./config/env.js";
 
 const app = createApp();

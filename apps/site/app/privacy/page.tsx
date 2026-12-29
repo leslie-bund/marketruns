@@ -246,11 +246,10 @@ export default function PrivacyPage() {
               unrelated private information.
             </p>
             <p>
-              <strong>Muster Point Receipt and Buyer Collection are separate custody events.</strong> Authorized
-              point-scoped operations staff confirm Receipt with a fresh per-transfer challenge and fresh photo; this
-              completes the Run and starts its dispute/Settlement clock. Later Buyer Collection uses another fresh
-              challenge and photo for the buyer or designated receiver. Neither event auto-confirms, and Collection does
-              not rewrite the completed Run. Only global administrators can record audited custody exceptions.
+              <strong>Sortation Receipt, Consolidation Receipt, and Final Handoff are separate custody events.</strong> Authorized
+              point-scoped operations staff confirm facility transfers with a fresh per-transfer challenge and fresh photo.
+              Final Handoff uses another fresh challenge and photo for the Buyer; there is no designated-receiver option.
+              No custody event auto-confirms. Each Cart's confirmed Final Handoff starts its own 30-minute dispute clock.
             </p>
             <p>
               Muster measurement records actual per-package and total weights, optional dimensions and notes, the

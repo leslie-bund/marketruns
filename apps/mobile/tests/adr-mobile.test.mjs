@@ -8,12 +8,7 @@ const api = read("src/api/adr.ts");
 const capabilities = read("app/capabilities.tsx");
 const sellerJoin = read("app/seller/join.tsx");
 const store = read("app/seller/store.tsx");
-const auction = read("src/features/buyer/TripAuctionPanel.tsx");
-const runner = read("app/runner/index.tsx");
-const work = read("src/features/runner/RunnerWorkCard.tsx");
 const presence = read("src/features/runner/presence.tsx");
-const muster = read("src/features/run/MusterRunStatus.tsx");
-const buyerRun = read("app/buyer/run.tsx");
 
 test("capability activation uses server routes and replaces the selected session", () => {
   assert.match(api, /\/command\/capabilities\/activate/);
@@ -74,50 +69,8 @@ test("buyer fulfillment checkout uses computed options, reserved quotes, and Del
   assert.doesNotMatch(checkout, /Proposed delivery price|Floor Rate advice|proposedDeliveryPriceKobo|designated|recoverCheckout|recordRunId/);
 });
 
-test("Gig discovery keeps eligible auctions and assigned Runs on the scoped active-Runs contract", () => {
-  const client = read("src/api/client.ts");
-  const hooks = read("src/features/run/hooks.ts");
-  assert.match(client, /export async function listActiveRuns[\s\S]*\/runs\/active\$\{query\}/);
-  assert.match(hooks, /export function useRunnerPool[\s\S]*usePoll\(listActiveRuns, intervalMs\)/);
-  assert.match(runner, /run\.available\.map/);
-  assert.match(runner, /run\.claimed\.map/);
-  assert.match(work, /run\.kind === "buyer-location"/);
-  assert.doesNotMatch(runner, /Gig.{0,100}(?:unavailable|blocked|not supported|not available)/i);
-});
-
-test("Runner work requires fresh Presence, 50% battery, and no active Run", () => {
-  assert.equal(batteryPercent(0.5), 50);
-  assert.equal(batteryPercent(0.494), 49);
-  assert.equal(batteryPercent(-1), null);
-  assert.match(work, /hasActiveRun \|\| !presence\.fresh/);
-  assert.match(work, /offerTripAuction/);
-  assert.match(work, /acceptMusterRun/);
-  assert.match(work, /claimRun/);
-  assert.match(presence, /batteryAllowsNewWork\(batteryLevel\)/);
-  assert.match(presence, /batteryCrossedBelowMinimum/);
-  assert.match(presence, /requestBackgroundPermissionsAsync/);
-  assert.match(presence, /startLocationUpdatesAsync/);
-  assert.match(presence, /startGeofencingAsync/);
-  assert.match(presence, /server expiry covers missing signals and geofence exit detection is not guaranteed/);
-  assert.match(presence, /Foreground Presence remains available/);
-  assert.doesNotMatch(work, /RunMap|plusCode|buyerId|phone|contact/);
-});
-
-test("Muster Receipt, Buyer Collection, and measurement remain separate participant states", () => {
-  assert.match(muster, /AWAITING POINT RECEIPT/);
-  assert.match(muster, /READY FOR BUYER COLLECTION/);
-  assert.match(muster, /MEASUREMENT PENDING/);
-  assert.match(muster, /Calibrated scale/);
-  assert.match(muster, /never reprices this Run or changes Settlement/);
-  assert.match(muster, /24 hours/);
-  assert.match(muster, /72 hours/);
-  assert.doesNotMatch(muster, /auto-confirm|autoConfirmed|deliveryCode/);
-  assert.match(buyerRun, /currentKind === "muster-point"/);
-  assert.match(buyerRun, /MusterRunStatus/);
-});
-
 test("participant-facing routes never expose pool account details", () => {
-  for (const source of [api, capabilities, runner, work, auction, muster]) {
+  for (const source of [api, capabilities]) {
     assert.doesNotMatch(source, /poolSettlementAccount|PoolSettlementAccount|accountNumber|accountName|bankCode/);
   }
 });

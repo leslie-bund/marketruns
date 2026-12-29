@@ -12,9 +12,7 @@ appear) runs real test-mode transfers when `PAYMENT_DISPATCHER=flutterwave`
 ## Flow
 
 ```
-RunDO.releaseSettlement ── archive events ──▶ archive transaction commits
-                                                   │
-                                                   └── payment.dispatch-requested ──▶ payment-dispatch queue
+Domain Settlement ── transaction + outbox ──▶ payment.dispatch-requested ──▶ payment-dispatch queue
                                                                                           │ (this worker)
                                                 payment_dispatches rows ◀── persist ── consume
                                                           │                               │
@@ -42,7 +40,7 @@ RunDO.releaseSettlement ── archive events ──▶ archive transaction comm
   and the row stays `failed` — visible via `GET /dispatches?status=failed`
   and re-runnable via `POST /dispatches/:id/replay`.
 - **Buyer refunds** ride the same queue as `payment.refund-requested` (emitted
-  by the archive after it commits a settlement with buyerRefundKobo > 0) and
+  by domain settlement with buyerRefundKobo > 0) and
   release against the buyer's hold — never a payout leg (ADR-0023, 0029). Card
   charges refund through the provider's refund API (`processing` — card
   refunds settle in days); non-card methods have no API rail and are marked

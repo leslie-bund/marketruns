@@ -383,8 +383,12 @@ export async function sealSecondMileLoad(
     const actualWeightKg = carts.reduce((sum, cart) => sum + numeric(cart.actual_weight_kg), 0);
     const actualVolumeCm3 = carts.reduce((sum, cart) => sum + numeric(cart.actual_volume_cm3), 0);
     const weightCapacityKg = numeric(load.weight_capacity_kg);
+    const volumeCapacityCm3 = numeric(load.volume_capacity_cm3);
     if (!Number.isFinite(weightCapacityKg) || weightCapacityKg <= 0 || actualWeightKg > weightCapacityKg) {
       throw new LogisticsError(409, "weight-capacity-exceeded", "Measured load weight must fit the planned Second-Mile Runner weight capacity");
+    }
+    if (!Number.isFinite(volumeCapacityCm3) || volumeCapacityCm3 <= 0 || actualVolumeCm3 > volumeCapacityCm3) {
+      throw new LogisticsError(409, "volume-capacity-exceeded", "Measured load volume must fit the planned Second-Mile Runner volume capacity");
     }
     const latestReceiptAt = Math.max(...carts.map((cart) => millis(cart.sortation_received_at)));
     const createdAt = millis(load.created_at);

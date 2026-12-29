@@ -10,6 +10,7 @@ export interface OperatorPathParameters {
   loadId?: string;
   cartId?: string;
   captureId?: string;
+  planId?: string;
 }
 
 export interface OperatorContract {
@@ -20,6 +21,11 @@ export interface OperatorContract {
 
 const pointPath = (scope: OperatorScope, suffix: string) =>
   `/operator/logistics/points/${encodeURIComponent(scope.pointId)}${suffix}?organizationId=${encodeURIComponent(scope.organizationId)}`;
+
+const executionPlanPath = (scope: OperatorScope, parameters: OperatorPathParameters | undefined, action: string) => {
+  if (!parameters?.planId) throw new Error("planId is required for Execution Plan operations");
+  return pointPath(scope, `/execution-plans/${encodeURIComponent(parameters.planId)}/${action}`);
+};
 
 export const operatorContracts = {
   dashboard: { method: "GET", permission: null, path: (scope) => pointPath(scope, "/dashboard") },
@@ -56,6 +62,32 @@ export const operatorContracts = {
   runs: { method: "GET", permission: null, path: (scope) => pointPath(scope, "/runs") },
   "runner-associations": { method: "GET", permission: null, path: (scope) => pointPath(scope, "/runner-associations") },
   "dispatch-offers": { method: "POST", permission: "dispatch:manage", path: (scope) => pointPath(scope, "/dispatch/offers") },
+  "execution-plans": { method: "GET", permission: null, path: (scope) => pointPath(scope, "/execution-plans") },
+  "execution-plan-create": { method: "POST", permission: "dispatch:manage", path: (scope) => pointPath(scope, "/execution-plans") },
+  "execution-plan-approve": {
+    method: "POST",
+    permission: "dispatch:manage",
+    path: (scope, parameters) => executionPlanPath(scope, parameters, "approve"),
+  },
+  "execution-plan-publish": {
+    method: "POST",
+    permission: "dispatch:manage",
+    path: (scope, parameters) => executionPlanPath(scope, parameters, "publish"),
+  },
+  "execution-plan-cancel": {
+    method: "POST",
+    permission: "dispatch:manage",
+    path: (scope, parameters) => executionPlanPath(scope, parameters, "cancel"),
+  },
+  "execution-automation": { method: "POST", permission: "dispatch:manage", path: (scope) => pointPath(scope, "/automation") },
+  "home-consolidation-replan": {
+    method: "POST",
+    permission: "dispatch:manage",
+    path: (scope, parameters) => {
+      if (!parameters?.deliveryGroupId) throw new Error("deliveryGroupId is required for home Consolidation replanning");
+      return pointPath(scope, `/delivery-groups/${encodeURIComponent(parameters.deliveryGroupId)}/consolidation`);
+    },
+  },
   discrepancies: { method: "GET", permission: null, path: (scope) => pointPath(scope, "/discrepancies") },
   "discrepancy-record": { method: "POST", permission: "inventory:manage", path: (scope) => pointPath(scope, "/discrepancies") },
   "delivery-group-lock": {

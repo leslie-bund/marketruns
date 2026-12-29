@@ -23,7 +23,6 @@ import {
   postIntent,
   productStub,
   readJson,
-  runStub,
 } from "./helpers.js";
 
 const EXCHANGE_POINT = "Balogun Market, Stall B14";
@@ -227,7 +226,6 @@ describe("CartDO replacement fulfillment finalization", () => {
       snapshot: { status: "checked-out", paymentStatus: "paid", products: [{ packaging: packaging() }] },
     });
     expect(sent.mock.calls.some(([body]) => String(body).includes("run.started"))).toBe(false);
-    expect((await runStub(`run:${fixture.cartId}`).fetch(new Request("http://do/"))).status).toBe(404);
 
     await runInDurableObject(cartStub(fixture.cartId), async (_instance, state) => {
       expect([...(await state.storage.list()).keys()]).toEqual([FULFILLMENT_TOMBSTONE_KEY]);
@@ -304,7 +302,6 @@ describe("CartDO replacement fulfillment finalization", () => {
     expect((await readJson(response)).error).toBe("durable-commit-mismatch");
     expect((await liveCart(fixture.cartId)).paymentStatus).toBeUndefined();
     expect(await coreRegistry(bindings).sellerListing(fixture.sellerListingId)).toMatchObject({ state: "active", activeProductId: fixture.productId });
-    expect((await runStub(`run:${fixture.cartId}`).fetch(new Request("http://do/"))).status).toBe(404);
   });
 
   it("rejects an unauthorized Buyer before reading the durable quote", async () => {

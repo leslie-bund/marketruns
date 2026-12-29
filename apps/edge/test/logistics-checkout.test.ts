@@ -19,6 +19,7 @@ import type {
 
 const NOW = 1_800_000_000_000;
 const BUYER = "buyer:one";
+const BUYER_LOCATION = { latitude: 6.45, longitude: 3.39 };
 
 class RouteCache implements LogisticsRouteCache {
   readonly values = new Map<string, ProposedLogisticsRoute>();
@@ -94,18 +95,6 @@ function planningContext(): CheckoutPlanningContext {
     collectionHours: { monday: "08:00-18:00" },
     collectionInstructions: "Bring your collection code",
   });
-  const route = (id: string, originPointId: string, destinationPointId: string) => ({
-    id,
-    version: 1,
-    leg: "second-mile" as const,
-    originPointId,
-    destinationPointId,
-    geometry: { type: "LineString" as const, coordinates: [[3.39, 6.45], [3.4, 6.46]] as Array<[number, number]> },
-    distanceMeters: 10_000,
-    durationMs: 600_000,
-    stops: [],
-    active: true,
-  });
   return {
     markets: ["market:a", "market:b"].map((id) => ({
       id,
@@ -119,10 +108,7 @@ function planningContext(): CheckoutPlanningContext {
       point("sort:b", "sortation", ["market:b"]),
       point("consolidation:main", "consolidation", ["market:a", "market:b"]),
     ],
-    routes: [
-      route("route:a:direct", "sort:a", "consolidation:main"),
-      route("route:b:direct", "sort:b", "consolidation:main"),
-    ],
+    routeRestrictions: [],
     stores: ["store:p1", "store:p2", "store:p3"].map((id, index) => ({
       id,
       marketId: id === "store:p3" ? "market:b" : "market:a",
@@ -133,6 +119,7 @@ function planningContext(): CheckoutPlanningContext {
       {
         id: "contract:second", runnerId: "runner:second", leg: "second-mile" as const, channel: "internal" as const, active: true,
         rate: { amountKobo: 100, weightAmount: 1, weightUnitKg: 1, distanceKm: 1 },
+        volumeCapacityCm3: 100_000,
       },
       {
         id: "contract:last", runnerId: "runner:last", leg: "last-mile" as const, channel: "internal" as const, active: true,
@@ -171,6 +158,7 @@ class RepositoryFake {
       this.groups.set(quote.deliveryGroupId, {
         id: quote.deliveryGroupId,
         buyerId: quote.buyerId,
+        marketIds: [quote.marketId],
         consolidationPointId: quote.snapshot.consolidationPoint.id,
         destination: quote.destination,
         serviceDay: quote.serviceDay,
@@ -255,18 +243,26 @@ class Harness {
   }
 
   async quote(body: unknown) {
+    const request = structuredClone(body) as {
+      deliveryGroupId?: string;
+      destination?: { mode?: string; location?: typeof BUYER_LOCATION; sortationPointId?: string };
+    };
+    if (request.destination?.mode === "collection") request.destination.location ??= BUYER_LOCATION;
+    if (request.deliveryGroupId && request.destination) request.destination.sortationPointId ??= "sort:a";
     return this.app.request("/quote", {
       method: "POST",
       headers: { "content-type": "application/json", "x-participant-id": BUYER, "x-participant-role": "buyer" },
-      body: JSON.stringify(body),
+      body: JSON.stringify(request),
     }, { ALLOW_HEADER_AUTH: "true" });
   }
 
   async deliveryOptions(body: unknown) {
+    const request = structuredClone(body) as { location?: typeof BUYER_LOCATION };
+    request.location ??= BUYER_LOCATION;
     return this.app.request("/delivery-options", {
       method: "POST",
       headers: { "content-type": "application/json", "x-participant-id": BUYER, "x-participant-role": "buyer" },
-      body: JSON.stringify(body),
+      body: JSON.stringify(request),
     }, { ALLOW_HEADER_AUTH: "true" });
   }
 
@@ -358,6 +354,7 @@ describe("buyer delivery options", () => {
           deliveryKobo: 4_088,
           totalKobo: 9_088,
           estimateExpiresAt: NOW + 5 * 60_000,
+          etaRange: { earliestAt: NOW + 20 * 60_000, latestAt: NOW + 20 * 60_000 },
         },
         {
           kind: "home",
@@ -365,6 +362,7 @@ describe("buyer delivery options", () => {
           deliveryKobo: 6_293,
           totalKobo: 11_293,
           estimateExpiresAt: NOW + 5 * 60_000,
+          etaRange: { earliestAt: NOW + 30 * 60_000, latestAt: NOW + 30 * 60_000 },
         },
       ],
       unavailableCount: 0,
@@ -437,18 +435,9 @@ describe("replacement paid fulfillment checkout", () => {
 });
 
 
-describe("per-Cart graph checkout", () => {
-  it("joins direct Market A and multi-hop Market B paths without sharing first sortation or exposing paths", async () => {
+describe("derived checkout paths", () => {
+  it("joins direct Market A and converged Market B paths without sharing first sortation or exposing paths", async () => {
     const harness = new Harness();
-    harness.repository.context.routes = [
-      harness.repository.context.routes.find((route) => route.id === "route:a:direct")!,
-      {
-        ...harness.repository.context.routes[0]!,
-        id: "route:b:a",
-        originPointId: "sort:b",
-        destinationPointId: "sort:a",
-      },
-    ];
     harness.carts.set("cart:graph:a", cart("cart:graph:a", "market:a", [product("p1", "runner-pickup", 5_000)]));
     harness.carts.set("cart:graph:b", cart("cart:graph:b", "market:b", [product("p3", "seller-self-submit", 7_000)]));
     const destination = { mode: "collection", collectionPointId: "consolidation:main" };
@@ -479,7 +468,11 @@ describe("per-Cart graph checkout", () => {
     expect(storedA.snapshot.firstMileRoute?.destinationPointId).toBe("sort:a");
     expect(storedB.snapshot.cartPath).toMatchObject({
       pointIds: ["market:b", "sort:b", "sort:a", "consolidation:main"],
-      edgeIds: ["first-mile:market:b:sort:b", "route:b:a", "route:a:direct"],
+      edgeIds: [
+        "first-mile:market:b:sort:b",
+        "derived:sort:b:sort:a",
+        "derived:sort:a:consolidation:main",
+      ],
       firstMileSortationPointId: "sort:b",
       finalConsolidationPointId: "consolidation:main",
     });
@@ -498,65 +491,66 @@ describe("per-Cart graph checkout", () => {
     expect(storedB.snapshot.pricing.charges.secondMileKobo).toBe(
       storedB.snapshot.cartPath.secondMileLegs.reduce((sum, leg) => sum + leg.transportEstimateKobo, 0),
     );
-    expect(storedB.snapshot.cartPath.totalEstimatedCostKobo).toBe(
-      storedB.snapshot.pricing.charges.firstMileKobo + storedB.snapshot.pricing.charges.sortationKobo +
-      storedB.snapshot.pricing.charges.secondMileKobo,
-    );
   });
 
-  it("uses the active Directed Route version without duplicate historical edge ids", async () => {
+  it("generates route ids and versions from the quote without stored route configuration", async () => {
     const harness = new Harness();
-    const active = harness.repository.context.routes.find((route) => route.id === "route:a:direct")!;
-    harness.repository.context.routes = [
-      { ...active, version: 1, active: false },
-      { ...active, version: 2, active: true },
-      harness.repository.context.routes.find((route) => route.id === "route:b:direct")!,
-    ];
-    harness.carts.set("cart:versioned", cart("cart:versioned", "market:a", [product("p1", "runner-pickup", 5_000)]));
+    harness.carts.set("cart:derived", cart("cart:derived", "market:a", [product("p1", "runner-pickup", 5_000)]));
     const response = await harness.quote({
-      cartId: "cart:versioned",
+      cartId: "cart:derived",
       destination: { mode: "collection", collectionPointId: "consolidation:main" },
     });
     expect(response.status).toBe(200);
-    expect(harness.repository.quotes.get("cart:versioned")?.snapshot.cartPath.secondMileLegs[0]).toMatchObject({
-      edgeId: "route:a:direct",
-      edgeVersion: 2,
-      route: { version: 2 },
+    expect(harness.repository.quotes.get("cart:derived")?.snapshot.cartPath.secondMileLegs[0]).toMatchObject({
+      edgeId: "derived:sort:a:consolidation:main",
+      edgeVersion: 1,
+      route: { version: 1 },
     });
   });
 
-  it.each(["missing", "nonoperational-intermediate", "capacity-intermediate", "cycle"] as const)(
+  it.each(["restriction", "nonoperational-intermediate", "capacity-intermediate"] as const)(
     "refuses %s without a static or partial-path quote",
     async (scenario) => {
       const harness = new Harness();
       harness.carts.set("cart:no-path", cart("cart:no-path", "market:b", [product("p3", "seller-self-submit", 7_000)]));
-      const directA = harness.repository.context.routes.find((route) => route.id === "route:a:direct")!;
-      if (scenario === "missing") {
-        harness.repository.context.routes = [];
+      const destination = {
+        mode: "collection" as const,
+        collectionPointId: "consolidation:main",
+        address: "consolidation:main",
+        sortationPointId: "sort:a",
+      };
+      harness.repository.groups.set("group:existing", {
+        id: "group:existing",
+        buyerId: BUYER,
+        marketIds: ["market:a"],
+        consolidationPointId: "consolidation:main",
+        destination,
+        serviceDay: new Date(NOW + 60 * 60_000).toISOString().slice(0, 10),
+        planId: "plan:existing",
+        lockedAt: null,
+      });
+      if (scenario === "restriction") {
+        harness.repository.context.routeRestrictions.push({ originPointId: "sort:b", destinationPointId: "sort:a" });
+      } else if (scenario === "nonoperational-intermediate") {
+        harness.repository.context.points.find((point) => point.id === "sort:a")!.operationalState = "paused";
       } else {
-        harness.repository.context.routes = [{
-          ...directA,
-          id: "route:b:a",
-          originPointId: "sort:b",
-          destinationPointId: "sort:a",
-        }, ...(scenario === "cycle" ? [] : [directA])];
-        if (scenario === "cycle") {
-          harness.repository.context.routes.push({ ...directA, id: "route:a:b", originPointId: "sort:a", destinationPointId: "sort:b" });
-        }
-        if (scenario === "nonoperational-intermediate") {
-          harness.repository.context.points.find((point) => point.id === "sort:a")!.operationalState = "paused";
-        }
-        if (scenario === "capacity-intermediate") harness.repository.context.usedBagsByPoint["sort:a"] = 100;
+        harness.repository.context.usedBagsByPoint["sort:a"] = 100;
       }
 
       const response = await harness.quote({
         cartId: "cart:no-path",
-        destination: { mode: "collection", collectionPointId: "consolidation:main" },
+        destination: { mode: "collection", collectionPointId: "consolidation:main", sortationPointId: "sort:a" },
+        deliveryGroupId: "group:existing",
       });
       const body = await response.json() as { error: string; reasons?: Array<{ code: string; pointId?: string }> };
-      expect(response.status).toBe(422);
-      expect(body.error).toBe("no-feasible-path");
-      if (scenario === "nonoperational-intermediate") expect(body.reasons).toContainEqual({ code: "point-not-operational", pointId: "sort:a" });
+      if (scenario === "nonoperational-intermediate") {
+        expect(response.status).toBe(409);
+        expect(body.error).toBe("sortation-convergence-unavailable");
+      } else {
+        expect(response.status).toBe(422);
+        expect(body.error).toBe("no-feasible-path");
+      }
+      if (scenario === "restriction") expect(body.reasons?.some((reason) => reason.code === "route-restricted")).toBe(true);
       if (scenario === "capacity-intermediate") expect(body.reasons).toContainEqual({ code: "point-over-capacity", pointId: "sort:a" });
       expect(harness.repository.quotes.size).toBe(0);
     },

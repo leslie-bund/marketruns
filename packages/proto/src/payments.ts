@@ -1,5 +1,28 @@
 import { z } from "zod";
 import { KoboSchema, RequestIdSchema, TimestampSchema } from "./primitives.js";
+import { PoolSettlementAccountSchema } from "./capabilities.js";
+
+export const RunRecipientSnapshotSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("pool"),
+    runnerKind: z.literal("internal"),
+    runnerId: z.string().min(1),
+    poolId: z.string().min(1),
+    poolSettlementAccount: PoolSettlementAccountSchema,
+  }),
+  z.object({
+    kind: z.literal("participant"),
+    runnerKind: z.literal("gig"),
+    runnerId: z.string().min(1),
+    payoutAccount: z.object({
+      bankCode: z.string().min(1),
+      accountNumber: z.string().min(1),
+      accountName: z.string().min(1),
+      verifiedAt: TimestampSchema,
+    }),
+  }),
+]);
+export type RunRecipientSnapshot = z.infer<typeof RunRecipientSnapshotSchema>;
 
 /**
  * Payments and KYC speak in captures, holds, releases, and verifications
@@ -75,7 +98,7 @@ export const PaymentDispatchLegSchema = z.object({
 export type PaymentDispatchLeg = z.infer<typeof PaymentDispatchLegSchema>;
 
 /**
- * Edge (RunDO) → payment queue: settlement released, dispatch these legs.
+ * Edge fulfillment outbox → payment queue: dispatch the canonical Settlement legs.
  * `idempotencyKey` is `settlement:<settlementRecordId>` — the settlement
  * already ran, so re-delivery of this message is a replay of the SAME
  * execution request, and the consumer must no-op on it.
@@ -191,7 +214,7 @@ export const PaymentHoldViewSchema = z.object({
 export type PaymentHoldView = z.infer<typeof PaymentHoldViewSchema>;
 
 /**
- * Edge (RunDO) → payment queue: the settlement outcome carries a buyer refund
+ * Edge fulfillment outbox → payment queue: the Settlement outcome carries a buyer refund
  * (buyerRefundKobo > 0, ADR-0008 aborts never refund fully). Execution only —
  * the settlement function already decided the amount; the payments worker
  * refunds against the run's hold. Buyer refunds ride THIS queue, not the

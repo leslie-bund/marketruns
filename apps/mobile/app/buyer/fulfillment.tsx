@@ -1,6 +1,8 @@
 import { useLocalSearchParams } from "expo-router";
+import { useEffect, useState } from "react";
 import { Text } from "react-native";
-import { getBuyerFulfillmentStatus, usePoll } from "../../src/api";
+import { getActiveParticipant, getBuyerFulfillmentStatus, usePoll } from "../../src/api";
+import { readDeliveryGroupContinuation } from "../../src/api/delivery-group-state";
 import { BuyerFulfillmentStatusTimeline, buyerStatusToTimelineEvents } from "../../src/features/logistics";
 import { Button, Card, KeyValue, Page, Section, money, s } from "../../src/ui";
 
@@ -16,7 +18,16 @@ function buyerActionCopy(status: string, mode: "collection" | "home"): string {
 
 export default function BuyerFulfillment() {
   const params = useLocalSearchParams<{ groupId?: string }>();
-  const groupId = typeof params.groupId === "string" ? params.groupId.trim() : "";
+  const [latestGroupId, setLatestGroupId] = useState("");
+  const buyerId = getActiveParticipant()?.id ?? "";
+  useEffect(() => {
+    let active = true;
+    if (buyerId) void readDeliveryGroupContinuation(buyerId).then((continuation) => {
+      if (active) setLatestGroupId(continuation?.deliveryGroupId ?? "");
+    });
+    return () => { active = false; };
+  }, [buyerId]);
+  const groupId = typeof params.groupId === "string" && params.groupId.trim() ? params.groupId.trim() : latestGroupId;
   const status = usePoll(() => groupId ? getBuyerFulfillmentStatus(groupId) : Promise.resolve(null), 10000);
   const current = status.data;
 
@@ -25,7 +36,7 @@ export default function BuyerFulfillment() {
       {!groupId ? (
         <Card>
           <Text style={s.body}>No Delivery Group selected.</Text>
-          <Text style={s.muted}>Open fulfillment from your completed checkout to view its buyer-safe status.</Text>
+          <Text style={s.muted}>Complete checkout to view its buyer-safe status.</Text>
         </Card>
       ) : null}
       {groupId && status.error ? (
@@ -47,6 +58,7 @@ export default function BuyerFulfillment() {
               <Text style={s.body}>{current.destination.address}</Text>
               {current.destination.plusCode ? <KeyValue label="Plus Code" value={current.destination.plusCode} /> : null}
               {current.instructions ? <Text style={s.body}>{current.instructions}</Text> : null}
+              {current.etaRange ? <KeyValue label="Estimated arrival" value={`${new Date(current.etaRange.earliestAt).toLocaleString()} – ${new Date(current.etaRange.latestAt).toLocaleString()}`} /> : null}
               <Text style={s.muted}>Updated {new Date(current.updatedAt).toLocaleString()}</Text>
             </Card>
           </Section>

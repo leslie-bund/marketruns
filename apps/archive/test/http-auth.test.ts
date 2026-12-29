@@ -12,15 +12,11 @@ function env(overrides: Partial<Env> = {}): Env {
 }
 
 describe("archive internal read authentication", () => {
-  it("requires the configured token on reputation and every admin route while health stays public", async () => {
+  it("requires the configured token on participant and admin reads while health stays public", async () => {
     const configured = env({ ARCHIVE_INTERNAL_TOKEN: INTERNAL_TOKEN });
     const protectedPaths = [
-      "/reputation?participant=buyer:1&role=buyer",
-      "/admin/runs",
-      "/admin/disputes",
-      "/admin/settlements",
-      "/admin/ledger",
-      "/admin/ops-health?market=Balogun",
+      "/participant/history?participantId=buyer:1&role=buyer",
+      "/admin/archive-queue",
       "/admin/retained-media",
       "/admin/future-read",
     ];
@@ -43,7 +39,7 @@ describe("archive internal read authentication", () => {
   });
 
   it("fails closed without a token except in the explicit header-auth demo", async () => {
-    const response = await worker.fetch(new Request("http://archive/admin/runs"), env());
+    const response = await worker.fetch(new Request("http://archive/admin/archive-queue"), env());
     expect(response.status).toBe(503);
     expect(await response.json()).toMatchObject({ error: "archive-auth-unconfigured" });
 
@@ -62,7 +58,7 @@ describe("archive internal read authentication", () => {
     expect(configured.status).toBe(401);
 
     const unconfigured = await worker.fetch(
-      new Request("http://archive/reputation", { method: "POST" }),
+      new Request("http://archive/participant/history", { method: "POST" }),
       env(),
     );
     expect(unconfigured.status).toBe(503);

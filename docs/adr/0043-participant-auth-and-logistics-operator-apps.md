@@ -31,13 +31,16 @@ Muster staff authenticate through Better Auth Organizations with organization me
 
 A linked mobile device supplies camera confirmation for challenges and fresh photographs. A desktop browser or BFF session is not a substitute camera-evidence channel. Offline mobile submissions remain pending under ADR-0042 and cannot be confirmed by the Muster BFF while disconnected from the edge.
 
+The Muster dashboard exposes scoped exchange-plan coordination, destination approvals, estimated trip costs, multi-stop manifests, Runner capacity checks, and manual offer publication. It also surfaces Pallet-readiness and Market-close automation and allows authorized staff to pause automation or handle unresolved candidates. Automatic offers and edge validation do not transfer domain authority to the browser or BFF.
+
 ## Existing Ops application
 
 The existing dedicated Ops app remains. It adds:
 
-- a mapped logistics network with Markets, Sortation/Consolidation Points, operational state, Delivery Groups, legs, Pallets, and route geometry;
-- finance views for upfront quotes, automatic weekly runner execution, Second-Mile Runner Worksheets, monthly consolidation volume-days, external sortation invoice/payroll references, and separate Seller Penalties; and
-- monitoring for outbox/queue/cron health, offline-pending evidence, unassigned legs, route-cache failures, nonoperational points with goods, custody exceptions, retention, and auth/security events.
+- a mapped logistics network with Markets, Sortation/Consolidation Points, operational state, Route Restrictions, Delivery Groups, legs, Pallets, and actual/proposed route geometry;
+- versioned, effective-dated Runner contract history with inactivation controls and preserved quote/offer snapshots;
+- finance views for upfront quotes, automatic weekly First/Last-Mile execution, automatic same-day Second-Mile execution, Runner Worksheets and discrepancy review, monthly consolidation volume-days, external sortation invoice/payroll references, and separate Seller Penalties; and
+- monitoring for Pallet readiness, Market-close release, offer/assignment state, outbox/queue/cron health, offline-pending evidence, unassigned trips, route-cache failures, nonoperational points with goods, custody exceptions, retention, and auth/security events.
 
 Ops does not become the Muster point app's organization database or a direct database administration client. Existing money/evidence restrictions continue: triage and finance review are narrow audited transitions, never arbitrary ledger amounts, fabricated custody, client-supplied Settlement legs, or evidence replacement.
 

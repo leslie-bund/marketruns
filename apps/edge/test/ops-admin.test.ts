@@ -1,13 +1,11 @@
 import { SELF, fetchMock } from "cloudflare:test";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { RunStartedSchema } from "@market-runs/proto";
 import type { Env } from "../src/env.js";
 import { createApp } from "../src/app/app.js";
 import { defaultMarketConfig } from "../src/do/schemas.js";
 import {
   acceptProduct,
   bindings,
-  checkout,
   offerProduct,
   postIntent,
   readJson,
@@ -35,38 +33,6 @@ function withOpsToken(token: string): Env {
   }) as Env;
 }
 
-describe("run.started archive emission", () => {
-  it("checkout announces the live run on the archive queue", async () => {
-    const sendSpy = vi.spyOn(bindings.ARCHIVE_QUEUE, "send");
-
-    expect((await postIntent("rs-intent-1", "rs")).status).toBe(200);
-    expect((await offerProduct("rs-product-1", "rs-intent-1", "rs")).status).toBe(200);
-    expect((await acceptProduct("rs-product-1")).status).toBe(200);
-    const accepted = await checkout("cart:rs:buyer:anonymous");
-    expect(accepted.status).toBe(200);
-
-    const started = sendSpy.mock.calls
-      .map(([body]) => RunStartedSchema.safeParse(typeof body === "string" ? JSON.parse(body) : body))
-      .find((parsed) => parsed.success);
-    expect(started?.success).toBe(true);
-    if (started?.success) {
-      expect(started.data).toMatchObject({
-        type: "run.started",
-        runId: "run:cart:rs:buyer:anonymous",
-        market: "rs",
-        status: "assigned",
-        runnerId: "runner:internal",
-        buyerId: "buyer:anonymous",
-        stopCount: 1,
-        // The cart's stores ride the announcement (seller run discovery).
-        storeIds: ["Amina's Fresh Store"],
-      });
-      expect(started.data.startedAt).toBeGreaterThan(0);
-    }
-    sendSpy.mockRestore();
-  });
-});
-
 describe("ops admin archive proxies", () => {
   beforeAll(() => {
     fetchMock.activate();
@@ -76,139 +42,17 @@ describe("ops admin archive proxies", () => {
     fetchMock.deactivate();
   });
 
-  it("503s clearly when the archive does not respond", async () => {
-    // No mock registered for this path: outbound fetch is refused → the same
-    // archive-unavailable contract as an unconfigured OPS_ARCHIVE_URL.
-    const response = await SELF_FETCH("/ops/api/admin/runs", {});
-    expect(response.status).toBe(503);
-    expect((await readJson(response)).error).toBe("archive-unavailable");
-  });
 
-  it("passes query params through and returns validated lists", async () => {
-    const payload = {
-      items: [
-        {
-          kind: "live",
-          runId: "run:cart:rs:buyer:anonymous",
-          market: "rs",
-          status: "assigned",
-          runnerId: "runner:internal",
-          buyerId: "buyer:anonymous",
-          startedAt: 1_700_000_000_000,
-          retiredAt: null,
-          stopCount: 1,
-          storeIds: ["Amina's Fresh Store"],
-        },
-      ],
-      total: 1,
-      limit: 50,
-      offset: 0,
-    };
-    const pool = fetchMock.get("http://localhost:8788");
-    const intercept = pool
-      .intercept({ path: "/admin/runs?market=rs&status=assigned&limit=10&offset=0" })
-      .reply(200, JSON.stringify(payload), { headers: { "content-type": "application/json" } });
 
-    const response = await SELF_FETCH("/ops/api/admin/runs?market=rs&status=assigned&limit=10&offset=0", {});
-    expect(response.status).toBe(200);
-    const body = await readJson(response);
-    expect(body.total).toBe(1);
-    expect((body.items as Array<{ runId: string }>)[0]?.runId).toBe("run:cart:rs:buyer:anonymous");
-    expect(intercept).toBeDefined();
-  });
 
-  it("passes a valid resolved dispute through the archive proxy", async () => {
-    const payload = {
-      items: [
-        {
-          id: "dispute-1",
-          runId: "run:cart:rs:buyer:ada",
-          market: "rs",
-          settlementRecordId: "settlement-1",
-          raisedByParticipantId: "buyer:ada",
-          reason: "Wrong items delivered",
-          evidenceRefs: ["r2://archive/evidence/dispute-1.json"],
-          ambiguous: true,
-          absorbedLossKobo: 500,
-          status: "resolved",
-          createdAt: 1_700_000_000_000,
-          resolvedAt: 1_700_000_060_000,
-        },
-      ],
-      total: 1,
-      limit: 20,
-      offset: 0,
-    };
-    fetchMock
-      .get("http://localhost:8788")
-      .intercept({ path: "/admin/disputes?market=rs&limit=20&offset=0" })
-      .reply(200, JSON.stringify(payload), { headers: { "content-type": "application/json" } });
 
-    const response = await SELF_FETCH("/ops/api/admin/disputes?market=rs&limit=20&offset=0", {});
-    expect(response.status).toBe(200);
-    expect(await readJson(response)).toEqual(payload);
-  });
 
-  it("fails closed with 502 when the archive returns a shape mismatch", async () => {
-    fetchMock
-      .get("http://localhost:8788")
-      .intercept({ path: "/admin/disputes" })
-      .reply(200, JSON.stringify({ items: [{ nope: true }] }), { headers: { "content-type": "application/json" } });
 
-    const response = await SELF_FETCH("/ops/api/admin/disputes", {});
-    expect(response.status).toBe(502);
-    expect((await readJson(response)).error).toBe("bad-archive-response");
-  });
 
-  it("502s on non-JSON and passes upstream refusals through", async () => {
-    fetchMock
-      .get("http://localhost:8788")
-      .intercept({ path: "/admin/ledger" })
-      .reply(200, "not json", { headers: { "content-type": "text/plain" } });
-    const badJson = await SELF_FETCH("/ops/api/admin/ledger", {});
-    expect(badJson.status).toBe(502);
 
-    fetchMock
-      .get("http://localhost:8788")
-      .intercept({ path: "/admin/ops-health" })
-      .reply(400, JSON.stringify({ error: "invalid-query", message: "market query param is required" }), {
-        headers: { "content-type": "application/json" },
-      });
-    const refused = await SELF_FETCH("/ops/api/admin/ops-health", {});
-    expect(refused.status).toBe(400);
-    expect((await readJson(refused)).error).toBe("invalid-query");
-  });
 
-  it("validates ops-health against its proto schema", async () => {
-    const gate = { threshold: 1, pass: true };
-    fetchMock
-      .get("http://localhost:8788")
-      .intercept({ path: "/admin/ops-health?market=rs" })
-      .reply(
-        200,
-        JSON.stringify({
-          market: "rs",
-          consecutiveQualifyingWeeks: 0,
-          completedRuns: 0,
-          disputeRateBps: 0,
-          zeroTouchRateBps: 0,
-          repeatBuyers: 0,
-          gate: {
-            qualifyingWeeks: gate,
-            completedRuns: gate,
-            disputeRateBps: gate,
-            zeroTouchRateBps: gate,
-            repeatBuyers: gate,
-            pass: false,
-          },
-          computedAt: 1_700_000_000_000,
-        }),
-        { headers: { "content-type": "application/json" } },
-      );
-    const response = await SELF_FETCH("/ops/api/admin/ops-health?market=rs", {});
-    expect(response.status).toBe(200);
-    expect((await readJson(response)).market).toBe("rs");
-  });
+
+
 
   it("exposes validated archive queue receipts through the ops proxy", async () => {
     const payload = {

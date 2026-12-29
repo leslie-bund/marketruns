@@ -290,7 +290,7 @@ test("assigned Runner Trips mount evidence-gated custody controls for every targ
 });
 
 test("role screens mount real fulfillment routes and checkout no longer sets up designated receivers", () => {
-  assert.match(read("app/runner/index.tsx"), /\/runner\/trips/);
+  assert.match(read("app/runner/index.tsx"), /export \{ default \} from "\.\/trips"/);
   assert.match(read("app/buyer/index.tsx"), /\/buyer\/fulfillment/);
   assert.match(read("app/seller/negotiations.tsx"), /\/seller\/packaging/);
   assert.match(read("app/runner/trips.tsx"), /usePoll\(\(\) => listRunnerTrips\(\), 10000\)/);

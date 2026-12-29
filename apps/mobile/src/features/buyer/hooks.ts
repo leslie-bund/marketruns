@@ -1,6 +1,14 @@
 import { useEffect, useState } from "react";
 import type { Intent, Product } from "@market-runs/proto";
-import { buyerIdForRun, discoverMyIntents, getCart, getRun, useActiveCartIds, useActiveMarket } from "../../api";
+import {
+  discoverMyIntents,
+  getActiveParticipant,
+  getBuyerFulfillmentStatus,
+  getCart,
+  readDeliveryGroupContinuation,
+  useActiveCartIds,
+  useActiveMarket,
+} from "../../api";
 import { useLiveEvents, usePoll } from "../../api";
 
 /**
@@ -56,23 +64,21 @@ export function useBuyerProducts(intents: Intent[] | null, intervalMs = 5000): {
  * with the edge-issued ids from the device cart state.
  */
 export function useBuyerBadges(): { offers: number; cart: number; track: number } {
-  const { cartId, runId } = useActiveCartIds();
+  const { cartId } = useActiveCartIds();
   const intents = useMyIntents();
   const products = useBuyerProducts(intents.data);
   const cart = usePoll(getCart, 15000);
-  const run = usePoll(() => (runId ? getRun(runId) : Promise.resolve(null)), 15000);
+  const fulfillment = usePoll(async () => {
+    const buyerId = getActiveParticipant()?.id;
+    const continuation = buyerId ? await readDeliveryGroupContinuation(buyerId) : null;
+    return continuation ? getBuyerFulfillmentStatus(continuation.deliveryGroupId) : null;
+  }, 15000);
   useLiveEvents(cartId ? `/carts/${encodeURIComponent(cartId)}` : null, () => cart.refresh(), () => cart.refresh(), cartId ? [`cart:${cartId}`] : undefined);
-  useLiveEvents(runId ? `/runs/${encodeURIComponent(runId)}` : null, () => run.refresh(), () => run.refresh(), runId ? [`run:${runId}`] : undefined);
-  // Freshly recorded ids (accept/checkout just landed) refresh immediately.
   useEffect(() => {
     if (cartId) cart.refresh();
   }, [cartId]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => {
-    if (runId) run.refresh();
-  }, [runId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const cartCount = cart.data && cart.data.status === "open" ? cart.data.products.length : 0;
-  const buyer = run.data ? buyerIdForRun(run.data) : null;
-  const awaitingReceipt = run.data?.handoffs.some((handoff) => handoff.counterparty === buyer && handoff.status === "pending") ?? false;
-  return { offers: products.products.length, cart: cartCount, track: awaitingReceipt ? 1 : 0 };
+  const actionRequired = fulfillment.data?.actionRequired;
+  return { offers: products.products.length, cart: cartCount, track: actionRequired && actionRequired !== "none" ? 1 : 0 };
 }

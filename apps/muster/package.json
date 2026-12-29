@@ -4,13 +4,16 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "predev": "pnpm --filter @market-runs/proto build",
     "dev": "next dev --port 8796",
+    "prebuild": "pnpm --filter @market-runs/proto build",
     "build": "next build",
     "start": "next start --port 8796",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@market-runs/proto": "workspace:*",
     "leaflet": "^1.9.4",
     "next": "16.4.5",
     "react": "19.3.1",

@@ -109,6 +109,7 @@ function contractProjection(row: Row): DispatchContract {
     } } : {}),
     ...(floor && "bagCapacity" in floor && floor.bagCapacity !== undefined ? { bagCapacity: numeric(floor.bagCapacity) } : {}),
     ...(row.weight_capacity_kg !== null ? { weightCapacityKg: numeric(row.weight_capacity_kg) } : {}),
+    ...(row.volume_capacity_cm3 !== null ? { volumeCapacityCm3: numeric(row.volume_capacity_cm3) } : {}),
   };
 }
 
@@ -173,12 +174,14 @@ interface DispatchReadSnapshot {
   openedEventsByTrip: Map<string, Row>;
   latestRevisionsByTrip: Map<string, Row>;
   routeQuotesByRouteId: Map<string, Row>;
+  executionRoutesByTrip: Map<string, LogisticsRoute>;
   pointMarketsById: Map<string, string>;
   policiesByKey: Map<string, Row>;
   contractsByLeg: Map<string, DispatchContract[]>;
   groupsByPlan: Map<string, PlanningGroup[]>;
   firstMileCartByRouteId: Map<string, string>;
   secondMileLoadsById: Map<string, Row>;
+  secondMileLoadIdsByTrip: Map<string, string[]>;
 }
 
 export class PostgresLogisticsAutomationRepository implements LogisticsAutomationRepository {
@@ -613,6 +616,14 @@ export class PostgresLogisticsAutomationRepository implements LogisticsAutomatio
       SELECT t.* FROM fulfillment_trips t
       WHERE t.status IN ('proposed', 'dispatching')
         AND NOT EXISTS (SELECT 1 FROM dispatch_assignments a WHERE a.trip_id = t.id)
+        AND (
+          t.leg <> 'second-mile' OR
+          (t.offer_trigger = 'manual' AND t.status = 'dispatching') OR
+          EXISTS (
+            SELECT 1 FROM second_mile_loads load
+            WHERE load.id = t.second_mile_load_id AND load.ready_at IS NOT NULL AND load.status = 'sealed'
+          )
+        )
       ORDER BY t.created_at, t.id LIMIT 100
     `);
     if (tripRows.length === 0) return [];
@@ -681,9 +692,24 @@ export class PostgresLogisticsAutomationRepository implements LogisticsAutomatio
         OR snapshot->'secondMileRoute'->>'id' = ANY(${textArray(chunk)}::text[])
       ORDER BY created_at
     `));
+    const executionRows = await chunkedRows(executor, tripIds, (chunk) => rows(executor, sql`
+      SELECT trip.id AS trip_id, plan.snapshot FROM fulfillment_trips trip
+      JOIN execution_plans plan ON plan.id = trip.execution_plan_id AND plan.version = trip.execution_plan_version
+      WHERE trip.id = ANY(${textArray(chunk)}::text[])
+    `));
+    const executionRoutesByTrip = new Map<string, LogisticsRoute>();
+    for (const row of executionRows) {
+      if (!row) continue;
+      const snapshot = parseJson(row.snapshot as { route?: unknown } | null | undefined);
+      const route = LogisticsRouteSchema.safeParse(snapshot?.route);
+      if (route.success) executionRoutesByTrip.set(text(row.trip_id), route.data);
+    }
     const missingRouteIdSet = new Set(missingRouteIds);
     const routeQuotesByRouteId = new Map<string, Row>();
-    const pointIds = new Set<string>(routeRows.map((route) => text(route.origin_point_id)));
+    const pointIds = new Set<string>([
+      ...routeRows.map((route) => text(route.origin_point_id)),
+      ...[...executionRoutesByTrip.values()].map((route) => route.originPointId),
+    ]);
     for (const quote of routeQuoteRows) {
       const quoteSnapshot = parseJson(quote.snapshot as Record<string, unknown>);
       for (const candidate of [quoteSnapshot.firstMileRoute, quoteSnapshot.secondMileRoute]) {
@@ -709,6 +735,17 @@ export class PostgresLogisticsAutomationRepository implements LogisticsAutomatio
       .map((trip) => text(trip.route_id)))];
     const secondMileLoadIds = [...new Set(tripRows.filter((trip) => text(trip.leg) === "second-mile" && trip.second_mile_load_id !== null)
       .map((trip) => text(trip.second_mile_load_id)))];
+    const tripPalletRows = await chunkedRows(executor, tripIds, (chunk) => rows(executor, sql`
+      SELECT trip_id, load_id FROM fulfillment_trip_pallets WHERE trip_id = ANY(${textArray(chunk)}::text[])
+      ORDER BY trip_id, sequence, load_id
+    `));
+    const secondMileLoadIdsByTrip = new Map<string, string[]>();
+    for (const row of tripPalletRows) {
+      const tripId = text(row.trip_id);
+      const loadId = text(row.load_id);
+      secondMileLoadIdsByTrip.set(tripId, [...secondMileLoadIdsByTrip.get(tripId) ?? [], loadId]);
+      if (!secondMileLoadIds.includes(loadId)) secondMileLoadIds.push(loadId);
+    }
     const [policyRows, contractRows, firstMileQuoteRows, secondMileLoadRows, groupRows] = await Promise.all([
       chunkedRows(executor, marketIds, (chunk) => rows(executor, sql`
         SELECT * FROM dispatch_policies WHERE market_id = ANY(${textArray(chunk)}::text[])
@@ -729,7 +766,10 @@ export class PostgresLogisticsAutomationRepository implements LogisticsAutomatio
           FROM second_mile_load_carts lc WHERE lc.load_id = l.id), '[]'::jsonb) AS cart_ids,
           COALESCE((SELECT SUM(p.reference_weight_kg * p.bag_count)
             FROM second_mile_load_carts lc JOIN fulfillment_product_packaging p ON p.cart_id = lc.cart_id
-            WHERE lc.load_id = l.id), 0)::float AS reference_weight_kg
+            WHERE lc.load_id = l.id), 0)::float AS reference_weight_kg,
+          COALESCE((SELECT SUM(c.declared_bag_volume_cm3)
+            FROM second_mile_load_carts lc JOIN fulfillment_carts c ON c.cart_id = lc.cart_id
+            WHERE lc.load_id = l.id), 0)::float AS declared_volume_cm3
         FROM second_mile_loads l WHERE l.id = ANY(${textArray(chunk)}::text[])
       `)),
       chunkedRows(executor, planIds, (chunk) => rows(executor, sql`
@@ -781,12 +821,14 @@ export class PostgresLogisticsAutomationRepository implements LogisticsAutomatio
       openedEventsByTrip,
       latestRevisionsByTrip,
       routeQuotesByRouteId,
+      executionRoutesByTrip,
       pointMarketsById,
       policiesByKey,
       contractsByLeg,
       groupsByPlan,
       firstMileCartByRouteId,
       secondMileLoadsById,
+      secondMileLoadIdsByTrip,
     };
   }
 
@@ -814,6 +856,9 @@ export class PostgresLogisticsAutomationRepository implements LogisticsAutomatio
         active: Boolean(routeRow.active),
       });
       marketId = snapshot.pointMarketsById.get(text(routeRow.origin_point_id)) ?? null;
+    } else if (snapshot.executionRoutesByTrip.has(tripId)) {
+      baseRoute = snapshot.executionRoutesByTrip.get(tripId)!;
+      marketId = snapshot.pointMarketsById.get(baseRoute.originPointId) ?? null;
     } else {
       const quote = snapshot.routeQuotesByRouteId.get(text(trip.route_id));
       if (quote) {
@@ -847,17 +892,25 @@ export class PostgresLogisticsAutomationRepository implements LogisticsAutomatio
     if (firstMileCartId && groups.length === 0) throw new Error("First-Mile Trip route-linked Cart is outside its Delivery Groups");
     let secondMileLoad: DispatchTripSnapshot["secondMileLoad"] = null;
     if (text(trip.leg) === "second-mile") {
-      const load = snapshot.secondMileLoadsById.get(text(trip.second_mile_load_id));
-      if (load) secondMileLoad = {
-        id: text(load.id),
-        palletId: text(load.pallet_id),
-        cartIds: parseJson(load.cart_ids as string[]),
-        bagCount: numeric(load.declared_bag_count),
-        weightCapacityKg: load.weight_capacity_kg === null ? null : numeric(load.weight_capacity_kg),
-        declaredVolumeCm3: groups.reduce((sum, group) => sum + group.carts.reduce((inner, cart) => inner + cart.declaredBagVolumeCm3, 0), 0),
-        actualWeightKg: load.actual_weight_kg === null ? null : numeric(load.actual_weight_kg),
-        actualVolumeCm3: load.actual_volume_cm3 === null ? null : numeric(load.actual_volume_cm3),
-        referenceWeightKg: numeric(load.reference_weight_kg),
+      const anchorId = text(trip.second_mile_load_id);
+      const loadIds = [anchorId, ...snapshot.secondMileLoadIdsByTrip.get(tripId) ?? []].filter((id, index, ids) => ids.indexOf(id) === index);
+      const loads = loadIds.flatMap((id) => {
+        const load = snapshot.secondMileLoadsById.get(id);
+        return load ? [load] : [];
+      });
+      const anchor = snapshot.secondMileLoadsById.get(anchorId);
+      if (anchor && loads.length === loadIds.length) secondMileLoad = {
+        id: anchorId,
+        palletId: text(anchor.pallet_id),
+        palletIds: loads.map((load) => text(load.pallet_id)),
+        cartIds: [...new Set(loads.flatMap((load) => parseJson(load.cart_ids as string[])))],
+        bagCount: loads.reduce((sum, load) => sum + numeric(load.declared_bag_count), 0),
+        weightCapacityKg: loads.every((load) => load.weight_capacity_kg !== null) ? Math.max(...loads.map((load) => numeric(load.weight_capacity_kg))) : null,
+        volumeCapacityCm3: loads.every((load) => load.volume_capacity_cm3 !== null) ? Math.max(...loads.map((load) => numeric(load.volume_capacity_cm3))) : null,
+        declaredVolumeCm3: loads.reduce((sum, load) => sum + numeric(load.declared_volume_cm3), 0),
+        actualWeightKg: loads.every((load) => load.actual_weight_kg !== null) ? loads.reduce((sum, load) => sum + numeric(load.actual_weight_kg), 0) : null,
+        actualVolumeCm3: loads.every((load) => load.actual_volume_cm3 !== null) ? loads.reduce((sum, load) => sum + numeric(load.actual_volume_cm3), 0) : null,
+        referenceWeightKg: loads.reduce((sum, load) => sum + numeric(load.reference_weight_kg), 0),
       };
     }
     let lastMilePlan: DispatchTripSnapshot["lastMilePlan"] = null;
@@ -894,6 +947,9 @@ export class PostgresLogisticsAutomationRepository implements LogisticsAutomatio
       leg: text(trip.leg) as DispatchTripSnapshot["leg"],
       status: text(trip.status) as DispatchTripSnapshot["status"],
       marketId,
+      preferredRunnerId: trip.preferred_runner_id === null ? null : text(trip.preferred_runner_id),
+      fixedRunnerPayableKobo: trip.fixed_runner_payable_kobo === null ? null : numeric(trip.fixed_runner_payable_kobo),
+      payableSnapshot: trip.payable_snapshot === null ? null : parseJson(trip.payable_snapshot as Record<string, unknown>),
       route,
       policy: policyRow ? runnerDispatchPolicy({
         marketId: marketId!,

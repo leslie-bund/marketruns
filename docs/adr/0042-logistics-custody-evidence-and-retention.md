@@ -23,6 +23,8 @@ There is **no designated receiver feature**. Final handoff is to the buyer under
 
 Sortation records actual package/cart weighing and sealing as operational evidence linked to the whole Cart. Reference/declared values and actual measurements coexist. Weighing or sealing does not reprice the paid quote under ADR-0041 and does not itself prove the next handoff.
 
+At every stop of a multi-stop Second-Mile Runner Trip, the manifest identifies each whole Cart as unloaded, loaded, or remaining onboard. Unloading and loading require their applicable evidence-gated custody transitions; remaining onboard creates no transfer. A group stop or Pallet event cannot confirm Carts outside its explicit subject scope. Weight and volume are rechecked for the following segment after each exchange.
+
 A nonoperational Sortation or Consolidation Point cannot be selected for a new quote or OSRM candidate. Goods already at the point remain associated with it and retain their custody state. Recovery can append authorized movement/exception events, but closure never fabricates an onward handoff or makes goods disappear.
 
 Admin triage may attach notes, review flags, dispute outcomes, and narrowly authorized correction events with actor/reason audit. It cannot create a confirmation that did not occur, substitute an actor, backdate fresh evidence, rewrite a challenge/photo binding, or convert pending offline evidence into confirmed custody. Human intervention is not an evidence bypass.

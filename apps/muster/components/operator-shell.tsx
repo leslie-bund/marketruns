@@ -10,6 +10,7 @@ const navigation = [
   { href: "/incoming-carts", label: "Incoming carts", icon: "M3 6h18l-2 9H7L3 6Zm4 13h.01M17 19h.01M7 6l1-3h8l1 3" },
   { href: "/custody", label: "Custody", icon: "M8 11V7a4 4 0 0 1 8 0v4M5 11h14v10H5V11Zm7 4v2" },
   { href: "/dispatch", label: "Runner dispatch", icon: "M4 17V7l8-4 8 4v10l-8 4-8-4Zm0-10 8 4 8-4M12 11v10" },
+  { href: "/execution", label: "Execution planning", icon: "M4 18c4-8 6-10 10-8s5 0 6-6M4 18h.01M20 4h.01" },
   { href: "/runs", label: "Trips", icon: "M4 18c4-8 6-10 10-8s5 0 6-6M4 18h.01M20 4h.01" },
   { href: "/loads", label: "Load sealing", icon: "M4 7h16v13H4V7Zm3-3h10v3H7V4Zm1 8h8M8 15h8" },
   { href: "/inventory", label: "Inventory", icon: "M4 7h16v13H4V7Zm3-3h10v3H7V4Zm1 8h8M8 15h8" },

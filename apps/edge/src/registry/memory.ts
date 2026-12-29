@@ -1,21 +1,10 @@
 import {
-  BuyerCollectionSchema,
-  CalibratedScaleSchema,
   GovernanceAuditRecordSchema,
   InternalRunnerApplicationSchema,
   InternalRunnerPoolSchema,
-  MarketMusterPolicySchema,
   MobilityVerificationSchema,
-  MusterAssignmentSchema,
-  MusterEvidenceRecordSchema,
-  MusterPointMeasurementSchema,
-  MusterPointReceiptSchema,
-  MusterPointSchema,
-  MusterPointStaffScopeSchema,
   ParticipantCapabilityHistorySchema,
   ParticipantCapabilitySchema,
-  PlatformDeliveryPayableResolutionSchema,
-  PlatformDeliveryPayableSchema,
   PoolSettlementAccountSchema,
   PRESENCE_TTL_MS,
   ReservedGoodsClearanceSchema,
@@ -25,40 +14,23 @@ import {
   RiderAssociationSchema,
   RunnerPoolMembershipSchema,
   RunnerReferralCodeSchema,
-  ScaleCalibrationRecordSchema,
   SellerReferralAttributionSchema,
   SellerListingSnapshotSchema,
   ShopItemDictionaryEntrySchema,
   ShopItemRecordSchema,
   StoreRevisionSchema,
   TransportVerificationPolicySchema,
-  TripAuctionOfferSchema,
-  TripAuctionSelectionSchema,
-  musterEvidenceDeleteAfter,
-  normalizeShopItemName,
-  tripAuctionOfferExpiry,
-} from "@market-runs/proto";
+  normalizeShopItemName} from "@market-runs/proto";
 import type {
-  BuyerCollection,
   CalibratedScale,
   ConsumerPolicyAcceptance,
   GovernanceAuditRecord,
   InternalRunnerApplication,
   InternalRunnerPool,
-  MarketMusterPolicy,
   MobilityVerification,
-  MusterAssignment,
-  MusterEvidenceRecord,
-  MusterPoint,
-  MusterPointMeasurement,
-  MusterPointReceipt,
-  MusterPointStaffScope,
   Participant,
   ParticipantCapability,
   ParticipantCapabilityHistory,
-  PlatformDeliveryPayable,
-  PlatformDeliveryPayableResolution,
-  PlatformDeliveryPayableView,
   PoolSettlementAccount,
   ReservedGoods,
   ReservedGoodsClearance,
@@ -74,11 +46,8 @@ import type {
   ShopItemRecord,
   Store,
   StoreRevision,
-  TransportVerificationPolicy,
-  TripAuctionOffer,
-  TripAuctionSelection,
-} from "@market-runs/proto";
-import { newRunnerReferralCode, type CoreRegistry, type MarketRecord, type MusterCustodyException, type PresenceRecord } from "./types.js";
+  TransportVerificationPolicy} from "@market-runs/proto";
+import { newRunnerReferralCode, type CoreRegistry, type MarketRecord, type PresenceRecord } from "./types.js";
 
 const SEEDS: MarketRecord[] = [
   { id: "Balogun", name: "Balogun", opensAt: "08:00", closesAt: "18:00", geofence: { center: { latitude: 6.4541, longitude: 3.3947 }, radiusMeters: 750 } },
@@ -112,20 +81,6 @@ interface MemoryState {
   clearances: Map<string, ReservedGoodsClearance>;
   governanceAudit: Map<string, GovernanceAuditRecord>;
   revalidationAlerts: Map<string, RevalidationAlert>;
-  musterPolicies: Map<string, MarketMusterPolicy>;
-  musterPoints: Map<string, MusterPoint>;
-  musterStaff: Map<string, MusterPointStaffScope>;
-  musterReceipts: Map<string, MusterPointReceipt>;
-  buyerCollections: Map<string, BuyerCollection>;
-  scales: Map<string, CalibratedScale>;
-  scaleCalibrations: Map<string, ScaleCalibrationRecord>;
-  measurements: Map<string, MusterPointMeasurement>;
-  musterEvidence: Map<string, MusterEvidenceRecord>;
-  auctionOffers: Map<string, TripAuctionOffer>;
-  auctionSelections: Map<string, TripAuctionSelection>;
-  musterAssignments: Map<string, MusterAssignment>;
-  payables: Map<string, PlatformDeliveryPayable>;
-  payableResolutions: Map<string, PlatformDeliveryPayableResolution>;
 }
 
 const key = Symbol.for("market-runs.core-registry.memory.v1");
@@ -157,20 +112,6 @@ const state: MemoryState = globalRegistry[key] ??= {
   clearances: new Map(),
   governanceAudit: new Map(),
   revalidationAlerts: new Map(),
-  musterPolicies: new Map(),
-  musterPoints: new Map(),
-  musterStaff: new Map(),
-  musterReceipts: new Map(),
-  buyerCollections: new Map(),
-  scales: new Map(),
-  scaleCalibrations: new Map(),
-  measurements: new Map(),
-  musterEvidence: new Map(),
-  auctionOffers: new Map(),
-  auctionSelections: new Map(),
-  musterAssignments: new Map(),
-  payables: new Map(),
-  payableResolutions: new Map(),
 };
 
 // Existing hot-reload global state predates the ADR-0033–0037 maps.
@@ -194,20 +135,6 @@ state.reservedGoodsMappings ??= new Map();
 state.clearances ??= new Map();
 state.governanceAudit ??= new Map();
 state.revalidationAlerts ??= new Map();
-state.musterPolicies ??= new Map();
-state.musterPoints ??= new Map();
-state.musterStaff ??= new Map();
-state.musterReceipts ??= new Map();
-state.buyerCollections ??= new Map();
-state.scales ??= new Map();
-state.scaleCalibrations ??= new Map();
-state.measurements ??= new Map();
-state.musterEvidence ??= new Map();
-state.auctionOffers ??= new Map();
-state.auctionSelections ??= new Map();
-state.musterAssignments ??= new Map();
-state.payables ??= new Map();
-state.payableResolutions ??= new Map();
 
 const runnerKey = (marketId: string, participantId: string) => `${marketId}\u0000${participantId}`;
 const presenceKey = (marketId: string, participantId: string) => `${marketId}\u0000${participantId}`;
@@ -236,11 +163,6 @@ const distanceMeters = (a: { latitude: number; longitude: number }, b: { latitud
   const h = Math.sin(dLat / 2) ** 2 + Math.cos(radians(a.latitude)) * Math.cos(radians(b.latitude)) * Math.sin(dLon / 2) ** 2;
   return 6_371_000 * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
 };
-const samePayableDecision = (left: PlatformDeliveryPayable, right: PlatformDeliveryPayable) =>
-  left.id === right.id && left.settlementRecordId === right.settlementRecordId && left.runId === right.runId &&
-  left.runnerId === right.runnerId && left.runnerKind === right.runnerKind && left.poolId === right.poolId &&
-  left.amountKobo === right.amountKobo && left.createdAt === right.createdAt && sameJson(left.recipient, right.recipient);
-
 function hydrateStore(store: Store): Store {
   const records = [...state.shopItems.values()].filter((item) => item.storeId === store.id).sort(byCreated).map(clone);
   const pendingRevision = [...state.storeRevisions.values()]
@@ -250,18 +172,13 @@ function hydrateStore(store: Store): Store {
     ...store,
     shopItems: records.filter((item) => item.active).map((item) => item.name),
     shopItemRecords: records,
-    ...(pendingRevision ? { pendingRevision: clone(pendingRevision) } : {}),
-  });
+    ...(pendingRevision ? { pendingRevision: clone(pendingRevision) } : {})});
 }
 
 function syncStoreProjection(storeId: string): void {
   const store = state.stores.get(storeId);
   if (!store) return;
   store.shopItems = [...state.shopItems.values()].filter((item) => item.storeId === storeId && item.active).map((item) => item.name).sort();
-}
-
-function payableView(payable: PlatformDeliveryPayable): PlatformDeliveryPayableView {
-  return clone({ ...payable, resolution: state.payableResolutions.get(payable.id) ?? null });
 }
 
 /** Explicit dev/test adapter. It is never selected in the deployed default posture. */
@@ -273,8 +190,7 @@ export class MemoryCoreRegistry implements CoreRegistry {
         [...state.presence.values()]
           .filter((entry) => entry.marketId === market.id && now - entry.lastSeenAt <= PRESENCE_TTL_MS && now - entry.location.observedAt <= 60_000)
           .map((entry) => entry.participantId),
-      ).size,
-    }));
+      ).size}));
   }
 
   async upsertMarket(market: MarketRecord) { state.markets.set(market.id, clone(market)); }
@@ -337,8 +253,7 @@ export class MemoryCoreRegistry implements CoreRegistry {
     const existing = state.sellerListings.get(value.id);
     state.sellerListings.set(value.id, clone({
       ...value,
-      activeProductId: existing?.activeProductId ?? value.activeProductId ?? null,
-    }));
+      activeProductId: existing?.activeProductId ?? value.activeProductId ?? null}));
   }
   async sellerListing(listingId: string) {
     const value = state.sellerListings.get(listingId);
@@ -549,195 +464,6 @@ export class MemoryCoreRegistry implements CoreRegistry {
   async listGovernanceAudit(entityType: string, entityId: string) { return [...state.governanceAudit.values()].filter((value) => value.entityType === entityType && value.entityId === entityId).sort((a, b) => a.occurredAt - b.occurredAt).map(clone); }
   async saveRevalidationAlert(alert: RevalidationAlert) { const value = RevalidationAlertSchema.parse(alert); state.revalidationAlerts.set(value.id, clone(value)); }
   async listRevalidationAlerts(subjectId: string) { return [...state.revalidationAlerts.values()].filter((value) => value.subjectId === subjectId).sort((a, b) => a.occurredAt - b.occurredAt).map(clone); }
-
-  async saveMarketMusterPolicy(policy: MarketMusterPolicy) {
-    const value = MarketMusterPolicySchema.parse(policy);
-    if (!state.markets.has(value.marketId)) throw new Error("Muster policy requires a Market");
-    state.musterPolicies.set(value.marketId, clone(value));
-  }
-  async marketMusterPolicy(marketId: string) { const value = state.musterPolicies.get(marketId); return value ? clone(value) : null; }
-  async saveMusterPoint(point: MusterPoint) {
-    const value = MusterPointSchema.parse(point);
-    const market = state.markets.get(value.marketId);
-    if (!market?.geofence) throw new Error("Muster Point requires a configured Market geofence");
-    if (distanceMeters(market.geofence.center, value.location) > market.geofence.radiusMeters) throw new Error("Muster Point must be inside its Market geofence");
-    state.musterPoints.set(value.id, clone(value));
-  }
-  async musterPoint(id: string) { const value = state.musterPoints.get(id); return value ? clone(value) : null; }
-  async listMusterPoints(marketId?: string) { return [...state.musterPoints.values()].filter((value) => !marketId || value.marketId === marketId).sort(byCreated).map(clone); }
-  async saveMusterPointStaffScope(scope: MusterPointStaffScope) { const value = MusterPointStaffScopeSchema.parse(scope); if (!state.musterPoints.has(value.pointId)) throw new Error("staff scope requires a Muster Point"); state.musterStaff.set(value.id, clone(value)); }
-  async listMusterPointStaff(pointId: string) { return [...state.musterStaff.values()].filter((value) => value.pointId === pointId).sort(byCreated).map(clone); }
-  async saveMusterPointReceipt(receipt: MusterPointReceipt) {
-    const value = MusterPointReceiptSchema.parse(receipt);
-    if (![...state.musterStaff.values()].some((scope) => scope.pointId === value.pointId && scope.operatorId === value.receivedByOperatorId && scope.active)) throw new Error("receipt requires active point-scoped staff");
-    const existing = state.musterReceipts.get(value.runId);
-    if (existing && !sameJson(existing, value)) throw new Error("Muster Point Receipt is write-once");
-    state.musterReceipts.set(value.runId, clone(value));
-  }
-  async musterPointReceipt(runId: string) { const value = state.musterReceipts.get(runId); return value ? clone(value) : null; }
-  async saveBuyerCollection(collection: BuyerCollection) {
-    const value = BuyerCollectionSchema.parse(collection);
-    const receipt = state.musterReceipts.get(value.runId);
-    if (!receipt || receipt.pointId !== value.pointId || value.collectedAt < receipt.receivedAt) throw new Error("Buyer Collection requires the Run's prior Muster Point Receipt");
-    if (![...state.musterStaff.values()].some((scope) => scope.pointId === value.pointId && scope.operatorId === value.confirmedByOperatorId && scope.active)) throw new Error("collection requires active point-scoped staff");
-    const existing = state.buyerCollections.get(value.runId);
-    if (existing && !sameJson(existing, value)) throw new Error("Buyer Collection is write-once");
-    state.buyerCollections.set(value.runId, clone(value));
-  }
-  async buyerCollection(runId: string) { const value = state.buyerCollections.get(runId); return value ? clone(value) : null; }
-
-  async saveMusterCustodyException(input: MusterCustodyException) {
-    if (!input.adminId || input.reason.trim().length === 0 || input.reason.length > 2000 || input.reason !== input.reason.trim()) {
-      throw new Error("Muster custody exception requires an admin and a trimmed reason");
-    }
-    const receipt = input.event === "receipt" ? MusterPointReceiptSchema.parse(input.receipt) : null;
-    const collection = input.event === "collection" ? BuyerCollectionSchema.parse(input.collection) : null;
-    const record = receipt ?? collection!;
-    const operatorId = receipt?.receivedByOperatorId ?? collection?.confirmedByOperatorId;
-    const occurredAt = receipt?.receivedAt ?? collection?.collectedAt;
-    if (operatorId !== input.adminId || occurredAt !== input.occurredAt) {
-      throw new Error("Muster custody exception admin and time must match its custody record");
-    }
-    if (!state.musterPoints.has(record.pointId)) throw new Error("Muster custody exception requires its durable Muster Point");
-    if (collection) {
-      const prior = state.musterReceipts.get(collection.runId);
-      if (!prior || prior.pointId !== collection.pointId || collection.collectedAt < prior.receivedAt) {
-        throw new Error("Buyer Collection exception requires the Run's prior Muster Point Receipt");
-      }
-    }
-    const evidence = MusterEvidenceRecordSchema.parse({
-      id: `muster-${input.event}:${record.runId}`,
-      runId: record.runId,
-      kind: input.event,
-      captureRef: record.photoCaptureRef,
-      capturedAt: input.occurredAt,
-      receiptAt: receipt?.receivedAt ?? state.musterReceipts.get(record.runId)!.receivedAt,
-      deleteAfter: musterEvidenceDeleteAfter(receipt?.receivedAt ?? state.musterReceipts.get(record.runId)!.receivedAt),
-      status: "retained",
-    });
-    const audit = GovernanceAuditRecordSchema.parse({
-      id: `muster-custody-exception:${input.event}:${record.runId}`,
-      actorId: input.adminId,
-      entityType: "muster-point",
-      entityId: record.pointId,
-      action: "muster-custody-exception",
-      evidenceRefs: [record.photoCaptureRef],
-      metadata: { runId: record.runId, event: input.event, reason: input.reason },
-      occurredAt: input.occurredAt,
-    });
-    const existing = receipt ? state.musterReceipts.get(record.runId) : state.buyerCollections.get(record.runId);
-    const existingEvidence = state.musterEvidence.get(evidence.id);
-    const existingAudit = state.governanceAudit.get(audit.id);
-    if (existing || existingEvidence || existingAudit) {
-      if (existing && sameJson(existing, record) && existingEvidence && sameJson(existingEvidence, evidence) && existingAudit && sameJson(existingAudit, audit)) return;
-      throw new Error(`${receipt ? "Muster Point Receipt" : "Buyer Collection"} custody exception is write-once`);
-    }
-    const siblings = receipt ? [...state.musterReceipts.values()] : [...state.buyerCollections.values()];
-    if (siblings.some((entry) => entry.challengeId === record.challengeId || entry.photoCaptureRef === record.photoCaptureRef) ||
-        [...state.musterEvidence.values()].some((entry) => entry.captureRef === evidence.captureRef)) {
-      throw new Error("Muster custody exception challenge and evidence are write-once");
-    }
-    if (receipt) state.musterReceipts.set(receipt.runId, clone(receipt));
-    else state.buyerCollections.set(collection!.runId, clone(collection!));
-    state.musterEvidence.set(evidence.id, clone(evidence));
-    state.governanceAudit.set(audit.id, clone(audit));
-  }
-
-  async saveCalibratedScale(scale: CalibratedScale) { const value = CalibratedScaleSchema.parse(scale); if (!state.musterPoints.has(value.pointId)) throw new Error("scale requires a Muster Point"); state.scales.set(value.id, clone(value)); }
-  async calibratedScale(id: string) { const value = state.scales.get(id); return value ? clone(value) : null; }
-  async appendScaleCalibration(record: ScaleCalibrationRecord) {
-    const value = ScaleCalibrationRecordSchema.parse(record);
-    if (!state.scales.has(value.scaleId)) throw new Error("calibration requires a scale");
-    if (state.scaleCalibrations.has(value.id) && !sameJson(state.scaleCalibrations.get(value.id), value)) throw new Error("scale calibration is append-only");
-    state.scaleCalibrations.set(value.id, clone(value));
-  }
-  async listScaleCalibrations(scaleId: string) { return [...state.scaleCalibrations.values()].filter((value) => value.scaleId === scaleId).sort((a, b) => a.calibratedAt - b.calibratedAt).map(clone); }
-  async saveMusterPointMeasurement(measurement: MusterPointMeasurement) {
-    const value = MusterPointMeasurementSchema.parse(measurement);
-    const receipt = state.musterReceipts.get(value.runId);
-    const scale = state.scales.get(value.scaleId);
-    if (!receipt || receipt.pointId !== value.pointId || value.measuredAt < receipt.receivedAt) throw new Error("measurement requires the Run's prior receipt");
-    if (!scale || !scale.active || scale.pointId !== value.pointId || value.measuredAt > scale.calibrationDueAt) throw new Error("measurement requires a currently calibrated point scale");
-    state.measurements.set(value.id, clone(value));
-  }
-  async listMusterPointMeasurements(runId: string) { return [...state.measurements.values()].filter((value) => value.runId === runId).sort((a, b) => a.measuredAt - b.measuredAt).map(clone); }
-  async saveMusterEvidence(evidence: MusterEvidenceRecord) {
-    const value = MusterEvidenceRecordSchema.parse(evidence);
-    const receipt = state.musterReceipts.get(value.runId);
-    if (!receipt || receipt.receivedAt !== value.receiptAt) throw new Error("Muster evidence must bind to the Run's receipt retention clock");
-    const existing = state.musterEvidence.get(value.id);
-    if (existing && (existing.runId !== value.runId || existing.kind !== value.kind || existing.captureRef !== value.captureRef || existing.capturedAt !== value.capturedAt || existing.receiptAt !== value.receiptAt || existing.deleteAfter !== value.deleteAfter)) throw new Error("Muster evidence identity and retention are write-once");
-    state.musterEvidence.set(value.id, clone(value));
-  }
-  async listMusterEvidence(runId: string) { return [...state.musterEvidence.values()].filter((value) => value.runId === runId).sort((a, b) => a.capturedAt - b.capturedAt).map(clone); }
-
-  async saveTripAuctionOffer(offer: TripAuctionOffer, runAuctionExpiresAt: number) {
-    const value = TripAuctionOfferSchema.parse(offer);
-    if (value.status !== "open") throw new Error("new auction offers must be open");
-    if (value.expiresAt !== tripAuctionOfferExpiry(value.createdAt, runAuctionExpiresAt)) throw new Error("offer expiry must be two minutes after creation capped at Run auction expiry");
-    const open = [...state.auctionOffers.values()].find((existing) => existing.runId === value.runId && existing.runnerId === value.runnerId && existing.status === "open" && existing.id !== value.id);
-    if (open) throw new Error("Runner already has a binding open offer for this Run");
-    const existing = state.auctionOffers.get(value.id);
-    if (existing && !sameJson(existing, value)) throw new Error("auction offers are not replaceable");
-    state.auctionOffers.set(value.id, clone(value));
-  }
-  async tripAuctionOffer(id: string) { const value = state.auctionOffers.get(id); return value ? clone(value) : null; }
-  async listTripAuctionOffers(runId: string) { return [...state.auctionOffers.values()].filter((value) => value.runId === runId).sort(byCreated).map(clone); }
-  async saveTripAuctionSelection(selection: TripAuctionSelection) {
-    const value = TripAuctionSelectionSchema.parse(selection);
-    const offer = state.auctionOffers.get(value.offerId);
-    if (!offer || offer.runId !== value.runId || offer.runnerId !== value.runnerId || offer.deliveryPriceKobo !== value.deliveryPriceKobo || offer.status !== "open") throw new Error("selection requires the matching open offer");
-    if (value.selectedAt > offer.expiresAt) throw new Error("expired offers cannot be selected");
-    if (value.funding.requiredTopUpKobo > 0) throw new Error("higher-priced selection requires top-up before assignment");
-    if (state.auctionSelections.has(value.runId)) throw new Error("Run already has an auction selection");
-    state.auctionSelections.set(value.runId, clone(value));
-    state.auctionOffers.set(offer.id, { ...offer, status: "selected", selectedAt: value.selectedAt });
-  }
-  async tripAuctionSelection(runId: string) { const value = state.auctionSelections.get(runId); return value ? clone(value) : null; }
-  async saveMusterAssignment(assignment: MusterAssignment) {
-    const value = MusterAssignmentSchema.parse(assignment);
-    const existing = state.musterAssignments.get(value.runId);
-    if (existing) {
-      if (!sameJson(existing, value)) throw new Error("Muster assignment is first valid acceptance and write-once");
-      return;
-    }
-    if (value.runnerKind === "internal") {
-      const pool = value.poolId ? state.pools.get(value.poolId) : undefined;
-      const membership = value.poolId ? state.memberships.get(membershipKey(value.poolId, value.runnerId)) : undefined;
-      if (!pool?.active || !membership?.active || pool.id !== membership.poolId || pool.marketId !== value.marketId || membership.marketId !== value.marketId) throw new Error("Internal Muster assignment requires active pool membership");
-      if (value.recipient.kind !== "pool" || value.recipient.poolId !== value.poolId || !(await this.currentPoolSettlementAccount(value.poolId!))) throw new Error("Internal Muster assignment requires a current Pool Settlement Account snapshot");
-    } else {
-      if (value.recipient.kind !== "participant" || value.poolId != null) throw new Error("Gig Muster assignment requires a personal recipient and no pool");
-      if (state.musterPolicies.get(value.marketId)?.gigRunnersEligible !== true) throw new Error("Gig Muster Point eligibility is disabled for this Market");
-    }
-    state.musterAssignments.set(value.runId, clone(value));
-  }
-  async musterAssignment(runId: string) { const value = state.musterAssignments.get(runId); return value ? clone(value) : null; }
-
-  async savePlatformDeliveryPayable(payable: PlatformDeliveryPayable) {
-    const value = PlatformDeliveryPayableSchema.parse(payable);
-    if (value.status !== "unpaid") throw new Error("new Platform Delivery Payables must be unpaid");
-    const existing = state.payables.get(value.id);
-    if (existing && (!samePayableDecision(existing, value) || (existing.status === "resolved" && !state.payableResolutions.has(existing.id)))) throw new Error("Platform Delivery Payable is write-once");
-    if (!existing) state.payables.set(value.id, clone(value));
-  }
-  async platformDeliveryPayable(id: string) { const value = state.payables.get(id); return value ? payableView(value) : null; }
-  async listPlatformDeliveryPayables(runId?: string) { return [...state.payables.values()].filter((value) => !runId || value.runId === runId).sort(byCreated).map(payableView); }
-  async resolvePlatformDeliveryPayable(resolution: PlatformDeliveryPayableResolution) {
-    const value = PlatformDeliveryPayableResolutionSchema.parse(resolution);
-    const payable = state.payables.get(value.payableId);
-    if (!payable) throw new Error("Platform Delivery Payable not found");
-    const existing = state.payableResolutions.get(value.payableId);
-    if (existing) {
-      if (!sameJson(existing, value)) throw new Error("Platform Delivery Payable resolution is write-once");
-      return payableView(payable);
-    }
-    if ([...state.payableResolutions.values()].some((entry) => entry.externalReference === value.externalReference)) throw new Error("external payment reference already resolved another payable");
-    state.payableResolutions.set(value.payableId, clone(value));
-    state.payables.set(payable.id, { ...payable, status: "resolved", updatedAt: value.resolvedAt });
-    return payableView(state.payables.get(payable.id)!);
-  }
-  async platformDeliveryPayableResolution(payableId: string) { const value = state.payableResolutions.get(payableId); return value ? clone(value) : null; }
 }
 
 function capabilitiesArray(participant: Participant): ParticipantCapability[] {

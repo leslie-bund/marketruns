@@ -1,17 +1,10 @@
 import type {
-  BuyerCollection,
   CalibratedScale,
   MobilityVerification,
-  MusterAssignment,
-  MusterPointMeasurement,
-  MusterPointReceipt,
   ParticipantCapability,
-  PlatformDeliveryPayable,
   ReservedGoodsClearance,
   RevalidationAlert,
   RevalidationAlertThreshold,
-  TripAuctionOffer,
-  TripAuctionSelection,
 } from "@market-runs/proto";
 import type { NotificationDraft } from "./drafts.js";
 import { deliverNotifications } from "./consumer.js";
@@ -29,18 +22,11 @@ const REVALIDATION_THRESHOLDS: Array<{ threshold: RevalidationAlertThreshold; of
 
 export interface NotificationScheduleSnapshot {
   operatorIds: string[];
-  offers: Array<{ offer: TripAuctionOffer; buyerId: string }>;
-  selections: TripAuctionSelection[];
-  assignments: Array<{ assignment: MusterAssignment; buyerId: string }>;
-  receipts: Array<{ receipt: MusterPointReceipt; buyerId: string; runnerId: string }>;
-  collections: Array<{ collection: BuyerCollection; buyerId: string; runnerId: string }>;
-  measurements: Array<{ measurement: MusterPointMeasurement; buyerId: string; runnerId: string }>;
   mobilityVerifications: MobilityVerification[];
   reservedGoodsClearances: ReservedGoodsClearance[];
   scales: CalibratedScale[];
   scaleRecipientIds: Record<string, string[]>;
   sellerSuspensions: ParticipantCapability[];
-  payables: PlatformDeliveryPayable[];
 }
 
 export interface NotificationScheduleSource {
@@ -97,39 +83,6 @@ export function scheduledNotificationDrafts(snapshot: NotificationScheduleSnapsh
   const drafts: NotificationDraft[] = [];
   const revalidationAlerts: RevalidationAlert[] = [];
 
-  for (const { offer, buyerId } of snapshot.offers) {
-    const offered: OperationalNotificationEvent = { type: "trip-auction.offer-recorded", buyerId, offer };
-    mapScheduled(drafts, offered, offer.id, offer.createdAt);
-    if (offer.status !== "selected" && (offer.status === "expired" || offer.expiresAt <= now)) {
-      const expired: OperationalNotificationEvent = { type: "trip-auction.offer-expired", buyerId, offer: { ...offer, status: "expired" } };
-      mapScheduled(drafts, expired, offer.id, offer.expiresAt);
-    }
-  }
-  for (const selection of snapshot.selections) {
-    mapScheduled(drafts, { type: "trip-auction.selection-recorded", selection }, selection.runId, selection.selectedAt);
-  }
-  for (const { assignment, buyerId } of snapshot.assignments) {
-    mapScheduled(drafts, { type: "muster.assignment-recorded", buyerId, assignment }, assignment.runId, assignment.acceptedAt);
-  }
-
-  const collectedRunIds = new Set(snapshot.collections.map(({ collection }) => collection.runId));
-  for (const { receipt, buyerId, runnerId } of snapshot.receipts) {
-    mapScheduled(drafts, { type: "muster.receipt-recorded", buyerId, runnerId, receipt }, receipt.runId, receipt.receivedAt);
-    mapScheduled(drafts, { type: "muster.collection-ready", buyerId, receipt }, receipt.runId, receipt.receivedAt);
-    if (!collectedRunIds.has(receipt.runId) && now >= receipt.receivedAt + DAY_MS) {
-      mapScheduled(drafts, { type: "muster.collection-reminder", buyerId, receipt }, receipt.runId, receipt.receivedAt + DAY_MS);
-    }
-    if (!collectedRunIds.has(receipt.runId) && now >= receipt.receivedAt + 3 * DAY_MS) {
-      mapScheduled(drafts, { type: "muster.collection-escalation", receipt, opsRecipientIds: snapshot.operatorIds }, receipt.runId, receipt.receivedAt + 3 * DAY_MS);
-    }
-  }
-  for (const { collection, buyerId, runnerId } of snapshot.collections) {
-    mapScheduled(drafts, { type: "muster.collection-recorded", buyerId, runnerId, collection }, collection.runId, collection.collectedAt);
-  }
-  for (const { measurement, buyerId, runnerId } of snapshot.measurements) {
-    mapScheduled(drafts, { type: "muster.measurement-recorded", buyerId, runnerId, measurement }, measurement.id, measurement.measuredAt);
-  }
-
   for (const verification of snapshot.mobilityVerifications) {
     if (verification.revalidationDueAt != null && ["approved", "expired"].includes(verification.status)) {
       revalidationPlan(drafts, revalidationAlerts, now, "mobility-verification", verification.participantId, verification.revalidationDueAt, [verification.participantId, ...snapshot.operatorIds], verification.participantId);
@@ -149,9 +102,6 @@ export function scheduledNotificationDrafts(snapshot: NotificationScheduleSnapsh
     if (capability.capability === "seller" && capability.suspendedAt != null) {
       mapScheduled(drafts, { type: "participant-capability.suspended", capability, opsRecipientIds: snapshot.operatorIds }, `${capability.participantId}:${capability.suspendedAt}`, capability.suspendedAt);
     }
-  }
-  for (const payable of snapshot.payables) {
-    mapScheduled(drafts, { type: "platform-delivery-payable.attention", payable, opsRecipientIds: snapshot.operatorIds }, `${payable.id}:${payable.status}:${payable.updatedAt}`, payable.updatedAt);
   }
 
   return { drafts, revalidationAlerts };

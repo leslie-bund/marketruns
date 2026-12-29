@@ -30,6 +30,7 @@ function configurationFor(contract: RunnerContractRecord): RunnerContractConfigu
 }
 
 type EditorState = { contract: RunnerContractConfiguration | null; duplicate: boolean; key: string };
+const contractKey = (contract: RunnerContractRecord): string => `${contract.id}:${contract.version ?? 1}`;
 
 export default function RunnerContractsPage() {
   const user = useOpsUser();
@@ -79,8 +80,8 @@ export default function RunnerContractsPage() {
         ...runnerPools(contract.runnerId),
       ], query);
   });
-  const selectedId = filtered.some((contract) => contract.id === selectedIdState) ? selectedIdState : filtered[0]?.id ?? "";
-  const selected = filtered.find((contract) => contract.id === selectedId) ?? null;
+  const selectedId = filtered.some((contract) => contractKey(contract) === selectedIdState) ? selectedIdState : filtered[0] ? contractKey(filtered[0]) : "";
+  const selected = filtered.find((contract) => contractKey(contract) === selectedId) ?? null;
   const activeCount = items.filter((contract) => runnerContractStatus(contract, now) === "active").length;
 
   const alignmentGroups = new Map<string, { label: string; terms: Set<string> }>();
@@ -108,7 +109,7 @@ export default function RunnerContractsPage() {
       setEditor({
         contract: contract ? configurationFor(contract) : null,
         duplicate,
-        key: contract ? `${contract.id}:${duplicate ? "duplicate" : "edit"}` : "create",
+        key: contract ? `${contractKey(contract)}:${duplicate ? "duplicate" : "edit"}` : "create",
       });
     } catch (reason) {
       setActionError(reason instanceof Error ? reason.message : "The contract editor could not be opened.");
@@ -121,7 +122,7 @@ export default function RunnerContractsPage() {
       const saved = updating
         ? await updateRunnerContractConfiguration(value.id, value)
         : await saveRunnerContractConfiguration(value);
-      setSelectedId(saved.id);
+      setSelectedId(contractKey(saved));
       setEditor(null);
       setActionError("");
       setNotice(`${saved.id} ${updating ? "updated" : editor.duplicate ? "duplicated" : "created"}.`);
@@ -178,8 +179,8 @@ export default function RunnerContractsPage() {
         {contracts.error && <ErrorState title="Runner Contracts unavailable" error={contracts.error} onRetry={contracts.refresh} />}
         {!contracts.loading && !contracts.error && filtered.length === 0 && <EmptyState title="No Runner Contracts found" icon={<ClipboardList size={24} />} />}
         {filtered.length > 0 && <div className="table-scroll"><table className="data-table"><thead><tr><th>Runner</th><th>Leg</th><th>Channel</th><th>Market</th><th>Commercial terms</th><th>Effective</th><th>Status</th></tr></thead><tbody>
-          {filtered.map((contract) => <tr key={contract.id} className={selectedId === contract.id ? "selected" : ""}>
-            <td><button className="record-link" type="button" onClick={() => setSelectedId(contract.id)}>{contract.runnerId}</button><span className="cell-subtitle">{contract.id}</span></td>
+          {filtered.map((contract) => <tr key={contractKey(contract)} className={selectedId === contractKey(contract) ? "selected" : ""}>
+            <td><button className="record-link" type="button" onClick={() => setSelectedId(contractKey(contract))}>{contract.runnerId}</button><span className="cell-subtitle">{contract.id} · v{contract.version ?? 1}</span></td>
             <td>{titleCase(contract.leg)}</td>
             <td>{titleCase(contract.channel)}</td>
             <td>{runnerMarkets(contract.runnerId).join(", ") || "—"}</td>
@@ -199,6 +200,8 @@ export default function RunnerContractsPage() {
             <DetailRow label="Commercial terms" wide>{commercialTerms(selected)}</DetailRow>
             {selected.leg === "second-mile" && <DetailRow label="Normalized rate">{money(normalizedSecondMileRate(selected))} / kg-km</DetailRow>}
             {selected.leg === "second-mile" && <DetailRow label="Maximum actual load weight">{selected.weightCapacityKg ?? "—"} kg</DetailRow>}
+            {selected.leg === "second-mile" && <DetailRow label="Maximum actual load volume">{selected.volumeCapacityCm3 ?? "—"} cm³</DetailRow>}
+            <DetailRow label="Contract version">v{selected.version ?? 1}</DetailRow>
             <DetailRow label="Markets">{runnerMarkets(selected.runnerId).join(", ") || "—"}</DetailRow>
             <DetailRow label="Runner Pools">{runnerPools(selected.runnerId).join(", ") || "—"}</DetailRow>
             <DetailRow label="Effective from">{dateTime(selected.effectiveFrom)}</DetailRow>
@@ -231,7 +234,7 @@ export default function RunnerContractsPage() {
     {retiring && <ConfirmDialog
       destructive
       title={`Retire ${retiring.id}?`}
-      description="Retirement removes this contract from future eligibility. Pending quotes and open Runner Offers that depend on it can become unavailable; historical snapshots remain durable."
+      description="Retirement excludes this contract from future estimates and offers. Existing quotes, published offers, accepted trips, and historical snapshots retain their original terms."
       confirmLabel="Retire contract"
       onClose={() => setRetiring(null)}
       onConfirm={async () => {

@@ -55,7 +55,7 @@ export interface FulfillmentSettlementAuthorization {
   runId: string;
   assignmentId: string;
   market: string;
-  leg: "first-mile" | "last-mile";
+  leg: "first-mile" | "second-mile" | "last-mile";
   runnerId: string;
   runnerChannel: "internal" | "gig";
   recipientKind: "pool" | "participant";
@@ -385,7 +385,7 @@ export class DrizzleFulfillmentSettlementStore implements FulfillmentSettlementS
       runId: String(row.trip_id),
       assignmentId: String(row.assignment_id),
       market: String(row.market_id),
-      leg: z.enum(["first-mile", "last-mile"]).parse(row.leg),
+      leg: z.enum(["first-mile", "second-mile", "last-mile"]).parse(row.leg),
       runnerId: String(row.runner_id),
       runnerChannel: z.enum(["internal", "gig"]).parse(row.runner_channel),
       recipientKind: z.enum(["pool", "participant"]).parse(row.recipient_kind),

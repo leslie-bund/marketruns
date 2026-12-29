@@ -28,6 +28,7 @@ async function rows(query) {
 
 async function cleanup() {
   const client = resources.client;
+  await client`DELETE FROM manual_payout_worksheets WHERE trip_id = ${trip}`;
   await client`DELETE FROM dispatch_assignments WHERE trip_id = ${trip}`;
   await client`DELETE FROM dispatch_offers WHERE trip_id = ${trip}`;
   await client`DELETE FROM fulfillment_outbox WHERE aggregate_id = ${trip}`;
@@ -102,7 +103,7 @@ async function insertContract(id, leg, fee, effectiveFrom, active = true) {
   if (leg === "first-mile") {
     await client`INSERT INTO runner_contracts (id,runner_id,leg,channel,active,fixed_consignment_fee_kobo,effective_from,created_at) VALUES (${id},${runner},${leg},'internal',${active},${fee},${iso(effectiveFrom)},${iso(NOW-10000)})`;
   } else if (leg === "second-mile") {
-    await client`INSERT INTO runner_contracts (id,runner_id,leg,channel,active,rate_amount_kobo,rate_weight_amount,rate_weight_unit_kg,rate_distance_km,weight_capacity_kg,effective_from,created_at) VALUES (${id},${runner},${leg},'internal',${active},${fee},2,1,2,20,${iso(effectiveFrom)},${iso(NOW-10000)})`;
+    await client`INSERT INTO runner_contracts (id,runner_id,leg,channel,active,rate_amount_kobo,rate_weight_amount,rate_weight_unit_kg,rate_distance_km,weight_capacity_kg,volume_capacity_cm3,effective_from,created_at) VALUES (${id},${runner},${leg},'internal',${active},${fee},2,1,2,20,100000,${iso(effectiveFrom)},${iso(NOW-10000)})`;
   } else {
     await client`INSERT INTO runner_contracts (id,runner_id,leg,channel,active,floor_rate,effective_from,created_at) VALUES (${id},${runner},${leg},'internal',${active},${JSON.stringify({ baseKobo: fee, perKilometerKobo: 100, perMinuteKobo: 10, bagCapacity: 5 })}::jsonb,${iso(effectiveFrom)},${iso(NOW-10000)})`;
   }
@@ -124,7 +125,7 @@ async function seedOffer(leg, { replacement = false, originalInvalid = false } =
     await client`UPDATE fulfillment_carts SET preparation_status = 'being-prepared', ready_at = NULL WHERE cart_id = ${cart}`;
     await client`UPDATE delivery_groups SET locked_at = NULL, buyer_status = 'being-prepared' WHERE id = ${group}`;
     await client`UPDATE fulfillment_checkout_quotes SET snapshot = ${JSON.stringify({ secondMileRoute: route })}::jsonb WHERE cart_id = ${cart}`;
-    await client`INSERT INTO second_mile_loads (id,pallet_id,sortation_point_id,consolidation_point_id,status,weight_capacity_kg,declared_bag_count,actual_weight_kg,actual_volume_cm3,sortation_evidence_snapshot,sortation_verified_by,sortation_verified_at,created_at,sealed_at) VALUES ('runner-offer-it-load','runner-offer-it-pallet',${sortation},${consolidation},'sealed',20,2,8,1800,'{"evidence":[]}'::jsonb,'participant:operator',${iso(NOW-2500)},${iso(NOW-3000)},${iso(NOW-2500)})`;
+    await client`INSERT INTO second_mile_loads (id,pallet_id,sortation_point_id,consolidation_point_id,status,weight_capacity_kg,volume_capacity_cm3,declared_bag_count,actual_weight_kg,actual_volume_cm3,sortation_evidence_snapshot,sortation_verified_by,sortation_verified_at,created_at,sealed_at) VALUES ('runner-offer-it-load','runner-offer-it-pallet',${sortation},${consolidation},'sealed',20,100000,2,8,1800,'{"evidence":[]}'::jsonb,'participant:operator',${iso(NOW-2500)},${iso(NOW-3000)},${iso(NOW-2500)})`;
     await client`INSERT INTO second_mile_load_carts (load_id,cart_id,sequence,added_at) VALUES ('runner-offer-it-load',${cart},1,${iso(NOW-3000)})`;
     await client`INSERT INTO fulfillment_product_packaging (product_id,cart_id,bag_category_id,bag_category_version,bag_count,length_cm,width_cm,height_cm,max_weight_kg,reference_weight_kg,svg_ref,accepted_at) VALUES ('runner-offer-it-product',${cart},'bag:runner-offer-it',1,2,10,10,10,20,5,'bag.svg',${iso(NOW-3000)})`;
   }
@@ -338,14 +339,13 @@ for (const leg of ["second-mile", "last-mile"]) {
 }
 
 for (const leg of ["first-mile", "second-mile", "last-mile"]) {
-  test(`${leg} rejects an invalid original contract instead of substituting current terms`, async () => {
-    await seedOffer(leg, { replacement: true, originalInvalid: true });
-    await assert.rejects(
-      repository.acceptRunnerOffer({ kind: "runner", id: runner }, offer, NOW+1000),
-      (error) => error.code === "offer-not-eligible",
-    );
+  test(`${leg} preserves the original published contract after inactivation`, async () => {
+    const seeded = await seedOffer(leg, { replacement: true, originalInvalid: true });
+    const assignment = await repository.acceptRunnerOffer({ kind: "runner", id: runner }, offer, NOW+1000);
+    assert.equal(assignment.contractId, seeded.oldContract);
+    assert.equal(assignment.runnerPayableKobo, seeded.runnerPayableKobo);
     const assignments = await rows(sql`SELECT id FROM dispatch_assignments WHERE trip_id = ${trip}`);
-    assert.equal(assignments.length, 0);
+    assert.equal(assignments.length, 1);
   });
 }
 

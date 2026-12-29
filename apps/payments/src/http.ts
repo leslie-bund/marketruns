@@ -4,7 +4,6 @@ import { internalServiceAuth } from "./http/auth.js";
 import type { PaymentsRouteDeps } from "./http/types.js";
 import { collectionRoutes } from "./routes/collections.js";
 import { dispatchRoutes } from "./routes/dispatches.js";
-import { payableRoutes } from "./routes/payables.js";
 import { payoutAccountRoutes } from "./routes/payout-accounts.js";
 import { recoveryRoutes } from "./routes/recovery.js";
 import { refundResolutionRoutes } from "./routes/refund-resolutions.js";
@@ -53,7 +52,6 @@ export function createPaymentsHttpApp(deps: PaymentsRouteDeps): Hono {
   app.route("/", dispatchRoutes(deps));
   app.route("/", webhookRoutes(deps));
   app.route("/", collectionRoutes(deps));
-  app.route("/", payableRoutes(deps));
   app.route("/", refundResolutionRoutes(deps));
   app.route("/", payoutAccountRoutes(deps));
 

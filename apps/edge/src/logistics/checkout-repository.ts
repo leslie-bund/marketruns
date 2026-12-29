@@ -29,13 +29,14 @@ export class CheckoutError extends Error {
 }
 
 export type CheckoutDestination =
-  | { mode: "collection"; collectionPointId: string; address: string; instructions?: string }
+  | { mode: "collection"; collectionPointId: string; address: string; instructions?: string; sortationPointId?: string }
   | {
       mode: "home";
       address: string;
       plusCode?: string;
       instructions?: string;
       location: { latitude: number; longitude: number };
+      sortationPointId?: string;
     };
 
 export interface CheckoutPoint {
@@ -58,10 +59,6 @@ export interface CheckoutPoint {
   receivingHours?: LogisticsReceivingWindow[];
 }
 
-export interface CheckoutRoute extends LogisticsRoute {
-  destinationPointId: string;
-}
-
 export interface CheckoutMarket {
   id: string;
   cutoffAt: number;
@@ -79,7 +76,7 @@ export interface CheckoutStore {
 export interface CheckoutPlanningContext {
   markets: CheckoutMarket[];
   points: CheckoutPoint[];
-  routes: CheckoutRoute[];
+  routeRestrictions: Array<{ originPointId: string; destinationPointId: string }>;
   stores: CheckoutStore[];
   contracts: RunnerContract[];
   dispatchPolicies: Array<{
@@ -181,6 +178,7 @@ export interface StoredCheckoutQuote {
 export interface CheckoutGroupRecord {
   id: string;
   buyerId: string;
+  marketIds: string[];
   consolidationPointId: string;
   destination: CheckoutDestination;
   serviceDay: string;
@@ -270,6 +268,7 @@ function json(value: unknown): string {
 
 function sameDestination(left: CheckoutDestination, right: CheckoutDestination): boolean {
   if (left.mode !== right.mode || left.address !== right.address || left.instructions !== right.instructions) return false;
+  if (left.sortationPointId !== undefined && left.sortationPointId !== right.sortationPointId) return false;
   if (left.mode === "collection" && right.mode === "collection") return left.collectionPointId === right.collectionPointId;
   if (left.mode === "home" && right.mode === "home") {
     return left.plusCode === right.plusCode && left.location.latitude === right.location.latitude && left.location.longitude === right.location.longitude;
@@ -284,7 +283,7 @@ export class PostgresCheckoutRepository implements CheckoutRepository {
   ) {}
 
   async planningContext(marketId: string, now: number, excludeCartId?: string): Promise<CheckoutPlanningContext> {
-    const [marketRows, pointRows, routeRows, storeRows, contractRows, policyRows, usageRows] = await Promise.all([
+    const [marketRows, pointRows, restrictionRows, storeRows, contractRows, policyRows, usageRows] = await Promise.all([
       rows(this.db, sql`
         SELECT id, config FROM markets WHERE id = ${marketId} AND active = true
       `),
@@ -295,7 +294,10 @@ export class PostgresCheckoutRepository implements CheckoutRepository {
         GROUP BY p.id ORDER BY p.id
       `),
       rows(this.db, sql`
-        SELECT * FROM logistics_routes WHERE leg = 'second-mile' ORDER BY id, version
+        SELECT origin_point_id, destination_point_id FROM logistics_route_restrictions
+        WHERE active = true AND effective_from <= ${date(now)}
+          AND (effective_to IS NULL OR effective_to > ${date(now)})
+        ORDER BY origin_point_id, destination_point_id
       `),
       rows(this.db, sql`
         SELECT id, market_id, pickup_latitude, pickup_longitude FROM stores
@@ -372,13 +374,14 @@ export class PostgresCheckoutRepository implements CheckoutRepository {
         id: text(row.id), runnerId: text(row.runner_id), channel: text(row.channel) as "internal" | "gig", active: Boolean(row.active),
       };
       if (row.leg === "first-mile") return { ...base, leg: "first-mile", fixedConsignmentFeeKobo: numeric(row.fixed_consignment_fee_kobo) };
-      if (row.leg === "second-mile" && row.weight_capacity_kg === null) {
-        throw new CheckoutError(409, "runner-weight-capacity-unavailable", "Second-Mile Runner Contract requires an actual weight capacity");
+      if (row.leg === "second-mile" && (row.weight_capacity_kg === null || row.volume_capacity_cm3 === null)) {
+        throw new CheckoutError(409, "runner-capacity-unavailable", "Second-Mile Runner Contract requires weight and volume capacities");
       }
       if (row.leg === "second-mile") return {
         ...base,
         leg: "second-mile",
         weightCapacityKg: numeric(row.weight_capacity_kg),
+        volumeCapacityCm3: numeric(row.volume_capacity_cm3),
         rate: {
           amountKobo: numeric(row.rate_amount_kobo), weightAmount: numeric(row.rate_weight_amount),
           weightUnitKg: numeric(row.rate_weight_unit_kg), distanceKm: numeric(row.rate_distance_km),
@@ -389,21 +392,10 @@ export class PostgresCheckoutRepository implements CheckoutRepository {
     return {
       markets: [market],
       points,
-      routes: routeRows.flatMap((row): CheckoutRoute[] => {
-        if (row.destination_point_id === null) return [];
-        return [{
-          id: text(row.id),
-          version: numeric(row.version),
-          leg: "second-mile",
-          originPointId: text(row.origin_point_id),
-          destinationPointId: text(row.destination_point_id),
-          geometry: parseJson(row.geometry as LogisticsRoute["geometry"]),
-          distanceMeters: Math.ceil(numeric(row.distance_meters)),
-          durationMs: numeric(row.duration_ms),
-          stops: parseJson(row.stops as LogisticsRoute["stops"]),
-          active: Boolean(row.active),
-        }];
-      }),
+      routeRestrictions: restrictionRows.map((row) => ({
+        originPointId: text(row.origin_point_id),
+        destinationPointId: text(row.destination_point_id),
+      })),
       stores: storeRows.map((row) => ({
         id: text(row.id), marketId: text(row.market_id),
         location: { latitude: numeric(row.pickup_latitude), longitude: numeric(row.pickup_longitude) },
@@ -420,14 +412,15 @@ export class PostgresCheckoutRepository implements CheckoutRepository {
 
   async deliveryGroup(id: string): Promise<CheckoutGroupRecord | null> {
     const row = await one(this.db, sql`
-      SELECT dg.*, pg.plan_id, dg.charge_snapshot->>'serviceDay' AS service_day
+      SELECT dg.*, pg.plan_id, dg.charge_snapshot->>'serviceDay' AS service_day,
+        COALESCE((SELECT jsonb_agg(DISTINCT cart.market_id) FROM fulfillment_carts cart WHERE cart.delivery_group_id = dg.id), '[]'::jsonb) AS market_ids
       FROM delivery_groups dg
       JOIN fulfillment_plan_groups pg ON pg.delivery_group_id = dg.id
       WHERE dg.id = ${id} LIMIT 1
     `);
     if (!row) return null;
     return {
-      id: text(row.id), buyerId: text(row.buyer_id), consolidationPointId: text(row.consolidation_point_id),
+      id: text(row.id), buyerId: text(row.buyer_id), marketIds: parseJson(row.market_ids as string[]), consolidationPointId: text(row.consolidation_point_id),
       destination: parseJson(row.destination as CheckoutDestination), serviceDay: text(row.service_day), planId: text(row.plan_id),
       lockedAt: row.locked_at === null ? null : millis(row.locked_at),
     };
@@ -522,6 +515,10 @@ export class PostgresCheckoutRepository implements CheckoutRepository {
             !sameDestination(parseJson(group.destination as CheckoutDestination), quote.destination)) {
           throw new CheckoutError(409, "group-join-refused", "The Delivery Group is locked or does not match Buyer, destination, and service day");
         }
+        const existingDestination = parseJson(group.destination as CheckoutDestination);
+        if (!existingDestination.sortationPointId && quote.destination.sortationPointId) {
+          await tx.execute(sql`UPDATE delivery_groups SET destination = ${JSON.stringify(quote.destination)}::jsonb, updated_at = ${date(input.now)} WHERE id = ${quote.deliveryGroupId}`);
+        }
       } else {
         await tx.execute(sql`
           INSERT INTO delivery_groups (
@@ -548,18 +545,6 @@ export class PostgresCheckoutRepository implements CheckoutRepository {
         FOR UPDATE
       `);
       if (operational.length !== pointIds.length) throw new CheckoutError(409, "point-not-operational", "A quote Point became nonoperational; request a fresh quote");
-      const selectedRoutes = await rows(tx, sql`
-        SELECT id, version, active FROM logistics_routes
-        WHERE id = ANY(${textArray(quote.snapshot.cartPath.secondMileLegs.map((leg) => leg.edgeId))}::text[]) FOR UPDATE
-      `);
-      for (const leg of quote.snapshot.cartPath.secondMileLegs) {
-        if (!selectedRoutes.some((route) => text(route.id) === leg.edgeId && numeric(route.version) === leg.edgeVersion && Boolean(route.active))) {
-          throw new CheckoutError(409, "route-version-changed", "A selected Directed Route version is no longer active; request a fresh quote", {
-            routeId: leg.edgeId,
-            version: leg.edgeVersion,
-          });
-        }
-      }
       const contractIds = quote.snapshot.cartPath.rateSnapshot.runnerContractIds;
       const contracts = await rows(tx, sql`
         SELECT id FROM runner_contracts WHERE id = ANY(${textArray(contractIds)}::text[])

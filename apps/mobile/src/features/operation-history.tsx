@@ -1,5 +1,4 @@
 import { Text, View } from "react-native";
-import type { AdminRunSummary } from "@market-runs/proto";
 import { getHistory, usePoll } from "../api";
 import { Button, Card, KeyValue, Page, Pill, Section, money, s } from "../ui";
 
@@ -27,17 +26,9 @@ export function OperationHistory({ role }: { role: "buyer" | "seller" | "runner"
         <Text style={s.muted}>{sale.market} · {new Date(sale.soldAt).toLocaleString()}</Text>
       </Card>)}
     </Section> : null}
-    {data ? <Section title={role === "buyer" ? "Runs" : role === "seller" ? "Runs containing your sales" : "Previous runs"}>
-      {data.runs.length === 0 ? <Empty label="No archived runs yet." /> : null}
-      {data.runs.map((run) => <RunCard key={run.runId} run={run} />)}
-    </Section> : null}
   </Page>;
 }
 
 function Empty({ label }: { label: string }) {
   return <Card><Text style={s.muted}>{label}</Text></Card>;
-}
-
-function RunCard({ run }: { run: AdminRunSummary }) {
-  return <Card><View style={s.row}><View style={{ flex: 1 }}><Text style={s.body}>{run.market}</Text><Text style={s.muted}>{new Date(run.closedAt).toLocaleString()}</Text></View><Pill active={run.status === "closed"}>{run.status}</Pill></View><KeyValue label="Delivery" value={money(run.floorRateKobo)} /></Card>;
 }

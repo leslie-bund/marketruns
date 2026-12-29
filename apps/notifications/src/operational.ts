@@ -1,40 +1,19 @@
 import { z } from "zod";
 import {
-  BuyerCollectionSchema,
-  MusterAssignmentSchema,
-  MusterCustodyNotificationDataSchema,
-  MusterPointMeasurementSchema,
-  MusterPointReceiptSchema,
   NotificationTransitionSchema,
   ParticipantCapabilitySchema,
-  PlatformDeliveryPayableNotificationDataSchema,
-  PlatformDeliveryPayableSchema,
   RevalidationAlertSchema,
   RevalidationNotificationDataSchema,
   RunnerRiskAlertSchema,
-  TripAuctionOfferSchema,
-  TripAuctionSelectionSchema,
   type NotificationCategory,
   type RevalidationAlert,
 } from "@market-runs/proto";
 import type { NotificationDraft } from "./drafts.js";
 
 const opsRecipientIds = z.array(z.string().min(1)).max(100).default([]);
-const buyerAttribution = { buyerId: z.string().min(1) } as const;
-const runAttribution = { ...buyerAttribution, runnerId: z.string().min(1) } as const;
 
 /** Trusted worker inputs. Recipient attribution comes from the emitter or worker-side Ops authorization lookups, never a client. */
 export const OperationalNotificationEventSchema = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("trip-auction.offer-recorded"), ...buyerAttribution, offer: TripAuctionOfferSchema }),
-  z.object({ type: z.literal("trip-auction.selection-recorded"), selection: TripAuctionSelectionSchema }),
-  z.object({ type: z.literal("trip-auction.offer-expired"), ...buyerAttribution, offer: TripAuctionOfferSchema }),
-  z.object({ type: z.literal("muster.assignment-recorded"), ...buyerAttribution, assignment: MusterAssignmentSchema }),
-  z.object({ type: z.literal("muster.receipt-recorded"), ...runAttribution, receipt: MusterPointReceiptSchema }),
-  z.object({ type: z.literal("muster.collection-ready"), ...buyerAttribution, receipt: MusterPointReceiptSchema }),
-  z.object({ type: z.literal("muster.collection-reminder"), ...buyerAttribution, receipt: MusterPointReceiptSchema }),
-  z.object({ type: z.literal("muster.collection-escalation"), receipt: MusterPointReceiptSchema, opsRecipientIds }),
-  z.object({ type: z.literal("muster.collection-recorded"), ...runAttribution, collection: BuyerCollectionSchema }),
-  z.object({ type: z.literal("muster.measurement-recorded"), ...runAttribution, measurement: MusterPointMeasurementSchema }),
   z.object({
     type: z.literal("runner.risk-alerted"),
     alert: RunnerRiskAlertSchema,
@@ -50,11 +29,6 @@ export const OperationalNotificationEventSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("participant-capability.suspended"),
     capability: ParticipantCapabilitySchema,
-    opsRecipientIds,
-  }),
-  z.object({
-    type: z.literal("platform-delivery-payable.attention"),
-    payable: PlatformDeliveryPayableSchema,
     opsRecipientIds,
   }),
 ]);
@@ -121,16 +95,15 @@ function operationalDrafts(
     : []);
 }
 
-function runLink(runId: string, role: "buyer" | "runner", extra: Record<string, string | number> = {}): string {
-  const parameters = new URLSearchParams({ runId, ...Object.fromEntries(Object.entries(extra).map(([key, value]) => [key, String(value)])) });
-  return `${role === "buyer" ? "/buyer/run" : "/runner"}?${parameters.toString()}`;
+function runLink(_runId: string, role: "buyer" | "runner", _extra: Record<string, string | number> = {}): string {
+  return role === "buyer" ? "/buyer/fulfillment" : "/runner/trips";
 }
 
 function opsRunLink(runId: string, runnerId?: string, contactParticipantId?: string): string {
   const parameters = new URLSearchParams({ runId });
   if (runnerId) parameters.set("runnerId", runnerId);
   if (contactParticipantId) parameters.set("contactParticipantId", contactParticipantId);
-  return `/runs?${parameters.toString()}`;
+  return `/logistics?${parameters.toString()}`;
 }
 
 function revalidationDraft(sourceEventId: string, occurredAt: number, event: Extract<OperationalNotificationEvent, { type: "revalidation.alerted" }>): NotificationDraft[] {
@@ -168,104 +141,6 @@ export function mapOperationalEvent(sourceEventId: string, occurredAt: number, i
   if (!parsed.success) throw new Error(`unsupported operational notification event: ${parsed.error.issues[0]?.message ?? "invalid"}`);
   const event = parsed.data;
   switch (event.type) {
-    case "trip-auction.offer-recorded":
-    case "trip-auction.offer-expired": {
-      const expired = event.type === "trip-auction.offer-expired";
-      const action = expired ? "expired" : "recorded";
-      return operationalDrafts(sourceEventId, event, `trip-auction.offer-${action}:${event.offer.id}`, occurredAt, [
-        {
-          recipientId: event.buyerId,
-          title: expired ? "Private Run offer expired" : "New private Run offer",
-          body: expired ? "The offer expired without automatic Runner selection." : "A Runner made a private delivery offer for your Run.",
-          deepLink: runLink(event.offer.runId, "buyer", { offerId: event.offer.id }),
-          data: { runId: event.offer.runId, offerId: event.offer.id, runnerId: event.offer.runnerId, deliveryPriceKobo: event.offer.deliveryPriceKobo, expiresAt: event.offer.expiresAt },
-        },
-        {
-          recipientId: event.offer.runnerId,
-          title: expired ? "Your Run offer expired" : "Your private Run offer is binding",
-          body: expired ? "Your offer expired; no automatic assignment was made." : "Only you and the buyer can see this offer.",
-          deepLink: runLink(event.offer.runId, "runner", { offerId: event.offer.id }),
-          data: { runId: event.offer.runId, offerId: event.offer.id, deliveryPriceKobo: event.offer.deliveryPriceKobo, expiresAt: event.offer.expiresAt },
-        },
-      ]);
-    }
-    case "trip-auction.selection-recorded": {
-      const { selection } = event;
-      const data = { runId: selection.runId, offerId: selection.offerId, runnerId: selection.runnerId, deliveryPriceKobo: selection.deliveryPriceKobo };
-      return operationalDrafts(sourceEventId, event, `trip-auction.selection-recorded:${selection.runId}`, selection.selectedAt, [
-        { recipientId: selection.buyerId, title: "Runner selected", body: "Your selected Runner is assigned to the Run.", deepLink: runLink(selection.runId, "buyer", { offerId: selection.offerId }), data },
-        { recipientId: selection.runnerId, title: "Run offer selected", body: "The buyer selected your private offer.", deepLink: runLink(selection.runId, "runner", { offerId: selection.offerId }), data },
-      ]);
-    }
-    case "muster.assignment-recorded": {
-      const { assignment } = event;
-      const data = { runId: assignment.runId, marketId: assignment.marketId, runnerId: assignment.runnerId };
-      return operationalDrafts(sourceEventId, event, `muster.assignment:${assignment.runId}`, assignment.acceptedAt, [
-        { recipientId: assignment.runnerId, title: "Muster Point Run assigned", body: "You are assigned to deliver this Run to its Muster Point.", deepLink: runLink(assignment.runId, "runner"), data },
-        { recipientId: event.buyerId, title: "Muster Point Runner assigned", body: "A Runner assignment has been recorded for your Muster Point Run.", deepLink: runLink(assignment.runId, "buyer"), data },
-      ]);
-    }
-    case "muster.receipt-recorded": {
-      const { receipt } = event;
-      const data = MusterCustodyNotificationDataSchema.parse({ runId: receipt.runId, cartId: receipt.cartId, pointId: receipt.pointId });
-      return operationalDrafts(sourceEventId, event, `muster.receipt:${receipt.runId}`, receipt.receivedAt, [
-        { recipientId: event.buyerId, title: "Muster Point Receipt confirmed", body: "Authorized point staff received your goods with fresh photo evidence.", deepLink: runLink(receipt.runId, "buyer", { pointId: receipt.pointId }), data },
-        { recipientId: event.runnerId, title: "Muster Point Receipt confirmed", body: "The point confirmed receipt; Buyer Collection remains a separate custody event.", deepLink: runLink(receipt.runId, "runner", { pointId: receipt.pointId }), data },
-      ]);
-    }
-    case "muster.collection-ready": {
-      const { receipt } = event;
-      return operationalDrafts(sourceEventId, event, `muster.collection-ready:${receipt.runId}`, receipt.receivedAt, [{
-        recipientId: event.buyerId,
-        title: "Your cart is ready for collection",
-        body: "Your goods are ready at the Muster Point. Collection requires a fresh challenge and photo.",
-        deepLink: runLink(receipt.runId, "buyer", { pointId: receipt.pointId }),
-        data: MusterCustodyNotificationDataSchema.parse({ runId: receipt.runId, cartId: receipt.cartId, pointId: receipt.pointId }),
-      }]);
-    }
-    case "muster.collection-reminder": {
-      const { receipt } = event;
-      return operationalDrafts(sourceEventId, event, `muster.collection-reminder-24h:${receipt.runId}`, occurredAt, [{
-        recipientId: event.buyerId,
-        category: "system",
-        title: "Collection reminder: 24 hours",
-        body: "Your goods remain at the Muster Point. Elapsed time has not collected, returned, or disposed of them.",
-        deepLink: runLink(receipt.runId, "buyer", { pointId: receipt.pointId }),
-        data: MusterCustodyNotificationDataSchema.parse({ runId: receipt.runId, cartId: receipt.cartId, pointId: receipt.pointId }),
-      }]);
-    }
-    case "muster.collection-escalation": {
-      const { receipt } = event;
-      const data = MusterCustodyNotificationDataSchema.parse({ runId: receipt.runId, cartId: receipt.cartId, pointId: receipt.pointId });
-      return operationalDrafts(sourceEventId, event, `muster.collection-escalation-72h:${receipt.runId}`, occurredAt, event.opsRecipientIds.map((recipientId) => ({
-        recipientId,
-        category: "system" as const,
-        title: "Uncollected Muster cart: 72 hours",
-        body: "Review uncollected point custody. No automatic collection, return, resale, or disposal occurred.",
-        deepLink: opsRunLink(receipt.runId),
-        data,
-      })));
-    }
-    case "muster.collection-recorded": {
-      const { collection } = event;
-      const data = MusterCustodyNotificationDataSchema.parse({ runId: collection.runId, pointId: collection.pointId });
-      return operationalDrafts(sourceEventId, event, `muster.collection:${collection.runId}`, collection.collectedAt, [
-        { recipientId: event.buyerId, title: "Buyer Collection confirmed", body: "Collection was confirmed with a fresh challenge and photo.", deepLink: runLink(collection.runId, "buyer", { pointId: collection.pointId }), data },
-        { recipientId: event.runnerId, title: "Buyer Collection confirmed", body: "The later point-to-buyer custody event is complete.", deepLink: runLink(collection.runId, "runner", { pointId: collection.pointId }), data },
-      ]);
-    }
-    case "muster.measurement-recorded": {
-      const { measurement } = event;
-      const data = {
-        ...MusterCustodyNotificationDataSchema.parse({ runId: measurement.runId, pointId: measurement.pointId, measurementId: measurement.id }),
-        totalActualWeightKg: measurement.totalActualWeightKg,
-        scaleId: measurement.scaleId,
-      };
-      return operationalDrafts(sourceEventId, event, `muster.measurement:${measurement.id}`, measurement.measuredAt, [
-        { recipientId: event.buyerId, title: "Muster Point measurement recorded", body: `Actual measured weight: ${measurement.totalActualWeightKg} kg. This does not change your quote or Settlement.`, deepLink: runLink(measurement.runId, "buyer", { measurementId: measurement.id }), data },
-        { recipientId: event.runnerId, title: "Muster Point measurement recorded", body: `Actual measured weight: ${measurement.totalActualWeightKg} kg.`, deepLink: runLink(measurement.runId, "runner", { measurementId: measurement.id }), data },
-      ]);
-    }
     case "runner.risk-alerted": {
       const { alert } = event;
       const presence = alert.kind === "presence-lost";
@@ -300,21 +175,9 @@ export function mapOperationalEvent(sourceEventId: string, occurredAt: number, i
         ...event.opsRecipientIds.map((recipientId) => ({ recipientId, category: "security" as const, title: "Seller suspension requires review", body: "Review accepted Products and in-flight Run obligations explicitly; they were not automatically cancelled.", deepLink: `/participants?participantId=${encodeURIComponent(capability.participantId)}&capability=seller`, data })),
       ]);
     }
-    case "platform-delivery-payable.attention": {
-      const { payable } = event;
-      const data = PlatformDeliveryPayableNotificationDataSchema.parse({ payableId: payable.id, runId: payable.runId, amountKobo: payable.amountKobo, status: payable.status });
-      const resolved = payable.status === "resolved";
-      return operationalDrafts(sourceEventId, event, `platform-delivery-payable:${payable.id}:${payable.status}`, payable.updatedAt, event.opsRecipientIds.map((recipientId) => ({
-        recipientId,
-        category: "payment" as const,
-        title: resolved ? "Platform Delivery Payable resolved" : "Unpaid Platform Delivery Payable",
-        body: resolved ? "Reviewed manual resolution evidence is recorded. Settlement was not rewritten." : "Manual review and resolution are required. No automatic provider Dispatch was created.",
-        deepLink: `/payments?payableId=${encodeURIComponent(payable.id)}&runId=${encodeURIComponent(payable.runId)}`,
-        data,
-      })));
-    }
   }
 }
+
 
 export function operationalEventFromRevalidationAlert(alert: RevalidationAlert, dueAt?: number | null, participantId?: string): Extract<OperationalNotificationEvent, { type: "revalidation.alerted" }> {
   return { type: "revalidation.alerted", alert, ...(dueAt !== undefined ? { dueAt } : {}), ...(participantId ? { participantId } : {}) };

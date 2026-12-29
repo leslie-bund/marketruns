@@ -3,8 +3,14 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "exports": { ".": "./src/index.ts" },
-  "scripts": { "test": "vitest run" },
+  "exports": {
+    ".": "./src/index.ts",
+    "./logistics-operations": {
+      "types": "./src/logistics-operations.ts",
+      "default": "./dist/src/logistics-operations.js"
+    }
+  },
+  "scripts": { "build": "tsc", "test": "vitest run" },
   "devDependencies": {
     "typescript": "^5.7.3",
     "vitest": "^2.1.8",

@@ -12,6 +12,7 @@ export * from "./participant-auth";
 export * from "./native-callback-handoff";
 export * from "./capture";
 export * from "./cart-state";
+export * from "./delivery-group-state";
 export * from "./payments";
 export * from "./payment-state";
 export * from "./notifications";

@@ -1,10 +1,12 @@
 import { sql, type SQL } from "drizzle-orm";
+import { actualSecondMileWorksheet } from "@market-runs/domain";
 import type { EpochInvalidation, EpochInvalidator } from "@market-runs/redis";
 import {
   BagCategorySchema,
   LogisticsRouteSchema,
   RunnerChannelPreferenceSchema,
   RunnerChannelSchema,
+  RunnerContractSchema,
   RunnerLegSchema,
   type BagCategory,
   type LogisticsRoute,
@@ -24,6 +26,7 @@ import type { LogisticsDatabase } from "./db.js";
 import { planSecondMileLoadsAtPoint } from "./second-mile-planner.js";
 import { linkedCaptureEvidenceMatches } from "./linked-capture-evidence.js";
 import type { RunnerPresenceReader } from "./runner-presence.js";
+import { DrizzleFulfillmentPayoutStore, settleCompletedRunnerAssignment } from "./payouts.js";
 
 export class LogisticsError extends Error {
   constructor(
@@ -120,10 +123,6 @@ export interface PointStateCommand {
   verificationDueAt?: number | null;
 }
 
-export interface RouteWrite extends LogisticsRoute {
-  marketIds: string[];
-}
-
 export interface DispatchPolicyWrite {
   id?: string;
   marketId: string;
@@ -157,6 +156,7 @@ export interface RunnerContractWrite {
   };
   bagCapacity?: number | null;
   weightCapacityKg?: number | null;
+  volumeCapacityCm3?: number | null;
 }
 
 export interface RunnerOfferView {
@@ -169,6 +169,7 @@ export interface RunnerOfferView {
   offeredAt: number;
   expiresAt: number;
   route: LogisticsRoute;
+  fixedRunnerPayableKobo?: number;
   tripStatus?: string;
   load: Record<string, unknown>;
   capacity: { used: number; limit: number; unit: string };
@@ -250,8 +251,26 @@ export interface ManualWorksheetReview {
   adjustmentReason: string;
   approvalReference: string;
   approvalEvidenceRef: string;
-  externalReference: string;
-  externalEvidenceRef: string;
+  externalReference: string | null;
+  externalEvidenceRef: string | null;
+}
+
+export interface RouteRestrictionWrite {
+  id: string;
+  originPointId: string;
+  destinationPointId: string;
+  reason: string;
+  active: boolean;
+  effectiveFrom: number;
+  effectiveTo?: number | null;
+}
+
+export interface MarketPalletPolicyWrite {
+  marketId: string;
+  maxWeightKg: number;
+  maxVolumeCm3: number;
+  maxCartCount: number | null;
+  maxBagCount: number | null;
 }
 
 export interface LogisticsRepository {
@@ -262,9 +281,12 @@ export interface LogisticsRepository {
   bindPointToOrganization(actor: OpsActor, pointId: string, organizationId: string, now: number): Promise<PointOrganizationBinding>;
   commandPoint(actor: OpsActor, pointId: string, command: PointStateCommand, now: number): Promise<Record<string, unknown>>;
   closePoint(actor: OpsActor, pointId: string, now: number): Promise<void>;
+  listRouteRestrictions(now: number): Promise<Array<Record<string, unknown>>>;
+  saveRouteRestriction(actor: OpsActor, restriction: RouteRestrictionWrite, now: number): Promise<Record<string, unknown>>;
+  retireRouteRestriction(actor: OpsActor, restrictionId: string, now: number): Promise<void>;
+  listMarketPalletPolicies(): Promise<Array<Record<string, unknown>>>;
+  saveMarketPalletPolicy(actor: OpsActor, policy: MarketPalletPolicyWrite, now: number): Promise<Record<string, unknown>>;
   listRoutes(now: number): Promise<Array<Record<string, unknown>>>;
-  saveRoute(actor: OpsActor, route: RouteWrite, now: number): Promise<Record<string, unknown>>;
-  retireRoute(actor: OpsActor, routeId: string, now: number): Promise<void>;
   listBagCategories(): Promise<BagCategory[]>;
   saveBagCategory(actor: OpsActor, category: BagCategory, now: number): Promise<BagCategory>;
   retireBagCategory(actor: OpsActor, categoryId: string, now: number): Promise<void>;
@@ -273,7 +295,7 @@ export interface LogisticsRepository {
   retireRunnerContract(actor: OpsActor, contractId: string, now: number): Promise<void>;
   listDispatchPolicies(): Promise<Array<Record<string, unknown>>>;
   saveDispatchPolicy(actor: OpsActor, policy: DispatchPolicyWrite, now: number): Promise<Record<string, unknown>>;
-  setRouteRunnerPreference(actor: OpsActor, routeId: string, legId: string, channel: RunnerChannel, now: number): Promise<void>;
+  listSellerTrips(actor: ParticipantActor): Promise<Array<Record<string, unknown>>>;
   listRunnerOffers(actor: RunnerActor, now: number, leg?: RunnerLeg): Promise<RunnerOfferView[]>;
   listFirstMileRunnerAssignments(actor: RunnerActor, now: number): Promise<AssignedRunnerTripView[]>;
   listRunnerAssignments(actor: RunnerActor, now: number, leg?: RunnerLeg): Promise<AssignedRunnerTripView[]>;
@@ -359,6 +381,25 @@ function offeredContractCommercialsMatch(
       consignmentCount * fixedFee === payable;
   }
   if (leg === "second-mile") {
+    const contractIds = Array.isArray(calculation.contractIds) ? calculation.contractIds.map(String) : [];
+    if (contractIds.length > 0 && Number.isFinite(numeric(calculation.normalizedAverageRate)) &&
+        Number.isFinite(numeric(calculation.distanceMeters)) && Number.isFinite(numeric(calculation.durationMs))) {
+      const snapshots = Array.isArray(calculation.contractSnapshots) ? calculation.contractSnapshots as Array<Record<string, unknown>> : [];
+      if (snapshots.length === 0) return contractIds.includes(`${text(contract.id)}@${numeric(contract.version ?? 1)}`);
+      const original = snapshots.find((snapshot) => text(snapshot.id) === text(contract.id) && contractIds.includes(`${text(snapshot.id)}@${numeric(snapshot.version ?? 1)}`));
+      if (!original) return false;
+      const originalRate = record(original.rate);
+      const currentRate = record({
+        amountKobo: contract.rate_amount_kobo,
+        weightAmount: contract.rate_weight_amount,
+        weightUnitKg: contract.rate_weight_unit_kg,
+        distanceKm: contract.rate_distance_km,
+      });
+      return originalRate !== null && currentRate !== null &&
+        sameNumbers(originalRate, currentRate, ["amountKobo", "weightAmount", "weightUnitKg", "distanceKm"]) &&
+        numeric(original.weightCapacityKg) === numeric(contract.weight_capacity_kg) &&
+        numeric(original.volumeCapacityCm3) === numeric(contract.volume_capacity_cm3);
+    }
     const rate = record(calculation.rate);
     const referenceWeightKg = numeric(calculation.referenceWeightKg);
     const routeKm = numeric(calculation.routeKm);
@@ -649,171 +690,142 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
     await this.commandPoint(actor, pointId, { operationalState: "closed" }, now);
   }
 
-  async listRoutes(now: number) {
-    const staticRoutes = await rows(this.db, sql`
-      SELECT r.*, origin.name AS origin_name, origin.latitude AS origin_latitude, origin.longitude AS origin_longitude,
-        destination.name AS destination_name, destination.latitude AS destination_latitude, destination.longitude AS destination_longitude,
-        COALESCE((
-          SELECT jsonb_agg(mapping.market_id ORDER BY (mapping.market_id = origin.market_id) DESC, mapping.market_id)
-          FROM logistics_market_points mapping WHERE mapping.point_id = origin.id
-        ), jsonb_build_array(origin.market_id)) AS market_ids
-      FROM logistics_routes r
-      JOIN logistics_network_points origin ON origin.id = r.origin_point_id
-      LEFT JOIN logistics_network_points destination ON destination.id = r.destination_point_id
-      ORDER BY r.id, r.version
+  async listRouteRestrictions(now: number) {
+    const result = await rows(this.db, sql`
+      SELECT * FROM logistics_route_restrictions ORDER BY origin_point_id, destination_point_id, created_at, id
     `);
-    const planned = await this.plannedRoutes(this.db, undefined, now);
-    return [...staticRoutes.map((route) => this.staticRouteProjection(route)), ...planned];
+    return result.map((row) => ({
+      id: text(row.id),
+      originPointId: text(row.origin_point_id),
+      destinationPointId: text(row.destination_point_id),
+      reason: text(row.reason),
+      active: Boolean(row.active),
+      currentlyEffective: Boolean(row.active) && millis(row.effective_from) <= now &&
+        (row.effective_to === null || millis(row.effective_to) > now),
+      effectiveFrom: millis(row.effective_from),
+      effectiveTo: row.effective_to === null ? null : millis(row.effective_to),
+      createdBy: text(row.created_by),
+      createdAt: millis(row.created_at),
+    }));
   }
 
-  private staticRouteProjection(route: Row): Record<string, unknown> {
-    const stops = parseJson(route.stops as Array<Record<string, unknown>>);
-    const first = stops[0];
-    const last = stops.at(-1);
-    const origin = {
-      name: text(route.origin_name),
-      location: { latitude: numeric(route.origin_latitude), longitude: numeric(route.origin_longitude) },
-    };
-    const destination = route.destination_point_id === null ? last ? {
-      name: text(last.name ?? last.id ?? "Destination"),
-      location: last.location,
-    } : null : {
-      name: text(route.destination_name),
-      location: { latitude: numeric(route.destination_latitude), longitude: numeric(route.destination_longitude) },
-    };
-    if (!destination) throw new LogisticsError(503, "route-incomplete", `Route ${text(route.id)} has no destination`);
-    const marketIds = parseJson(route.market_ids as string[]);
-    return {
-      id: `${text(route.id)}:${numeric(route.version)}`,
-      routeId: text(route.id),
-      version: numeric(route.version),
-      marketId: marketIds[0] ?? "unmapped",
-      marketIds,
-      active: Boolean(route.active),
-      legs: [{
-        id: `${text(route.id)}:${numeric(route.version)}`,
-        kind: text(route.leg),
-        origin,
-        destination,
-        geometry: parseJson(route.geometry),
-        distanceMeters: numeric(route.distance_meters),
-        durationMs: numeric(route.duration_ms),
-        runnerChannelPreference: null,
-      }],
-      stops,
-      carts: [],
-      pallets: [],
-      deliveryGroups: [],
-    };
-  }
-
-  async saveRoute(actor: OpsActor, route: RouteWrite, now: number) {
-    const value = LogisticsRouteSchema.parse(route);
+  async saveRouteRestriction(actor: OpsActor, restriction: RouteRestrictionWrite, now: number) {
     return afterLogisticsCommit(this.redis, () => this.db.transaction(async (tx) => {
-      await this.assertRouteMarketMappings(tx, value, route.marketIds);
-      if (value.active) await this.assertRoutePointsOperational(tx, value, now);
-      if (value.active) {
-        await tx.execute(sql`
-          UPDATE logistics_routes SET active = false, retired_at = ${date(now)}
-          WHERE id = ${value.id} AND leg = ${value.leg} AND version <> ${value.version} AND active = true
-        `);
+      const points = await rows(tx, sql`
+        SELECT id FROM logistics_network_points
+        WHERE id = ANY(${textArray([restriction.originPointId, restriction.destinationPointId])}::text[])
+      `);
+      if (points.length !== 2 || restriction.originPointId === restriction.destinationPointId) {
+        throw new LogisticsError(409, "unknown-point", "Route Restriction requires two distinct existing Points");
       }
+      if (restriction.active) await tx.execute(sql`
+        UPDATE logistics_route_restrictions SET active = false
+        WHERE origin_point_id = ${restriction.originPointId} AND destination_point_id = ${restriction.destinationPointId}
+          AND id <> ${restriction.id} AND active = true
+      `);
       await tx.execute(sql`
-        INSERT INTO logistics_routes (
-          id, version, leg, origin_point_id, destination_point_id, geometry, distance_meters, duration_ms,
-          stops, active, created_at, retired_at
+        INSERT INTO logistics_route_restrictions (
+          id, origin_point_id, destination_point_id, reason, active, effective_from, effective_to, created_by, created_at
         ) VALUES (
-          ${value.id}, ${value.version}, ${value.leg}, ${value.originPointId}, ${value.destinationPointId ?? null},
-          ${JSON.stringify(value.geometry)}::jsonb, ${value.distanceMeters}, ${value.durationMs},
-          ${JSON.stringify(value.stops)}::jsonb, ${value.active}, ${date(now)}, ${value.active ? null : date(now)}
-        )
-        ON CONFLICT (id, version) DO UPDATE SET
-          leg = EXCLUDED.leg, origin_point_id = EXCLUDED.origin_point_id, destination_point_id = EXCLUDED.destination_point_id,
-          geometry = EXCLUDED.geometry, distance_meters = EXCLUDED.distance_meters, duration_ms = EXCLUDED.duration_ms,
-          stops = EXCLUDED.stops, active = EXCLUDED.active, retired_at = EXCLUDED.retired_at
+          ${restriction.id}, ${restriction.originPointId}, ${restriction.destinationPointId}, ${restriction.reason},
+          ${restriction.active}, ${date(restriction.effectiveFrom)}, ${date(restriction.effectiveTo ?? null)}, ${actor.id}, ${date(now)}
+        ) ON CONFLICT (id) DO UPDATE SET
+          origin_point_id = EXCLUDED.origin_point_id, destination_point_id = EXCLUDED.destination_point_id,
+          reason = EXCLUDED.reason, active = EXCLUDED.active, effective_from = EXCLUDED.effective_from,
+          effective_to = EXCLUDED.effective_to, created_by = EXCLUDED.created_by
       `);
       await appendOutbox(tx, {
-        id: `outbox:route-saved:${value.id}:${value.version}:${now}`,
-        aggregateType: "logistics-route",
-        aggregateId: value.id,
-        eventType: "logistics.route.saved",
-        dedupeKey: `logistics.route.saved:${value.id}:${value.version}:${now}`,
-        payload: { actorId: actor.id, routeId: value.id, version: value.version, active: value.active },
+        id: `outbox:route-restriction:${restriction.id}:${now}`,
+        aggregateType: "route-restriction",
+        aggregateId: restriction.id,
+        eventType: "logistics.route-restriction.saved",
+        dedupeKey: `logistics.route-restriction.saved:${restriction.id}:${now}`,
+        payload: { actorId: actor.id, restrictionId: restriction.id, active: restriction.active },
         now,
       });
-      const saved = requireRow(await one(tx, sql`
-        SELECT r.*, origin.name AS origin_name, origin.latitude AS origin_latitude, origin.longitude AS origin_longitude,
-          destination.name AS destination_name, destination.latitude AS destination_latitude, destination.longitude AS destination_longitude,
-          ${JSON.stringify(route.marketIds)}::jsonb AS market_ids
-        FROM logistics_routes r
-        JOIN logistics_network_points origin ON origin.id = r.origin_point_id
-        LEFT JOIN logistics_network_points destination ON destination.id = r.destination_point_id
-        WHERE r.id = ${value.id} AND r.version = ${value.version}
-      `), "Logistics Route was not saved");
-      return this.staticRouteProjection(saved);
+      const stored = requireRow(await one(tx, sql`SELECT * FROM logistics_route_restrictions WHERE id = ${restriction.id}`), "Route Restriction was not saved");
+      return {
+        id: text(stored.id),
+        originPointId: text(stored.origin_point_id),
+        destinationPointId: text(stored.destination_point_id),
+        reason: text(stored.reason),
+        active: Boolean(stored.active),
+        effectiveFrom: millis(stored.effective_from),
+        effectiveTo: stored.effective_to === null ? null : millis(stored.effective_to),
+        createdBy: text(stored.created_by),
+        createdAt: millis(stored.created_at),
+      };
     }), { config: true });
   }
 
-  private async assertRouteMarketMappings(tx: Transaction, route: LogisticsRoute, marketIds: string[]): Promise<void> {
-    if (marketIds.length === 0 || new Set(marketIds).size !== marketIds.length) {
-      throw new LogisticsError(400, "invalid-market-mappings", "Route Market mappings must be nonempty and unique");
-    }
-    const pointIds = [...new Set(route.destinationPointId ? [route.originPointId, route.destinationPointId] : [route.originPointId])];
-    const points = await rows(tx, sql`
-      SELECT p.id, COALESCE((
-        SELECT jsonb_agg(mapping.market_id)
-        FROM logistics_market_points mapping WHERE mapping.point_id = p.id
-      ), jsonb_build_array(p.market_id)) AS market_ids
-      FROM logistics_network_points p WHERE p.id = ANY(${textArray(pointIds)}::text[])
-    `);
-    const origin = points.find((point) => point.id === route.originPointId);
-    if (!origin || points.length !== pointIds.length) {
-      throw new LogisticsError(409, "unknown-point", "Every Route endpoint must exist");
-    }
-    const eligible = new Set(parseJson(origin.market_ids as string[]));
-    if (marketIds.some((marketId) => !eligible.has(marketId))) {
-      throw new LogisticsError(409, "route-market-mismatch", "Route Markets must belong to the origin Point's explicit Market mappings");
-    }
-  }
-
-  private async assertRoutePointsOperational(tx: Transaction, route: LogisticsRoute, now: number): Promise<void> {
-    const pointIds = new Set<string>([route.originPointId]);
-    if (route.destinationPointId) pointIds.add(route.destinationPointId);
-    for (const stop of route.stops) if (stop.pointId) pointIds.add(stop.pointId);
-    const ids = [...pointIds];
-    const result = await rows(tx, sql`
-      SELECT id, operational_state, verification, verification_due_at
-      FROM logistics_network_points
-      WHERE id = ANY(${textArray(ids)}::text[])
-      FOR UPDATE
-    `);
-    if (result.length !== ids.length) throw new LogisticsError(409, "unknown-point", "Every Route endpoint and Point stop must exist");
-    for (const point of result) {
-      const overdue = point.verification_due_at !== null && millis(point.verification_due_at) <= now;
-      if (point.operational_state !== "active" || point.verification !== "verified" || overdue) {
-        throw new LogisticsError(409, "point-not-operational", `Logistics Point ${text(point.id)} is excluded from new Route candidates`);
-      }
-    }
-  }
-
-  async retireRoute(actor: OpsActor, routeId: string, now: number) {
+  async retireRouteRestriction(actor: OpsActor, restrictionId: string, now: number) {
     await afterLogisticsCommit(this.redis, () => this.db.transaction(async (tx) => {
       const changed = await rows(tx, sql`
-        UPDATE logistics_routes SET active = false, retired_at = ${date(now)}
-        WHERE id = ${routeId} AND active = true
-        RETURNING id
+        UPDATE logistics_route_restrictions SET active = false WHERE id = ${restrictionId} AND active = true RETURNING id
       `);
-      if (changed.length === 0) throw new LogisticsError(404, "not-found", "Active Logistics Route not found");
+      if (changed.length === 0) throw new LogisticsError(404, "not-found", "Active Route Restriction not found");
       await appendOutbox(tx, {
-        id: `outbox:route-retired:${routeId}:${now}`,
-        aggregateType: "logistics-route",
-        aggregateId: routeId,
-        eventType: "logistics.route.retired",
-        dedupeKey: `logistics.route.retired:${routeId}:${now}`,
-        payload: { actorId: actor.id, routeId },
+        id: `outbox:route-restriction-retired:${restrictionId}:${now}`,
+        aggregateType: "route-restriction",
+        aggregateId: restrictionId,
+        eventType: "logistics.route-restriction.retired",
+        dedupeKey: `logistics.route-restriction.retired:${restrictionId}:${now}`,
+        payload: { actorId: actor.id, restrictionId },
         now,
       });
     }), { config: true });
+  }
+
+  async listMarketPalletPolicies() {
+    const result = await rows(this.db, sql`SELECT * FROM market_pallet_policies ORDER BY market_id`);
+    return result.map((row) => ({
+      marketId: text(row.market_id),
+      maxWeightKg: numeric(row.max_weight_kg),
+      maxVolumeCm3: numeric(row.max_volume_cm3),
+      maxCartCount: row.max_cart_count === null ? null : numeric(row.max_cart_count),
+      maxBagCount: row.max_bag_count === null ? null : numeric(row.max_bag_count),
+      updatedBy: text(row.updated_by),
+      updatedAt: millis(row.updated_at),
+    }));
+  }
+
+  async saveMarketPalletPolicy(actor: OpsActor, policy: MarketPalletPolicyWrite, now: number) {
+    return afterLogisticsCommit(this.redis, () => this.db.transaction(async (tx) => {
+      requireRow(await one(tx, sql`SELECT id FROM markets WHERE id = ${policy.marketId}`), "Market not found");
+      await tx.execute(sql`
+        INSERT INTO market_pallet_policies (
+          market_id, max_weight_kg, max_volume_cm3, max_cart_count, max_bag_count, updated_by, updated_at
+        ) VALUES (
+          ${policy.marketId}, ${policy.maxWeightKg}, ${policy.maxVolumeCm3}, ${policy.maxCartCount}, ${policy.maxBagCount}, ${actor.id}, ${date(now)}
+        ) ON CONFLICT (market_id) DO UPDATE SET
+          max_weight_kg = EXCLUDED.max_weight_kg, max_volume_cm3 = EXCLUDED.max_volume_cm3,
+          max_cart_count = EXCLUDED.max_cart_count, max_bag_count = EXCLUDED.max_bag_count,
+          updated_by = EXCLUDED.updated_by, updated_at = EXCLUDED.updated_at
+      `);
+      await appendOutbox(tx, {
+        id: `outbox:market-pallet-policy:${policy.marketId}:${now}`,
+        aggregateType: "market",
+        aggregateId: policy.marketId,
+        eventType: "logistics.market-pallet-policy.saved",
+        dedupeKey: `logistics.market-pallet-policy.saved:${policy.marketId}:${now}`,
+        payload: { actorId: actor.id, ...policy },
+        now,
+      });
+      const stored = requireRow(await one(tx, sql`SELECT * FROM market_pallet_policies WHERE market_id = ${policy.marketId}`), "Market Pallet policy was not saved");
+      return {
+        marketId: text(stored.market_id),
+        maxWeightKg: numeric(stored.max_weight_kg),
+        maxVolumeCm3: numeric(stored.max_volume_cm3),
+        maxCartCount: stored.max_cart_count === null ? null : numeric(stored.max_cart_count),
+        maxBagCount: stored.max_bag_count === null ? null : numeric(stored.max_bag_count),
+        updatedBy: text(stored.updated_by),
+        updatedAt: millis(stored.updated_at),
+      };
+    }), { config: true });
+  }
+
+  async listRoutes(now: number) {
+    return this.plannedRoutes(this.db, undefined, now);
   }
 
   async listBagCategories() {
@@ -889,19 +901,35 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
   }
 
   async listRunnerContracts() {
-    const result = await rows(this.db, sql`SELECT * FROM runner_contracts ORDER BY runner_id, leg, effective_from, id`);
-    return result.map((contract) => this.runnerContractProjection(contract));
+    const [current, history] = await Promise.all([
+      rows(this.db, sql`SELECT * FROM runner_contracts ORDER BY runner_id, leg, effective_from, id`),
+      rows(this.db, sql`SELECT id, version, snapshot FROM runner_contract_history ORDER BY id, version`),
+    ]);
+    const combined = new Map<string, RunnerContract>();
+    for (const row of history) {
+      const snapshot = RunnerContractSchema.parse(parseJson(row.snapshot));
+      combined.set(`${text(row.id)}:${numeric(row.version)}`, snapshot);
+    }
+    for (const row of current) {
+      const snapshot = this.runnerContractProjection(row);
+      combined.set(`${snapshot.id}:${snapshot.version ?? 1}`, snapshot);
+    }
+    return [...combined.values()].sort((left, right) =>
+      left.runnerId.localeCompare(right.runnerId) || left.leg.localeCompare(right.leg) ||
+      left.id.localeCompare(right.id) || (left.version ?? 1) - (right.version ?? 1)
+    );
   }
 
-  private runnerContractProjection(contract: Row): RunnerContract {
+  private runnerContractProjection(contract: Row, now = Date.now()): RunnerContract {
     const base = {
       id: text(contract.id),
       runnerId: text(contract.runner_id),
+      version: numeric(contract.version ?? 1),
       channel: RunnerChannelSchema.parse(contract.channel),
       enabled: Boolean(contract.active),
       active: Boolean(contract.active) &&
-        millis(contract.effective_from) <= Date.now() &&
-        (contract.effective_to === null || millis(contract.effective_to) > Date.now()),
+        millis(contract.effective_from) <= now &&
+        (contract.effective_to === null || millis(contract.effective_to) > now),
       effectiveFrom: millis(contract.effective_from),
       effectiveTo: contract.effective_to === null ? null : millis(contract.effective_to),
     };
@@ -909,8 +937,8 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
       return { ...base, leg: "first-mile", fixedConsignmentFeeKobo: numeric(contract.fixed_consignment_fee_kobo) };
     }
     if (contract.leg === "second-mile") {
-      if (contract.weight_capacity_kg === null) {
-        throw new LogisticsError(503, "contract-invalid", "Second-Mile Runner Contract has no actual weight capacity");
+      if (contract.weight_capacity_kg === null || contract.volume_capacity_cm3 === null) {
+        throw new LogisticsError(503, "contract-invalid", "Second-Mile Runner Contract requires weight and volume capacities");
       }
       return {
         ...base,
@@ -922,6 +950,7 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
           distanceKm: numeric(contract.rate_distance_km),
         },
         weightCapacityKg: numeric(contract.weight_capacity_kg),
+        volumeCapacityCm3: numeric(contract.volume_capacity_cm3),
       };
     }
     if (contract.leg === "last-mile") {
@@ -937,8 +966,8 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
     if (contract.leg === "first-mile" && (!Number.isSafeInteger(contract.fixedConsignmentFeeKobo) || contract.fixedConsignmentFeeKobo! < 0)) {
       throw new LogisticsError(400, "invalid-contract", "First-Mile Runner Contract requires a fixed consignment fee");
     }
-    if (contract.leg === "second-mile" && !contract.rate) {
-      throw new LogisticsError(400, "invalid-contract", "Second-Mile Runner Contract requires normalized weight/distance rates");
+    if (contract.leg === "second-mile" && (!contract.rate || !contract.weightCapacityKg || !contract.volumeCapacityCm3)) {
+      throw new LogisticsError(400, "invalid-contract", "Second-Mile Runner Contract requires normalized rates and weight/volume capacities");
     }
     if (contract.leg === "last-mile" && !contract.floorRate) {
       throw new LogisticsError(400, "invalid-contract", "Last-Mile Runner Contract requires a Floor Rate");
@@ -948,24 +977,34 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
       ...(contract.bagCapacity !== null && contract.bagCapacity !== undefined ? { bagCapacity: contract.bagCapacity } : {}),
     } : null;
     await afterLogisticsCommit(this.redis, () => this.db.transaction(async (tx) => {
+      const existing = await one(tx, sql`SELECT version FROM runner_contracts WHERE id = ${contract.id} FOR UPDATE`);
+      const historical = await one(tx, sql`SELECT MAX(version)::int AS version FROM runner_contract_history WHERE id = ${contract.id}`);
+      const version = Math.max(numeric(existing?.version ?? 0), numeric(historical?.version ?? 0)) + 1;
       await tx.execute(sql`
         INSERT INTO runner_contracts (
-          id, runner_id, leg, channel, active, fixed_consignment_fee_kobo, rate_amount_kobo,
-          rate_weight_amount, rate_weight_unit_kg, rate_distance_km, weight_capacity_kg, floor_rate,
+          id, runner_id, leg, channel, version, active, fixed_consignment_fee_kobo, rate_amount_kobo,
+          rate_weight_amount, rate_weight_unit_kg, rate_distance_km, weight_capacity_kg, volume_capacity_cm3, floor_rate,
           effective_from, effective_to, created_at
         ) VALUES (
-          ${contract.id}, ${contract.runnerId}, ${contract.leg}, ${contract.channel}, ${contract.active},
+          ${contract.id}, ${contract.runnerId}, ${contract.leg}, ${contract.channel}, ${version}, ${contract.active},
           ${contract.fixedConsignmentFeeKobo ?? null}, ${contract.rate?.amountKobo ?? null},
           ${contract.rate?.weightAmount ?? null}, ${contract.rate?.weightUnitKg ?? null},
-          ${contract.rate?.distanceKm ?? null}, ${contract.weightCapacityKg ?? null}, ${floorRate ? JSON.stringify(floorRate) : null}::jsonb,
-          ${date(contract.effectiveFrom)}, ${date(contract.effectiveTo)}, ${date(now)}
+          ${contract.rate?.distanceKm ?? null}, ${contract.weightCapacityKg ?? null}, ${contract.volumeCapacityCm3 ?? null},
+          ${floorRate ? JSON.stringify(floorRate) : null}::jsonb, ${date(contract.effectiveFrom)}, ${date(contract.effectiveTo)}, ${date(now)}
         )
         ON CONFLICT (id) DO UPDATE SET
-          runner_id = EXCLUDED.runner_id, leg = EXCLUDED.leg, channel = EXCLUDED.channel, active = EXCLUDED.active,
+          runner_id = EXCLUDED.runner_id, leg = EXCLUDED.leg, channel = EXCLUDED.channel, version = EXCLUDED.version, active = EXCLUDED.active,
           fixed_consignment_fee_kobo = EXCLUDED.fixed_consignment_fee_kobo, rate_amount_kobo = EXCLUDED.rate_amount_kobo,
           rate_weight_amount = EXCLUDED.rate_weight_amount, rate_weight_unit_kg = EXCLUDED.rate_weight_unit_kg,
-          rate_distance_km = EXCLUDED.rate_distance_km, weight_capacity_kg = EXCLUDED.weight_capacity_kg, floor_rate = EXCLUDED.floor_rate,
+          rate_distance_km = EXCLUDED.rate_distance_km, weight_capacity_kg = EXCLUDED.weight_capacity_kg,
+          volume_capacity_cm3 = EXCLUDED.volume_capacity_cm3, floor_rate = EXCLUDED.floor_rate,
           effective_from = EXCLUDED.effective_from, effective_to = EXCLUDED.effective_to
+      `);
+      const stored = requireRow(await one(tx, sql`SELECT * FROM runner_contracts WHERE id = ${contract.id}`), "Runner Contract was not saved");
+      const snapshot = this.runnerContractProjection(stored, now);
+      await tx.execute(sql`
+        INSERT INTO runner_contract_history (id, version, snapshot, created_by, created_at)
+        VALUES (${contract.id}, ${version}, ${JSON.stringify(snapshot)}::jsonb, ${actor.id}, ${date(now)})
       `);
       await appendOutbox(tx, {
         id: `outbox:runner-contract:${contract.id}:${now}`,
@@ -973,7 +1012,7 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
         aggregateId: contract.id,
         eventType: "logistics.runner-contract.saved",
         dedupeKey: `logistics.runner-contract.saved:${contract.id}:${now}`,
-        payload: { actorId: actor.id, contractId: contract.id, runnerId: contract.runnerId, active: contract.active },
+        payload: { actorId: actor.id, contractId: contract.id, runnerId: contract.runnerId, version, active: contract.active },
         now,
       });
     }), { config: true });
@@ -984,9 +1023,14 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
   async retireRunnerContract(actor: OpsActor, contractId: string, now: number) {
     await afterLogisticsCommit(this.redis, () => this.db.transaction(async (tx) => {
       const changed = await rows(tx, sql`
-        UPDATE runner_contracts SET active = false WHERE id = ${contractId} AND active = true RETURNING id
+        UPDATE runner_contracts SET active = false, version = version + 1 WHERE id = ${contractId} AND active = true RETURNING *
       `);
       if (changed.length === 0) throw new LogisticsError(404, "not-found", "Active Runner Contract not found");
+      const snapshot = this.runnerContractProjection(changed[0]!);
+      await tx.execute(sql`
+        INSERT INTO runner_contract_history (id, version, snapshot, created_by, created_at)
+        VALUES (${contractId}, ${snapshot.version}, ${JSON.stringify(snapshot)}::jsonb, ${actor.id}, ${date(now)})
+      `);
       await appendOutbox(tx, {
         id: `outbox:runner-contract-retired:${contractId}:${now}`,
         aggregateType: "runner-contract",
@@ -1065,30 +1109,6 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
     return saved;
   }
 
-  async setRouteRunnerPreference(actor: OpsActor, routeId: string, legId: string, channel: RunnerChannel, now: number) {
-    const route = requireRow(await one(this.db, sql`
-      SELECT r.leg, origin.market_id
-      FROM logistics_routes r
-      JOIN logistics_network_points origin ON origin.id = r.origin_point_id
-      WHERE r.id = ${routeId} OR r.id = ${legId}
-        OR (r.id || ':' || r.version::text) IN (${routeId}, ${legId})
-      ORDER BY origin.market_id, r.version DESC LIMIT 1
-    `), "Route leg and Market mapping not found");
-    const existing = await one(this.db, sql`
-      SELECT * FROM dispatch_policies WHERE market_id = ${route.market_id} AND leg = ${route.leg} AND active = true
-    `);
-    await this.saveDispatchPolicy(actor, {
-      ...(existing ? { id: text(existing.id) } : {}),
-      marketId: text(route.market_id),
-      leg: text(route.leg) as RunnerLeg,
-      preferredChannel: channel,
-      advantageWindowMs: existing ? numeric(existing.preferred_window_ms) : 120_000,
-      openWindowMs: existing ? numeric(existing.all_runner_window_ms) : 480_000,
-      gigEnabled: existing ? Boolean(existing.gig_enabled) : false,
-      active: true,
-    }, now);
-  }
-
   private async plannedRoutes(executor: Executor, pointId: string | undefined, now: number): Promise<Array<Record<string, unknown>>> {
     const plans = await rows(executor, sql`
       SELECT p.*,
@@ -1112,7 +1132,11 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
       const groupIds = parseJson(plan.group_ids as string[]);
       const [tripRows, groups, loads] = await Promise.all([
         rows(executor, sql`
-          SELECT t.*, origin.market_id, r.origin_point_id, r.destination_point_id,
+          SELECT t.*, COALESCE(origin.market_id, (
+          SELECT cart.market_id FROM fulfillment_plan_groups plan_group
+          JOIN fulfillment_carts cart ON cart.delivery_group_id = plan_group.delivery_group_id
+          WHERE plan_group.plan_id = t.plan_id ORDER BY cart.market_id, cart.cart_id LIMIT 1
+        )) AS market_id, r.origin_point_id, r.destination_point_id,
             origin.name AS origin_name, origin.latitude AS origin_latitude, origin.longitude AS origin_longitude,
             destination.name AS destination_name, destination.latitude AS destination_latitude, destination.longitude AS destination_longitude,
             a.id AS assignment_id, a.runner_id, a.runner_channel, a.runner_payable_kobo
@@ -1229,13 +1253,41 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
       deliveryGroupId: optional(stop.delivery_group_id as string | null),
       location: { latitude: numeric(stop.latitude), longitude: numeric(stop.longitude) },
       instructions: optional(stop.instructions as string | null),
+      ...(stop.manifest !== null && stop.manifest !== undefined ? { manifest: parseJson(stop.manifest) } : {}),
     };
+  }
+
+  async listSellerTrips(actor: ParticipantActor) {
+    if (actor.role !== "seller") throw new LogisticsError(403, "forbidden", "Seller Trips require the Seller role");
+    return rows(this.db, sql`
+      SELECT trip.id AS trip_id, trip.status,
+        COALESCE(jsonb_agg(DISTINCT cart.market_id), '[]'::jsonb) AS market_ids,
+        COALESCE(jsonb_agg(DISTINCT packaging.product_id), '[]'::jsonb) AS product_ids,
+        COALESCE(SUM(packaging.bag_count), 0)::int AS bag_count
+      FROM fulfillment_trips trip
+      JOIN fulfillment_plan_groups membership ON membership.plan_id = trip.plan_id
+      JOIN fulfillment_carts cart ON cart.delivery_group_id = membership.delivery_group_id
+      JOIN fulfillment_checkout_quotes quote ON quote.cart_id = cart.cart_id
+        AND quote.snapshot->'firstMileRoute'->>'id' = trip.route_id
+        AND (quote.snapshot->'firstMileRoute'->>'version')::integer = trip.route_version
+      JOIN fulfillment_product_packaging packaging ON packaging.cart_id = cart.cart_id
+      JOIN seller_listings listing ON listing.id = packaging.seller_listing_id
+      WHERE trip.leg = 'first-mile' AND trip.status IN ('assigned', 'in-progress') AND listing.seller_id = ${actor.id}
+      GROUP BY trip.id, trip.status, trip.created_at
+      ORDER BY trip.created_at, trip.id
+    `).then((trips) => trips.map((trip) => ({
+      tripId: text(trip.trip_id),
+      status: text(trip.status),
+      marketIds: parseJson(trip.market_ids as string[]),
+      productIds: parseJson(trip.product_ids as string[]),
+      bagCount: numeric(trip.bag_count),
+    })));
   }
 
   async listRunnerOffers(actor: RunnerActor, now: number, leg?: RunnerLeg) {
     const result = await rows(this.db, sql`
       SELECT o.*, t.plan_id, t.leg, t.route_id, t.route_version, t.proposed_geometry,
-        t.proposed_distance_meters, t.proposed_duration_ms, t.second_mile_load_id, t.status AS trip_status,
+        t.proposed_distance_meters, t.proposed_duration_ms, t.second_mile_load_id, t.fixed_runner_payable_kobo, t.payable_snapshot, t.status AS trip_status,
         origin.market_id, r.origin_point_id, r.destination_point_id
       FROM dispatch_offers o
       JOIN fulfillment_trips t ON t.id = o.trip_id
@@ -1261,7 +1313,7 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
   async listRunnerAssignments(actor: RunnerActor, now: number, leg?: RunnerLeg): Promise<AssignedRunnerTripView[]> {
     const result = await rows(this.db, sql`
       SELECT o.*, t.plan_id, t.leg, t.route_id, t.route_version, t.proposed_geometry,
-        t.proposed_distance_meters, t.proposed_duration_ms, t.second_mile_load_id, t.status AS trip_status,
+        t.proposed_distance_meters, t.proposed_duration_ms, t.second_mile_load_id, t.fixed_runner_payable_kobo, t.payable_snapshot, t.status AS trip_status,
         origin.market_id, r.origin_point_id, r.destination_point_id,
         a.id AS assignment_id, a.accepted_at AS assignment_accepted_at
       FROM dispatch_assignments a
@@ -1347,7 +1399,7 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
   async runnerOffer(actor: RunnerActor, offerId: string, now: number) {
     const row = requireRow(await one(this.db, sql`
       SELECT o.*, t.plan_id, t.leg, t.route_id, t.route_version, t.proposed_geometry,
-        t.proposed_distance_meters, t.proposed_duration_ms, t.second_mile_load_id, t.status AS trip_status,
+        t.proposed_distance_meters, t.proposed_duration_ms, t.second_mile_load_id, t.fixed_runner_payable_kobo, t.payable_snapshot, t.status AS trip_status,
         origin.market_id, r.origin_point_id, r.destination_point_id
       FROM dispatch_offers o
       JOIN fulfillment_trips t ON t.id = o.trip_id
@@ -1377,8 +1429,7 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
     const contract = offeredContractId ? await one(executor, sql`
       SELECT * FROM runner_contracts
       WHERE id = ${offeredContractId} AND runner_id = ${text(row.runner_id)} AND leg = ${leg}
-        AND channel = ${text(row.runner_channel)} AND active = true AND effective_from <= ${date(now)}
-        AND (effective_to IS NULL OR effective_to > ${date(now)})
+        AND channel = ${text(row.runner_channel)}
     `) : await one(executor, sql`
       SELECT * FROM runner_contracts
       WHERE runner_id = ${text(row.runner_id)} AND leg = ${leg} AND channel = ${text(row.runner_channel)}
@@ -1444,14 +1495,13 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
     const snapshotRoute = (rawSnapshot.route ?? rawSnapshot) as unknown;
     const parsedRoute = LogisticsRouteSchema.safeParse(snapshotRoute);
     const baseRoute = parsedRoute.success ? parsedRoute.data : null;
-    if (!baseRoute && !row.origin_point_id) throw new LogisticsError(503, "offer-incomplete", "Runner Offer has no valid route snapshot");
     const route = LogisticsRouteSchema.parse({
       ...(baseRoute ?? {}),
       id: text(row.route_id),
       version: numeric(row.route_version),
       leg,
-      originPointId: text(row.origin_point_id ?? baseRoute?.originPointId),
-      destinationPointId: optional(row.destination_point_id as string | null) ?? baseRoute?.destinationPointId,
+      originPointId: text(row.origin_point_id ?? baseRoute?.originPointId ?? stops[0]?.point_id ?? stops[0]?.id),
+      destinationPointId: optional(row.destination_point_id as string | null) ?? baseRoute?.destinationPointId ?? optional(stops.at(-1)?.point_id as string | null) ?? optional(stops.at(-1)?.id as string | null),
       geometry: parseJson(row.proposed_geometry),
       distanceMeters: numeric(row.proposed_distance_meters),
       durationMs: numeric(row.proposed_duration_ms),
@@ -1491,6 +1541,29 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
     }
 
     if (leg === "second-mile") {
+      const snapshotLoad = record(rawSnapshot.load);
+      const snapshotCapacity = record(rawSnapshot.capacity);
+      const snapshotEarning = record(rawSnapshot.earningSnapshot);
+      if (snapshotLoad && snapshotCapacity && snapshotEarning) {
+        const actualWeightKg = numeric(snapshotLoad.actualWeightKg);
+        const actualVolumeCm3 = numeric(snapshotLoad.actualVolumeCm3);
+        const weightCapacityKg = numeric(contract.weight_capacity_kg);
+        const volumeCapacityCm3 = numeric(contract.volume_capacity_cm3);
+        if (actualWeightKg <= 0 || actualVolumeCm3 <= 0 || actualWeightKg > weightCapacityKg || actualVolumeCm3 > volumeCapacityCm3) return null;
+        load = offeredLoad(rawSnapshot, snapshotLoad);
+        capacity = offeredCapacity(rawSnapshot, snapshotCapacity as { used: number; limit: number; unit: string }, actualWeightKg, "kg");
+        return this.completeRunnerOffer(
+          row,
+          route,
+          load,
+          capacity,
+          groups,
+          contract,
+          rawSnapshot,
+          numeric(snapshotEarning.runnerPayableKobo ?? snapshotEarning.amountKobo),
+          record(snapshotEarning.calculation) ?? {},
+        );
+      }
       const secondMileLoad = requireRow(await one(executor, sql`
         SELECT l.*, COALESCE((SELECT jsonb_agg(lc.cart_id ORDER BY lc.sequence)
           FROM second_mile_load_carts lc WHERE lc.load_id = l.id), '[]'::jsonb) AS cart_ids,
@@ -1500,12 +1573,28 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
             WHERE lc.load_id = l.id), 0)::float AS reference_weight_kg
         FROM second_mile_loads l WHERE l.id = ${row.second_mile_load_id}
       `), "Second-Mile load not found");
-      const referenceWeightKg = numeric(secondMileLoad.reference_weight_kg);
-      const actualWeightKg = numeric(secondMileLoad.actual_weight_kg);
-      const actualVolumeCm3 = numeric(secondMileLoad.actual_volume_cm3);
+      const secondMileLoads = await rows(executor, sql`
+        SELECT l.*, COALESCE((SELECT jsonb_agg(lc.cart_id ORDER BY lc.sequence)
+          FROM second_mile_load_carts lc WHERE lc.load_id = l.id), '[]'::jsonb) AS cart_ids,
+          COALESCE((SELECT SUM(p.reference_weight_kg * p.bag_count)
+            FROM second_mile_load_carts lc JOIN fulfillment_product_packaging p ON p.cart_id = lc.cart_id
+            WHERE lc.load_id = l.id), 0)::float AS reference_weight_kg
+        FROM second_mile_loads l
+        WHERE l.id = ${row.second_mile_load_id} OR EXISTS (
+          SELECT 1 FROM fulfillment_trip_pallets membership WHERE membership.trip_id = ${text(row.trip_id)} AND membership.load_id = l.id
+        )
+        ORDER BY l.id
+      `);
+      const referenceWeightKg = secondMileLoads.reduce((sum, load) => sum + numeric(load.reference_weight_kg), 0);
+      const actualWeightKg = secondMileLoads.reduce((sum, load) => sum + numeric(load.actual_weight_kg), 0);
+      const actualVolumeCm3 = secondMileLoads.reduce((sum, load) => sum + numeric(load.actual_volume_cm3), 0);
+      const totalBagCount = secondMileLoads.reduce((sum, load) => sum + numeric(load.declared_bag_count), 0);
       const weightCapacityKg = numeric(contract.weight_capacity_kg);
-      if (actualWeightKg <= 0 || actualVolumeCm3 <= 0 || weightCapacityKg <= 0 || actualWeightKg > weightCapacityKg ||
-          secondMileLoad.weight_capacity_kg === null || actualWeightKg > numeric(secondMileLoad.weight_capacity_kg)) return null;
+      const volumeCapacityCm3 = numeric(contract.volume_capacity_cm3);
+      if (actualWeightKg <= 0 || actualVolumeCm3 <= 0 || weightCapacityKg <= 0 || volumeCapacityCm3 <= 0 ||
+          actualWeightKg > weightCapacityKg || actualVolumeCm3 > volumeCapacityCm3 ||
+          secondMileLoads.some((load) => load.weight_capacity_kg === null || load.volume_capacity_cm3 === null ||
+            actualWeightKg > numeric(load.weight_capacity_kg) || actualVolumeCm3 > numeric(load.volume_capacity_cm3))) return null;
       const rate = {
         amountKobo: numeric(contract.rate_amount_kobo),
         weightAmount: numeric(contract.rate_weight_amount),
@@ -1517,14 +1606,15 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
       load = offeredLoad(rawSnapshot, {
         secondMileLoadId: text(secondMileLoad.id),
         palletId: text(secondMileLoad.pallet_id),
-        cartIds: parseJson(secondMileLoad.cart_ids as string[]),
-        bagCount: numeric(secondMileLoad.declared_bag_count),
+        palletIds: secondMileLoads.map((load) => text(load.pallet_id)),
+        cartIds: [...new Set(secondMileLoads.flatMap((load) => parseJson(load.cart_ids as string[])))],
+        bagCount: totalBagCount,
         declaredVolumeCm3: groups.reduce((sum, group) => sum + numeric(group.volume_cm3), 0),
         actualWeightKg,
         actualVolumeCm3,
         referenceWeightKg,
       });
-      if (numeric(load.bagCount) !== numeric(secondMileLoad.declared_bag_count) || numeric(load.referenceWeightKg) !== referenceWeightKg ||
+      if (numeric(load.bagCount) !== totalBagCount || numeric(load.referenceWeightKg) !== referenceWeightKg ||
           numeric(load.actualWeightKg) !== actualWeightKg || numeric(load.actualVolumeCm3) !== actualVolumeCm3) {
         throw new LogisticsError(503, "offer-incomplete", "Second-Mile load snapshot does not match its sealed Pallet measurements");
       }
@@ -1587,7 +1677,8 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
     calculation: Record<string, unknown>,
   ): RunnerOfferView {
     const storedEarning = rawSnapshot.earningSnapshot as Record<string, unknown> | undefined;
-    const runnerPayableKobo = storedEarning ? numeric(storedEarning.runnerPayableKobo ?? storedEarning.amountKobo) : calculatedPayableKobo;
+    const fixedPayable = row.fixed_runner_payable_kobo === null || row.fixed_runner_payable_kobo === undefined ? null : numeric(row.fixed_runner_payable_kobo);
+    const runnerPayableKobo = storedEarning ? numeric(storedEarning.runnerPayableKobo ?? storedEarning.amountKobo) : fixedPayable ?? calculatedPayableKobo;
     if (!Number.isSafeInteger(runnerPayableKobo) || runnerPayableKobo < 0) {
       throw new LogisticsError(503, "earning-snapshot-invalid", "Runner earning snapshot is invalid");
     }
@@ -1601,6 +1692,7 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
       offeredAt: millis(row.offered_at),
       expiresAt: millis(row.expires_at),
       route,
+      fixedRunnerPayableKobo: runnerPayableKobo,
       tripStatus: text(row.trip_status),
       load,
       capacity,
@@ -1609,7 +1701,7 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
         contractId: storedEarning?.contractId ? text(storedEarning.contractId) : text(contract.id),
         runnerPayableKobo,
         amountKobo: runnerPayableKobo,
-        calculation: storedEarning?.calculation ?? calculation,
+        calculation: storedEarning?.calculation ?? parseJson(row.payable_snapshot as Record<string, unknown> | null) ?? calculation,
       },
       deliveryGroups: groups.map((group) => ({
         id: text(group.id),
@@ -1640,7 +1732,7 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
       }
       const row = requireRow(await one(tx, sql`
         SELECT o.*, t.plan_id, t.leg, t.route_id, t.route_version, t.proposed_geometry,
-          t.proposed_distance_meters, t.proposed_duration_ms, t.second_mile_load_id, t.status AS trip_status,
+          t.proposed_distance_meters, t.proposed_duration_ms, t.second_mile_load_id, t.fixed_runner_payable_kobo, t.payable_snapshot, t.status AS trip_status,
           origin.market_id, r.origin_point_id, r.destination_point_id
         FROM dispatch_offers o
         JOIN fulfillment_trips t ON t.id = o.trip_id
@@ -1752,7 +1844,7 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
     `);
     if (carts.length === 0) throw new LogisticsError(404, "not-found", "Buyer Delivery Group not found");
     const cartIds = carts.map((cart) => text(cart.cart_id));
-    const [finalEvents, activeTrips] = await Promise.all([
+    const [finalEvents, activeTrips, executionTrips, homePlans] = await Promise.all([
       rows(this.db, sql`
         SELECT DISTINCT s.subject_id FROM custody_events e
         JOIN custody_event_subjects s ON s.event_id = e.id
@@ -1765,6 +1857,19 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
         WHERE pg.delivery_group_id = ${deliveryGroupId} AND t.leg = 'last-mile'
           AND t.status IN ('assigned', 'in-progress')
       `),
+      rows(this.db, sql`
+        SELECT t.leg, t.status, t.created_at, t.completed_at, t.proposed_duration_ms
+        FROM fulfillment_trips t
+        JOIN fulfillment_plan_groups pg ON pg.plan_id = t.plan_id
+        WHERE pg.delivery_group_id = ${deliveryGroupId} AND t.status <> 'cancelled'
+          AND (t.execution_plan_id IS NOT NULL OR t.leg = 'last-mile')
+        ORDER BY t.created_at, t.id
+      `),
+      rows(this.db, sql`
+        SELECT version, snapshot, created_at FROM execution_plans
+        WHERE delivery_group_id = ${deliveryGroupId} AND status NOT IN ('draft', 'cancelled')
+        ORDER BY version DESC LIMIT 1
+      `),
     ]);
     const allReady = carts.every((cart) => cart.payment_status === "paid" && cart.preparation_status === "ready-for-collection");
     const allPaid = carts.every((cart) => cart.payment_status === "paid");
@@ -1776,7 +1881,51 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
     const itemized = charges.charges as Record<string, unknown> | undefined;
     const deliveryKobo = numeric(charges.deliveryKobo ?? charges.deliveryTotalKobo ?? charges.totalKobo ?? itemized?.totalKobo ?? 0);
     const goodsKobo = numeric(charges.goodsKobo ?? charges.goodsTotalKobo ?? 0);
-    const updatedAt = Math.max(millis(group.updated_at), ...carts.map((cart) => millis(cart.updated_at)));
+    const updatedAt = Math.max(
+      millis(group.updated_at),
+      ...carts.map((cart) => millis(cart.updated_at)),
+      ...executionTrips.map((trip) => millis(trip.created_at)),
+      ...homePlans.map((plan) => millis(plan.created_at)),
+    );
+    const quotedArrivals = (Array.isArray(charges.cartQuotes) ? charges.cartQuotes : []).flatMap((value) => {
+      const quote = record(value);
+      const snapshot = record(quote?.snapshot);
+      const path = record(snapshot?.cartPath);
+      if (!quote || !snapshot || !path) return [];
+      const lastMile = record(snapshot.standaloneLastMileRoute);
+      const durationMs = numeric(path.totalEstimatedDurationMs) + numeric(lastMile?.durationMs ?? 0);
+      const createdAt = numeric(quote.createdAt);
+      if (!Number.isSafeInteger(createdAt) || !Number.isFinite(durationMs)) return [];
+      return [{ earliestAt: createdAt + durationMs, latestAt: createdAt + durationMs }];
+    });
+    let etaRange = quotedArrivals.length > 0 ? {
+      earliestAt: Math.max(...quotedArrivals.map((range) => range.earliestAt)),
+      latestAt: Math.max(...quotedArrivals.map((range) => range.latestAt)),
+    } : null;
+    const lastMileTrips = executionTrips.filter((trip) => text(trip.leg) === "last-mile");
+    const secondMileTrips = executionTrips.filter((trip) => text(trip.leg) === "second-mile");
+    const homePlan = homePlans[0];
+    if (lastMileTrips.length > 0) {
+      const arrivalAt = Math.max(...lastMileTrips.map((trip) => trip.completed_at === null
+        ? millis(trip.created_at) + numeric(trip.proposed_duration_ms)
+        : millis(trip.completed_at)));
+      etaRange = { earliestAt: arrivalAt, latestAt: arrivalAt };
+    } else if (homePlan) {
+      const snapshot = parseJson(homePlan.snapshot as { route?: { durationMs?: number } });
+      const durationMs = numeric(snapshot.route?.durationMs);
+      if (Number.isFinite(durationMs)) {
+        const arrivalAt = millis(homePlan.created_at) + durationMs;
+        etaRange = { earliestAt: arrivalAt, latestAt: arrivalAt };
+      }
+    } else if (secondMileTrips.length > 0) {
+      const lastMileDurationMs = group.mode === "home" ? Math.max(0, ...(Array.isArray(charges.standaloneLastMileRoutes) ? charges.standaloneLastMileRoutes : []).map((entry) => {
+        const route = record(record(entry)?.route);
+        return numeric(route?.durationMs ?? 0);
+      })) : 0;
+      const arrivalAt = Math.max(...secondMileTrips.map((trip) =>
+        (trip.completed_at === null ? millis(trip.created_at) + numeric(trip.proposed_duration_ms) : millis(trip.completed_at)) + lastMileDurationMs));
+      etaRange = { earliestAt: arrivalAt, latestAt: arrivalAt };
+    }
     return projectBuyerFulfillment({
       id: deliveryGroupId,
       status,
@@ -1787,6 +1936,7 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
       },
       goodsKobo,
       deliveryKobo,
+      etaRange,
       outstandingDemurrageKobo: numeric(group.outstanding_demurrage_kobo ?? charges.outstandingDemurrageKobo ?? 0),
       collectionAvailableFrom: group.collection_available_from ? millis(group.collection_available_from) : charges.collectionAvailableFrom === undefined ? null : numeric(charges.collectionAvailableFrom),
       prepaidStorageEndsAt: group.prepaid_storage_ends_at ? millis(group.prepaid_storage_ends_at) : charges.prepaidStorageEndsAt === undefined ? null : numeric(charges.prepaidStorageEndsAt),
@@ -2068,7 +2218,11 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
     return afterLogisticsCommit(this.redis, () => this.db.transaction(async (tx) => {
       await this.assertOperatorScope(tx, scope, pointId, "dispatch");
       const trip = requireRow(await one(tx, sql`
-        SELECT t.*, origin.market_id, r.origin_point_id, r.destination_point_id,
+        SELECT t.*, COALESCE(origin.market_id, (
+          SELECT cart.market_id FROM fulfillment_plan_groups plan_group
+          JOIN fulfillment_carts cart ON cart.delivery_group_id = plan_group.delivery_group_id
+          WHERE plan_group.plan_id = t.plan_id ORDER BY cart.market_id, cart.cart_id LIMIT 1
+        )) AS market_id, r.origin_point_id, r.destination_point_id,
           COALESCE((SELECT jsonb_agg(pg.delivery_group_id) FROM fulfillment_plan_groups pg WHERE pg.plan_id = t.plan_id), '[]'::jsonb) AS group_ids
         FROM fulfillment_trips t
         LEFT JOIN logistics_routes r ON r.id = t.route_id AND r.version = t.route_version
@@ -2117,7 +2271,7 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
       if (!storedRouteSnapshot.earningSnapshot) {
         const offerRow = requireRow(await one(tx, sql`
           SELECT o.*, t.plan_id, t.leg, t.route_id, t.route_version, t.proposed_geometry,
-            t.proposed_distance_meters, t.proposed_duration_ms, t.second_mile_load_id, t.status AS trip_status,
+            t.proposed_distance_meters, t.proposed_duration_ms, t.second_mile_load_id, t.fixed_runner_payable_kobo, t.payable_snapshot, t.status AS trip_status,
             origin.market_id, r.origin_point_id, r.destination_point_id
           FROM dispatch_offers o JOIN fulfillment_trips t ON t.id = o.trip_id
           LEFT JOIN logistics_routes r ON r.id = t.route_id AND r.version = t.route_version
@@ -2358,7 +2512,7 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
 
   async confirmCustodyChallenge(actor: ParticipantActor | OperatorScope, input: CustodyConfirmationInput, secret: string, now: number) {
     let invalidation: EpochInvalidation = {};
-    return afterLogisticsCommit(this.redis, () => this.db.transaction(async (tx) => {
+    const projection = await afterLogisticsCommit(this.redis, () => this.db.transaction(async (tx) => {
       const prior = await one(tx, sql`SELECT * FROM custody_events WHERE id = ${input.eventId}`);
       if (prior) {
         const actorId = actor.kind === "operator" ? actor.participantId : actor.id;
@@ -2454,6 +2608,12 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
           occurredAt: input.occurredAt,
           now,
         });
+        await this.recordSecondMileWorksheet(tx, {
+          tripId: text(challenge.trip_id),
+          actorId: actor.kind === "operator" ? actor.participantId : actor.id,
+          photoRefs,
+          now,
+        });
       }
       if (state === "confirmed" && decoded.action === "sortation-receipt" && decoded.pointId) {
         await planSecondMileLoadsAtPoint(tx, decoded.pointId, now, this.presence);
@@ -2461,6 +2621,30 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
       const stored = requireRow(await one(tx, sql`SELECT * FROM custody_events WHERE id = ${input.eventId}`), "Custody Event was not stored");
       return this.custodyEventProjection(stored, false);
     }), () => invalidation);
+    const completed = await one(this.db, sql`
+      SELECT assignment.id AS assignment_id, trip.id AS trip_id
+      FROM custody_events event
+      JOIN fulfillment_trips trip ON trip.id = event.trip_id AND trip.status = 'completed'
+      JOIN dispatch_assignments assignment ON assignment.trip_id = trip.id
+      WHERE event.id = ${input.eventId}
+    `);
+    if (completed) {
+      const assignmentId = text(completed.assignment_id);
+      try {
+        await settleCompletedRunnerAssignment(new DrizzleFulfillmentPayoutStore(this.db), assignmentId);
+      } catch (error) {
+        await this.db.execute(sql`
+          INSERT INTO fulfillment_outbox (id, aggregate_type, aggregate_id, event_type, dedupe_key, payload, status, available_at, created_at)
+          VALUES (
+            ${`outbox:payment-triage:${assignmentId}`}, 'fulfillment-trip', ${text(completed.trip_id)},
+            'fulfillment.payment.triage', ${`fulfillment.payment.triage:${assignmentId}`},
+            ${JSON.stringify({ assignmentId, reason: error instanceof Error ? error.message : String(error) })}::jsonb,
+            'pending', ${date(now)}, ${date(now)}
+          ) ON CONFLICT (dedupe_key) DO NOTHING
+        `);
+      }
+    }
+    return projection;
   }
 
   private async custodyDisplayInvalidation(tx: Transaction, tripId: string | null, subjects: CustodySubjectsInput): Promise<EpochInvalidation> {
@@ -2491,6 +2675,102 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
     };
   }
 
+  private async recordSecondMileWorksheet(tx: Transaction, input: {
+    tripId: string;
+    actorId: string;
+    photoRefs: string[];
+    now: number;
+  }): Promise<void> {
+    const completed = await one(tx, sql`
+      SELECT t.id, t.started_at, t.completed_at, t.proposed_distance_meters, t.actual_distance_meters,
+        t.fixed_runner_payable_kobo, t.payable_snapshot, a.runner_id, a.contract_id, a.runner_payable_kobo,
+        offer.id AS offer_id, offer.route_snapshot
+      FROM fulfillment_trips t
+      JOIN dispatch_assignments a ON a.trip_id = t.id
+      JOIN dispatch_offers offer ON offer.id = a.offer_id
+      WHERE t.id = ${input.tripId} AND t.leg = 'second-mile' AND t.status = 'completed'
+      LIMIT 1
+    `);
+    if (!completed) return;
+    const totals = requireRow(await one(tx, sql`
+      SELECT COUNT(*)::int AS load_count, SUM(actual_weight_kg)::float8 AS actual_weight_kg,
+        SUM(actual_volume_cm3)::float8 AS actual_volume_cm3
+      FROM second_mile_loads
+      WHERE id IN (
+        SELECT load_id FROM fulfillment_trip_pallets WHERE trip_id = ${input.tripId}
+        UNION
+        SELECT second_mile_load_id FROM fulfillment_trips WHERE id = ${input.tripId}
+      )
+    `), "Completed Second-Mile Pallets were not stored");
+    const contractRow = requireRow(await one(tx, sql`SELECT * FROM runner_contracts WHERE id = ${text(completed.contract_id)}`), "Accepted Runner Contract was not stored");
+    const assignedContract = this.runnerContractProjection(contractRow, input.now);
+    if (assignedContract.leg !== "second-mile") throw new LogisticsError(503, "contract-invalid", "Second-Mile Worksheet requires its accepted Second-Mile Contract");
+    const acceptedRunnerPayableKobo = numeric(completed.runner_payable_kobo);
+    if (completed.fixed_runner_payable_kobo !== null && numeric(completed.fixed_runner_payable_kobo) !== acceptedRunnerPayableKobo) {
+      throw new LogisticsError(503, "accepted-payable-mismatch", "Trip and assignment accepted payables disagree");
+    }
+    const routeSnapshot = parseJson(completed.route_snapshot as Record<string, unknown>);
+    const earningSnapshot = parseJson(routeSnapshot.earningSnapshot as Record<string, unknown>);
+    if (numeric(earningSnapshot.runnerPayableKobo) !== acceptedRunnerPayableKobo) {
+      throw new LogisticsError(503, "accepted-payable-mismatch", "Offer and assignment accepted payables disagree");
+    }
+    const actualDistanceKm = completed.actual_distance_meters === null ? null : numeric(completed.actual_distance_meters) / 1_000;
+    const worksheet = actualSecondMileWorksheet({
+      acceptedRunnerPayableKobo,
+      verifiedWeightKg: numeric(totals.actual_weight_kg),
+      actualDistanceKm,
+      assignedContract,
+    });
+    const discrepancies = await rows(tx, sql`
+      SELECT discrepancy.id FROM packaging_discrepancies discrepancy
+      WHERE discrepancy.status = 'open' AND discrepancy.cart_id IN (
+        SELECT membership.cart_id FROM fulfillment_trip_pallets trip_pallet
+        JOIN second_mile_load_carts membership ON membership.load_id = trip_pallet.load_id
+        WHERE trip_pallet.trip_id = ${input.tripId}
+        UNION
+        SELECT membership.cart_id FROM second_mile_load_carts membership
+        WHERE membership.load_id = (SELECT second_mile_load_id FROM fulfillment_trips WHERE id = ${input.tripId})
+      )
+      ORDER BY discrepancy.id
+    `);
+    const calculationSnapshot = {
+      formula: "accepted fixed whole-trip Runner payable; actuals are reconciliation facts",
+      acceptedOfferId: text(completed.offer_id),
+      acceptedRunnerPayableKobo,
+      acceptedPayableSnapshot: parseJson(completed.payable_snapshot as Record<string, unknown>),
+      acceptedOfferSnapshot: routeSnapshot,
+      estimatedDistanceMeters: numeric(completed.proposed_distance_meters),
+      actualDistanceMeters: completed.actual_distance_meters === null ? null : numeric(completed.actual_distance_meters),
+      actualVolumeCm3: numeric(totals.actual_volume_cm3),
+      palletCount: numeric(totals.load_count),
+      openDiscrepancyIds: discrepancies.map((row) => text(row.id)),
+      evidenceRefs: input.photoRefs,
+    };
+    const worksheetId = `second-mile-worksheet:${input.tripId}`;
+    await tx.execute(sql`
+      INSERT INTO manual_payout_worksheets (
+        id, worksheet_type, trip_id, runner_id, contract_id, actual_weight_kg, actual_distance_km,
+        normalized_rate, period_start, period_end, calculation_snapshot, calculated_amount_kobo,
+        proposed_amount_kobo, status, created_by, created_at
+      ) VALUES (
+        ${worksheetId}, 'second-mile', ${input.tripId}, ${worksheet.runnerId}, ${worksheet.contractId},
+        ${worksheet.verifiedWeightKg}, ${worksheet.actualDistanceKm},
+        ${JSON.stringify({ numerator: worksheet.normalizedRate.numerator.toString(), denominator: worksheet.normalizedRate.denominator.toString() })}::jsonb,
+        ${date(millis(completed.started_at))}, ${date(millis(completed.completed_at))}, ${JSON.stringify(calculationSnapshot)}::jsonb,
+        ${worksheet.amountKobo}, ${worksheet.amountKobo}, ${discrepancies.length > 0 ? "pending" : "approved"},
+        ${input.actorId}, ${date(input.now)}
+      ) ON CONFLICT (id) DO NOTHING
+    `);
+    const stored = requireRow(await one(tx, sql`SELECT * FROM manual_payout_worksheets WHERE id = ${worksheetId}`), "Second-Mile Worksheet was not stored");
+    const storedSnapshot = parseJson(stored.calculation_snapshot as Record<string, unknown>);
+    if (text(stored.trip_id) !== input.tripId || text(stored.runner_id) !== worksheet.runnerId ||
+        numeric(stored.calculated_amount_kobo) !== acceptedRunnerPayableKobo ||
+        numeric(stored.actual_weight_kg) !== worksheet.verifiedWeightKg ||
+        text(storedSnapshot.acceptedOfferId) !== text(completed.offer_id)) {
+      throw new LogisticsError(409, "worksheet-write-once", "A completed Trip cannot replace its accepted Worksheet");
+    }
+  }
+
   private async applyConfirmedTripCustody(tx: Transaction, input: {
     tripId: string;
     action: CustodyChallengeWrite["action"];
@@ -2513,6 +2793,52 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
       confirmedAt: input.now,
     };
     if (input.action === "pickup" || input.action === "load") {
+      if (input.action === "load" && trip.status === "in-progress") {
+        if (!input.pointId) throw new LogisticsError(409, "custody-stop-mismatch", "Mid-trip loading requires its Point");
+        const stop = requireRow(await one(tx, sql`
+          SELECT * FROM fulfillment_trip_stops
+          WHERE trip_id = ${input.tripId} AND point_id = ${input.pointId} AND kind = 'sortation' AND sequence > 1
+            AND completed_at IS NULL FOR UPDATE
+        `), "Mid-trip load must match one incomplete Sortation stop");
+        const manifest = parseJson(stop.manifest as { loadPalletIds?: string[]; unloadPalletIds?: string[] } | null);
+        const loadPalletIds = manifest?.loadPalletIds ?? [];
+        const subjectIds = new Set(input.subjects.palletIds ?? []);
+        if (loadPalletIds.length === 0 || subjectIds.size !== loadPalletIds.length || loadPalletIds.some((id) => !subjectIds.has(id))) {
+          throw new LogisticsError(409, "custody-subject-mismatch", "Mid-trip loading must name exactly the stop's load Pallets");
+        }
+        const loads = await rows(tx, sql`
+          SELECT id, pallet_id FROM second_mile_loads WHERE pallet_id = ANY(${textArray(loadPalletIds)}::text[]) FOR UPDATE
+        `);
+        if (loads.length !== loadPalletIds.length) throw new LogisticsError(409, "custody-subject-mismatch", "Load Pallets are unavailable");
+        await tx.execute(sql`
+          UPDATE second_mile_loads SET status = 'in-transit'
+          WHERE pallet_id = ANY(${textArray(loadPalletIds)}::text[]) AND status = 'sealed'
+        `);
+        await appendOutbox(tx, {
+          id: `outbox:stop-loaded:${text(stop.id)}:${input.eventId}`,
+          aggregateType: "fulfillment-trip",
+          aggregateId: input.tripId,
+          eventType: "logistics.trip-stop.loaded",
+          dedupeKey: `logistics.trip-stop.loaded:${text(stop.id)}:${input.eventId}`,
+          payload: { tripId: input.tripId, stopId: text(stop.id), pointId: input.pointId, palletIds: loadPalletIds, evidence },
+          now: input.now,
+        });
+        const receipt = manifest?.unloadPalletIds?.length ? await one(tx, sql`
+          SELECT event.id FROM custody_events event
+          JOIN custody_challenges challenge ON challenge.id = event.challenge_id
+          WHERE event.trip_id = ${input.tripId} AND event.action = 'sortation-receipt' AND event.confirmation_state = 'confirmed'
+            AND challenge.subjects->>'pointId' = ${input.pointId}
+          LIMIT 1
+        `) : { id: "not-required" };
+        if (receipt) {
+          await tx.execute(sql`UPDATE fulfillment_trip_stops SET completed_at = ${date(input.occurredAt)} WHERE id = ${text(stop.id)} AND completed_at IS NULL`);
+        }
+        const incomplete = await one(tx, sql`SELECT COUNT(*)::int AS count FROM fulfillment_trip_stops WHERE trip_id = ${input.tripId} AND completed_at IS NULL`);
+        if (numeric(incomplete?.count) === 0) {
+          await tx.execute(sql`UPDATE fulfillment_trips SET status = 'completed', completed_at = ${date(input.occurredAt)} WHERE id = ${input.tripId} AND status = 'in-progress'`);
+        }
+        return;
+      }
       if (trip.status !== "assigned" || trip.started_at !== null) {
         throw new LogisticsError(409, "manifest-already-locked", "A Trip manifest can be locked only once before pickup");
       }
@@ -2608,79 +2934,41 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
       if (trip.leg !== "second-mile" || trip.status !== "in-progress" || trip.started_at === null) {
         throw new LogisticsError(409, "trip-not-in-progress", "Sortation transfer receipt requires an in-progress Second-Mile Trip with a locked manifest");
       }
-      const load = requireRow(await one(tx, sql`
-        SELECT * FROM second_mile_loads WHERE id = ${trip.second_mile_load_id} FOR UPDATE
-      `), "Second-Mile load not found for Sortation transfer receipt");
-      if (load.status !== "sealed") throw new LogisticsError(409, "load-not-sealed", "Sortation transfer receipt requires a sealed load");
       if (!input.pointId) throw new LogisticsError(409, "custody-stop-mismatch", "Sortation transfer receipt requires its destination Point");
-      const destinationStops = await rows(tx, sql`
+      const destinationStop = requireRow(await one(tx, sql`
         SELECT * FROM fulfillment_trip_stops
         WHERE trip_id = ${input.tripId} AND kind = 'sortation' AND point_id = ${input.pointId} AND sequence > 1
-        FOR UPDATE
+          AND completed_at IS NULL FOR UPDATE
+      `), "Sortation transfer receipt must match one incomplete destination stop");
+      const manifest = parseJson(destinationStop.manifest as { loadPalletIds?: string[]; unloadPalletIds?: string[] } | null);
+      const unloadPalletIds = manifest?.unloadPalletIds ?? [];
+      const subjectIds = new Set(input.subjects.palletIds ?? []);
+      if (unloadPalletIds.length === 0 || subjectIds.size !== unloadPalletIds.length || unloadPalletIds.some((id) => !subjectIds.has(id))) {
+        throw new LogisticsError(409, "custody-subject-mismatch", "Sortation receipt must name exactly the stop's unload Pallets");
+      }
+      const loads = await rows(tx, sql`
+        SELECT id, pallet_id FROM second_mile_loads WHERE pallet_id = ANY(${textArray(unloadPalletIds)}::text[]) FOR UPDATE
       `);
-      if (destinationStops.length !== 1 || destinationStops[0]!.completed_at !== null) {
-        throw new LogisticsError(409, "custody-stop-mismatch", "Sortation transfer receipt must match one incomplete destination stop");
-      }
-      const destinationStop = destinationStops[0]!;
-      const members = await rows(tx, sql`
-        SELECT c.* FROM second_mile_load_carts lc
-        JOIN fulfillment_carts c ON c.cart_id = lc.cart_id
-        WHERE lc.load_id = ${text(load.id)} ORDER BY lc.sequence, c.cart_id FOR UPDATE OF c
-      `);
-      const memberCartIds = new Set(members.map((cart) => text(cart.cart_id)));
-      const palletIds = input.subjects.palletIds ?? [];
-      if (palletIds.length > 0 && (palletIds.length !== 1 || palletIds[0] !== load.pallet_id)) {
-        throw new LogisticsError(409, "custody-subject-mismatch", "Pallet subjects must identify this Trip's Second-Mile load");
-      }
-      const subjectCartIds = new Set(input.subjects.cartIds ?? []);
-      const productIds = [...new Set(input.subjects.productIds ?? [])];
-      if (productIds.length > 0) {
-        const products = await rows(tx, sql`
-          SELECT packaging.product_id, packaging.cart_id FROM fulfillment_product_packaging packaging
-          JOIN second_mile_load_carts membership ON membership.cart_id = packaging.cart_id
-          WHERE membership.load_id = ${text(load.id)} AND packaging.product_id = ANY(${textArray(productIds)}::text[])
-        `);
-        if (products.length !== productIds.length) throw new LogisticsError(409, "custody-subject-mismatch", "Every Product subject must belong to this load");
-        for (const product of products) subjectCartIds.add(text(product.cart_id));
-      }
-      if ((input.subjects.cartIds?.length || productIds.length > 0) &&
-          (subjectCartIds.size !== memberCartIds.size || [...memberCartIds].some((cartId) => !subjectCartIds.has(cartId)))) {
-        throw new LogisticsError(409, "partial-load-receipt", "Sortation transfer receipt must name every member Cart, or use the whole Pallet");
-      }
+      if (loads.length !== unloadPalletIds.length) throw new LogisticsError(409, "custody-subject-mismatch", "Unload Pallets are unavailable");
       await tx.execute(sql`
         UPDATE second_mile_loads SET status = 'received', received_at = ${date(input.occurredAt)}
-        WHERE id = ${text(load.id)} AND status = 'sealed'
+        WHERE pallet_id = ANY(${textArray(unloadPalletIds)}::text[]) AND status IN ('sealed', 'in-transit')
       `);
       await appendOutbox(tx, {
-        id: `outbox:second-mile-load-received:${text(load.id)}`,
-        aggregateType: "second-mile-load",
-        aggregateId: text(load.id),
-        eventType: "logistics.second-mile-load.received",
-        dedupeKey: `logistics.second-mile-load.received:${text(load.id)}`,
-        payload: { loadId: text(load.id), palletId: text(load.pallet_id), tripId: input.tripId, pointId: input.pointId, cartIds: [...memberCartIds], receivedAt: input.occurredAt, evidence },
-        now: input.now,
-      });
-      await tx.execute(sql`
-        UPDATE fulfillment_trip_stops SET completed_at = ${date(input.occurredAt)}
-        WHERE id = ${text(destinationStop.id)} AND completed_at IS NULL
-      `);
-      await appendOutbox(tx, {
-        id: `outbox:trip-stop-completed:${text(destinationStop.id)}:${input.eventId}`,
+        id: `outbox:second-mile-loads-received:${text(destinationStop.id)}:${input.eventId}`,
         aggregateType: "fulfillment-trip",
         aggregateId: input.tripId,
-        eventType: "logistics.trip-stop.completed",
-        dedupeKey: `logistics.trip-stop.completed:${text(destinationStop.id)}`,
-        payload: { tripId: input.tripId, stopId: text(destinationStop.id), pointId: input.pointId, evidence },
+        eventType: "logistics.second-mile-loads.received",
+        dedupeKey: `logistics.second-mile-loads.received:${text(destinationStop.id)}:${input.eventId}`,
+        payload: { tripId: input.tripId, stopId: text(destinationStop.id), pointId: input.pointId, palletIds: unloadPalletIds, receivedAt: input.occurredAt, evidence },
         now: input.now,
       });
-      const incomplete = await one(tx, sql`
-        SELECT COUNT(*)::int AS count FROM fulfillment_trip_stops WHERE trip_id = ${input.tripId} AND completed_at IS NULL
-      `);
+      if (!manifest?.loadPalletIds?.length) {
+        await tx.execute(sql`UPDATE fulfillment_trip_stops SET completed_at = ${date(input.occurredAt)} WHERE id = ${text(destinationStop.id)} AND completed_at IS NULL`);
+      }
+      const incomplete = await one(tx, sql`SELECT COUNT(*)::int AS count FROM fulfillment_trip_stops WHERE trip_id = ${input.tripId} AND completed_at IS NULL`);
       if (numeric(incomplete?.count) === 0) {
-        await tx.execute(sql`
-          UPDATE fulfillment_trips SET status = 'completed', completed_at = ${date(input.occurredAt)}
-          WHERE id = ${input.tripId} AND status = 'in-progress'
-        `);
+        await tx.execute(sql`UPDATE fulfillment_trips SET status = 'completed', completed_at = ${date(input.occurredAt)} WHERE id = ${input.tripId} AND status = 'in-progress'`);
         await appendOutbox(tx, {
           id: `outbox:trip-completed:${input.tripId}`,
           aggregateType: "fulfillment-trip",
@@ -2705,15 +2993,6 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
       if (new Set(rawSubjects).size !== rawSubjects.length) {
         throw new LogisticsError(409, "custody-subject-mismatch", "Consolidation receipt subjects must be unique");
       }
-      const load = requireRow(await one(tx, sql`
-        SELECT * FROM second_mile_loads WHERE id = ${trip.second_mile_load_id} FOR UPDATE
-      `), "Second-Mile load not found for consolidation receipt");
-      if (load.status !== "sealed") {
-        throw new LogisticsError(409, "load-not-sealed", "Consolidation receipt requires a sealed Second-Mile load");
-      }
-      if (!input.pointId || input.pointId !== text(load.consolidation_point_id)) {
-        throw new LogisticsError(409, "custody-stop-mismatch", "Consolidation receipt must occur at the load's destination Point");
-      }
       const destinationStops = await rows(tx, sql`
         SELECT * FROM fulfillment_trip_stops
         WHERE trip_id = ${input.tripId} AND kind = 'consolidation' AND point_id = ${input.pointId}
@@ -2725,6 +3004,70 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
       const destinationStop = destinationStops[0]!;
       if (destinationStop.completed_at !== null) {
         throw new LogisticsError(409, "stop-already-completed", "Consolidation destination stop is already complete");
+      }
+      const manifest = parseJson(destinationStop.manifest as { unloadPalletIds?: string[] } | null);
+      const manifestPalletIds = manifest?.unloadPalletIds ?? [];
+      if (manifestPalletIds.length > 0) {
+        const subjectIds = new Set(input.subjects.palletIds ?? []);
+        if (subjectIds.size !== manifestPalletIds.length || manifestPalletIds.some((id) => !subjectIds.has(id))) {
+          throw new LogisticsError(409, "custody-subject-mismatch", "Consolidation receipt must name exactly the stop's unload Pallets");
+        }
+        const manifestLoads = await rows(tx, sql`
+          SELECT * FROM second_mile_loads WHERE pallet_id = ANY(${textArray(manifestPalletIds)}::text[]) FOR UPDATE
+        `);
+        if (manifestLoads.length !== manifestPalletIds.length || manifestLoads.some((load) =>
+          text(load.consolidation_point_id) !== input.pointId || !["sealed", "in-transit"].includes(text(load.status))
+        )) throw new LogisticsError(409, "load-not-ready", "Every manifest Pallet must be sealed and bound for this Consolidation Point");
+        await tx.execute(sql`
+          UPDATE second_mile_loads SET status = 'received', received_at = ${date(input.occurredAt)}
+          WHERE pallet_id = ANY(${textArray(manifestPalletIds)}::text[])
+        `);
+        const manifestMembers = await rows(tx, sql`
+          SELECT DISTINCT c.cart_id FROM second_mile_loads load
+          JOIN second_mile_load_carts membership ON membership.load_id = load.id
+          JOIN fulfillment_carts c ON c.cart_id = membership.cart_id
+          WHERE load.pallet_id = ANY(${textArray(manifestPalletIds)}::text[])
+        `);
+        const manifestCartIds = manifestMembers.map((cart) => text(cart.cart_id));
+        await tx.execute(sql`
+          UPDATE fulfillment_carts SET preparation_status = 'ready-for-collection', ready_at = ${date(input.occurredAt)}, updated_at = ${date(input.now)}
+          WHERE cart_id = ANY(${textArray(manifestCartIds)}::text[]) AND payment_status = 'paid'
+        `);
+        await tx.execute(sql`UPDATE fulfillment_trip_stops SET completed_at = ${date(input.occurredAt)} WHERE id = ${text(destinationStop.id)} AND completed_at IS NULL`);
+        for (const load of manifestLoads) {
+          await appendOutbox(tx, {
+            id: `outbox:second-mile-load-received:${text(load.id)}`,
+            aggregateType: "second-mile-load",
+            aggregateId: text(load.id),
+            eventType: "logistics.second-mile-load.received",
+            dedupeKey: `logistics.second-mile-load.received:${text(load.id)}`,
+            payload: { loadId: text(load.id), palletId: text(load.pallet_id), tripId: input.tripId, pointId: input.pointId, receivedAt: input.occurredAt, evidence },
+            now: input.now,
+          });
+        }
+        const incomplete = await one(tx, sql`SELECT COUNT(*)::int AS count FROM fulfillment_trip_stops WHERE trip_id = ${input.tripId} AND completed_at IS NULL`);
+        if (numeric(incomplete?.count) === 0) {
+          await tx.execute(sql`UPDATE fulfillment_trips SET status = 'completed', completed_at = ${date(input.occurredAt)} WHERE id = ${input.tripId} AND status = 'in-progress'`);
+          await appendOutbox(tx, {
+            id: `outbox:trip-completed:${input.tripId}`,
+            aggregateType: "fulfillment-trip",
+            aggregateId: input.tripId,
+            eventType: "logistics.trip.completed",
+            dedupeKey: `logistics.trip.completed:${input.tripId}`,
+            payload: { tripId: input.tripId, completedAt: input.occurredAt, finalStopId: text(destinationStop.id), evidence },
+            now: input.now,
+          });
+        }
+        return;
+      }
+      const load = requireRow(await one(tx, sql`
+        SELECT * FROM second_mile_loads WHERE id = ${trip.second_mile_load_id} FOR UPDATE
+      `), "Second-Mile load not found for consolidation receipt");
+      if (load.status !== "sealed") {
+        throw new LogisticsError(409, "load-not-sealed", "Consolidation receipt requires a sealed Second-Mile load");
+      }
+      if (!input.pointId || input.pointId !== text(load.consolidation_point_id)) {
+        throw new LogisticsError(409, "custody-stop-mismatch", "Consolidation receipt must occur at the load's destination Point");
       }
       const members = await rows(tx, sql`
         SELECT c.* FROM second_mile_load_carts lc
@@ -2970,8 +3313,11 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
       const assigned = await one(executor, sql`
         SELECT 1 AS allowed FROM dispatch_assignments WHERE trip_id = ${tripId} AND runner_id = ${actorId}
       `);
-      if (!assigned) throw new LogisticsError(403, "forbidden", "Custody requires the assigned Runner");
-      return;
+      if (assigned) return;
+      const sellerPickup = actor.role === "seller" && action === "pickup" && (subjects.productIds?.length ?? 0) > 0
+        ? await one(executor, sql`SELECT 1 AS allowed FROM fulfillment_trips WHERE id = ${tripId} AND leg = 'first-mile' AND status = 'assigned'`)
+        : null;
+      if (!sellerPickup) throw new LogisticsError(403, "forbidden", "Custody requires the assigned Runner or the First-Mile Product Seller");
     }
     const ids = [...(subjects.cartIds ?? []), ...(subjects.productIds ?? []), ...(subjects.palletIds ?? [])];
     if (ids.length === 0) throw new LogisticsError(400, "custody-subjects-required", "Custody requires Product, Cart, or Pallet subjects");
@@ -2999,7 +3345,9 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
     for (const palletId of subjects.palletIds ?? []) {
       const allowed = await one(executor, sql`
         SELECT 1 AS allowed FROM second_mile_loads load
-        JOIN fulfillment_trips trip ON trip.second_mile_load_id = load.id
+        JOIN fulfillment_trips trip ON trip.second_mile_load_id = load.id OR EXISTS (
+          SELECT 1 FROM fulfillment_trip_pallets membership WHERE membership.trip_id = trip.id AND membership.load_id = load.id
+        )
         JOIN dispatch_assignments assignment ON assignment.trip_id = trip.id
         WHERE load.pallet_id = ${palletId} AND assignment.runner_id = ${actorId}
       `);
@@ -3083,7 +3431,9 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
     for (const palletId of new Set(subjects.palletIds ?? [])) {
       const pallet = await one(executor, sql`
         SELECT load.id FROM second_mile_loads load
-        LEFT JOIN fulfillment_trips t ON t.second_mile_load_id = load.id
+        LEFT JOIN fulfillment_trips t ON t.second_mile_load_id = load.id OR EXISTS (
+          SELECT 1 FROM fulfillment_trip_pallets membership WHERE membership.trip_id = t.id AND membership.load_id = load.id
+        )
         LEFT JOIN logistics_routes r ON r.id = t.route_id AND r.version = t.route_version
         LEFT JOIN fulfillment_trip_stops s ON s.trip_id = t.id
         WHERE load.pallet_id = ${palletId}
@@ -3156,7 +3506,8 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
         calculation: {
           sourceFields: category === "second-mile" ? [
             { label: "Verified weight", value: numeric(worksheet.actual_weight_kg), unit: "kg" },
-            { label: "Actual distance", value: numeric(worksheet.actual_distance_km), unit: "km" },
+            { label: "Actual distance", value: worksheet.actual_distance_km === null ? null : numeric(worksheet.actual_distance_km), unit: "km" },
+            { label: "Accepted offer", value: text(calculationSnapshot.acceptedOfferId) },
             { label: "Runner Contract", value: text(worksheet.contract_id) },
           ] : [
             { label: "Actual volume-days", value: numeric(worksheet.actual_volume_days), unit: "cm³-days" },
@@ -3164,7 +3515,7 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
             { label: "Review period start", value: millis(worksheet.period_start) },
             { label: "Review period end", value: millis(worksheet.period_end) },
           ],
-          formula: text(calculationSnapshot.formula ?? (category === "second-mile" ? "ceil(actualWeightKg × actualDistanceKm × contract normalized rate)" : "actual volume-days × externally reviewed daily rent")),
+          formula: text(calculationSnapshot.formula ?? (category === "second-mile" ? "accepted fixed whole-trip Runner payable; actuals do not change it" : "actual volume-days × externally reviewed daily rent")),
           calculatedAmountKobo: numeric(worksheet.calculated_amount_kobo),
         },
         sourceEvidenceRefs: calculationSnapshot.evidenceRefs ?? worksheet.adjustment_evidence_refs ?? [],
@@ -3179,8 +3530,9 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
   async reviewManualWorksheet(actor: OpsActor, worksheetId: string, review: ManualWorksheetReview, now: number) {
     return this.db.transaction(async (tx) => {
       const worksheet = requireRow(await one(tx, sql`
-        SELECT w.* FROM manual_payout_worksheets w
+        SELECT w.*, assignment.id AS assignment_id FROM manual_payout_worksheets w
         LEFT JOIN fulfillment_trips t ON t.id = w.trip_id
+        LEFT JOIN dispatch_assignments assignment ON assignment.trip_id = w.trip_id
         WHERE w.id = ${worksheetId} AND w.worksheet_type = ${review.category}
           AND (${review.category} = 'consolidation' OR t.leg = 'second-mile')
         FOR UPDATE OF w
@@ -3188,24 +3540,26 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
       if (numeric(worksheet.calculated_amount_kobo) !== review.calculatedAmountKobo) {
         throw new LogisticsError(409, "worksheet-amount-mismatch", "Review cannot alter the calculated worksheet amount");
       }
+      const paidAt = review.category === "consolidation" ? now : null;
       await tx.execute(sql`
         INSERT INTO manual_payout_approvals (
           worksheet_id, decision, evidence_ref, note, decided_by, decided_at,
           external_payment_reference, external_payment_evidence_ref, paid_at
         ) VALUES (
           ${worksheetId}, 'approved', ${review.approvalEvidenceRef}, ${review.adjustmentReason}, ${actor.id}, ${date(now)},
-          ${review.externalReference}, ${review.externalEvidenceRef}, ${date(now)}
+          ${review.externalReference}, ${review.externalEvidenceRef}, ${date(paidAt)}
         )
         ON CONFLICT (worksheet_id) DO NOTHING
       `);
       const approval = requireRow(await one(tx, sql`SELECT * FROM manual_payout_approvals WHERE worksheet_id = ${worksheetId}`), "Worksheet review was not stored");
       this.assertManualReviewMatches(approval, actor, review, now);
       const auditMetadata = { category: review.category, approvalReference: review.approvalReference, calculatedAmountKobo: review.calculatedAmountKobo };
+      const evidenceRefs = [review.approvalEvidenceRef, ...(review.externalEvidenceRef ? [review.externalEvidenceRef] : [])];
       await tx.execute(sql`
         INSERT INTO governance_audit (id, actor_id, entity_type, entity_id, action, evidence_refs, metadata, occurred_at)
         VALUES (
           ${`manual-worksheet-review:${worksheetId}`}, ${actor.id}, 'manual-payout-worksheet', ${worksheetId},
-          'logistics.manual-worksheet.reviewed', ${textArray([review.approvalEvidenceRef, review.externalEvidenceRef])}::text[],
+          'logistics.manual-worksheet.reviewed', ${textArray(evidenceRefs)}::text[],
           ${JSON.stringify(auditMetadata)}::jsonb, ${date(now)}
         )
         ON CONFLICT (id) DO NOTHING
@@ -3217,24 +3571,31 @@ export class PostgresLogisticsRepository implements LogisticsRepository {
       if (worksheet.status === "pending") {
         await tx.execute(sql`UPDATE manual_payout_worksheets SET status = 'approved' WHERE id = ${worksheetId} AND status = 'pending'`);
       }
+      const settlement = review.category === "second-mile"
+        ? await settleCompletedRunnerAssignment(new DrizzleFulfillmentPayoutStore(tx), text(worksheet.assignment_id))
+        : null;
       await appendOutbox(tx, {
         id: `outbox:manual-worksheet-review:${worksheetId}`,
         aggregateType: "manual-payout-worksheet",
         aggregateId: worksheetId,
         eventType: "logistics.manual-worksheet.reviewed",
         dedupeKey: `logistics.manual-worksheet.reviewed:${worksheetId}`,
-        payload: { worksheetId, category: review.category, actorId: actor.id, calculatedAmountKobo: review.calculatedAmountKobo, approvalReference: review.approvalReference, externalReference: review.externalReference, externalEvidenceRef: review.externalEvidenceRef },
+        payload: { worksheetId, category: review.category, actorId: actor.id, calculatedAmountKobo: review.calculatedAmountKobo, approvalReference: review.approvalReference, externalReference: review.externalReference, externalEvidenceRef: review.externalEvidenceRef, settlementId: settlement?.record.id ?? null },
         now,
       });
-      return { worksheetId, category: review.category, status: "approved", calculatedAmountKobo: review.calculatedAmountKobo, providerDispatchCreated: false };
+      return { worksheetId, category: review.category, status: "approved", calculatedAmountKobo: review.calculatedAmountKobo, settlementId: settlement?.record.id ?? null, providerDispatchCreated: false };
     });
   }
 
   private assertManualReviewMatches(approval: Row, actor: OpsActor, review: ManualWorksheetReview, now: number): void {
+    const storedExternalReference = approval.external_payment_reference === null ? null : text(approval.external_payment_reference);
+    const storedExternalEvidenceRef = approval.external_payment_evidence_ref === null ? null : text(approval.external_payment_evidence_ref);
+    const storedPaidAt = approval.paid_at === null ? null : millis(approval.paid_at);
+    const expectedPaidAt = review.category === "consolidation" ? now : null;
     if (text(approval.decided_by) !== actor.id || millis(approval.decided_at) !== now ||
         text(approval.evidence_ref) !== review.approvalEvidenceRef || text(approval.note) !== review.adjustmentReason ||
-        text(approval.external_payment_reference) !== review.externalReference ||
-        text(approval.external_payment_evidence_ref) !== review.externalEvidenceRef || millis(approval.paid_at) !== now) {
+        storedExternalReference !== review.externalReference || storedExternalEvidenceRef !== review.externalEvidenceRef ||
+        storedPaidAt !== expectedPaidAt) {
       throw new LogisticsError(409, "review-write-once", "Manual approval and external payment evidence are write-once");
     }
   }

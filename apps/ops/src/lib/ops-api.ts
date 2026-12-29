@@ -1,4 +1,4 @@
-import type { CapabilityKind, InternalRunnerApplication, MarketConfig, MobilityVerification, OpsMarket, OpsStore, PickupLocation, PlatformDeliveryPayable, PoolAccountResolution, PoolSettlementAccount, RecoveryAction, RiderAssociation, RunnerPool, ShopItem, StoreRevision, TransportMode, TransportVerificationPolicy } from "./types";
+import type { CapabilityKind, InternalRunnerApplication, MarketConfig, MobilityVerification, OpsMarket, OpsStore, PickupLocation, PoolAccountResolution, PoolSettlementAccount, RecoveryAction, RiderAssociation, RunnerPool, ShopItem, StoreRevision, TransportMode, TransportVerificationPolicy } from "./types";
 
 export type { OpsMarket, ShopItemDictionaryEntry } from "./types";
 
@@ -156,15 +156,19 @@ export async function mergeShopItemDictionaryEntries(entryId: string, targetId: 
   await post(`/ops/api/admin/shop-item-dictionary/${id(entryId)}/merge`, { targetId });
 }
 
-export interface SettleRunInput {
-  mode: "completed" | "aborted" | "disputed";
-  ambiguous?: boolean;
-  requestedPlatformLossKobo?: number;
-  reason?: string;
-}
-
-export async function settleRun(runId: string, input: SettleRunInput): Promise<void> {
-  await post(`/ops/api/runs/${id(runId)}/settle`, input);
+export async function resolveFinalOrderDispute(cartId: string, input: {
+  resolution: {
+    mode: "completed" | "aborted" | "disputed" | "expired";
+    completedSellerIds?: string[];
+    ambiguous?: boolean;
+    requestedPlatformLossKobo?: number;
+    noWork?: boolean;
+    statutoryRemedy?: boolean;
+  };
+  reason: string;
+  evidenceRefs: string[];
+}): Promise<void> {
+  await post(`/ops/api/logistics/final-order-disputes/${id(cartId)}/resolution`, input);
 }
 
 export async function redriveSettlement(settlementId: string): Promise<void> {
@@ -373,39 +377,6 @@ export async function revalidateReservedGoodsClearance(clearanceId: string, reva
 
 export async function revokeReservedGoodsClearance(clearanceId: string, reason: string): Promise<void> {
   await post(`/ops/api/admin/reserved-goods-clearances/${id(clearanceId)}/revoke`, { reason });
-}
-
-export interface MeasurementInput {
-  measurementId: string;
-  packages: Array<{ packageId: string; actualWeightKg: number; dimensions?: { lengthCm: number; widthCm: number; heightCm: number }; notes?: string }>;
-  totalActualWeightKg: number;
-  scaleId: string;
-  scaleDisplayCaptureRefs: string[];
-  notes?: string;
-}
-
-export async function recordMeasurement(runId: string, input: MeasurementInput): Promise<void> {
-  await post(`/ops/api/admin/muster/runs/${id(runId)}/measurements`, input);
-}
-
-export interface CustodyExceptionInput {
-  event: "receipt" | "collection";
-  pointId: string;
-  challengeId: string;
-  challenge: string;
-  photoCaptureRef: string;
-  reason: string;
-  collectedByParticipantId?: string;
-  designatedReceiverName?: string;
-}
-
-export async function recordCustodyException(runId: string, input: CustodyExceptionInput): Promise<void> {
-  await post(`/ops/api/admin/muster/runs/${id(runId)}/custody-exception`, input);
-}
-
-export async function resolvePlatformDeliveryPayable(payableId: string, input: { externalReference: string; evidenceRef: string; note: string }): Promise<PlatformDeliveryPayable> {
-  const data = await post<{ payable: PlatformDeliveryPayable }>(`/ops/api/admin/platform-delivery-payables/${id(payableId)}/resolution`, input);
-  return data.payable;
 }
 
 export type { StoreRevision };

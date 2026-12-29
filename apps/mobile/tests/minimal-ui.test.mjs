@@ -18,7 +18,6 @@ const ownedScreens = [
   "app/buyer/negotiation.tsx",
   "app/buyer/cart.tsx",
   "app/buyer/checkout.tsx",
-  "app/buyer/run.tsx",
   "app/seller/index.tsx",
   "app/seller/join.tsx",
   "app/seller/store.tsx",
@@ -28,9 +27,7 @@ const ownedScreens = [
   "app/seller/negotiation.tsx",
   "app/seller/trip.tsx",
   "app/runner/index.tsx",
-  "app/runner/handoff.tsx",
   "app/notifications.tsx",
-  "app/receipt.tsx",
   "app/signin.tsx",
   "app/device-reset.tsx",
   "app/consumer-policy.tsx",
@@ -45,12 +42,13 @@ test("home screens do not duplicate existing tab navigation", () => {
   assert.doesNotMatch(sellerHome, /\/seller\/negotiations|\/seller\/trip/);
 });
 
-test("visible seller Trip labels are Run labels without changing the route", () => {
-  assert.match(sellerRun, /<Page title="Run">/);
-  assert.doesNotMatch(sellerRun, /title="Trip"|Active trips|this trip|View trip/);
+test("seller pickup uses the replacement First-Mile Trip screen", () => {
+  assert.match(sellerRun, /<Page title="First-Mile pickup">/);
+  assert.match(sellerRun, /issueSellerPickupChallenge/);
+  assert.doesNotMatch(sellerRun, /useSellerRun|RunMap|HandoffQrCard/);
   assert.match(sellerTabs, /name="trip"/);
-  assert.match(sellerTabs, /title: "Run"/);
-  assert.match(sellerTabs, /tabBarLabel: "Run"/);
+  assert.match(sellerTabs, /title: "Pickup"/);
+  assert.match(sellerTabs, /tabBarLabel: "Pickup"/);
 });
 
 test("long option lists use shared comboboxes and binary choices use compact options", () => {
@@ -58,16 +56,13 @@ test("long option lists use shared comboboxes and binary choices use compact opt
   assert.match(controls, /export function OptionGroup/);
   assert.match(post, /<ComboBox/);
   assert.match(checkout, /<ComboBox/);
-  assert.equal(checkout.match(/<OptionGroup/g)?.length, 1);
+  assert.equal(checkout.match(/<OptionGroup/g)?.length, 2);
 });
 
 test("concise UI preserves evidence, consent, and availability meaning", () => {
-  const buyerRun = read("app/buyer/run.tsx");
   const capture = read("src/features/capture-media.tsx");
   const signIn = read("app/signin.tsx");
   const recovery = read("app/device-reset.tsx");
-  assert.match(buyerRun, /Photo required · auto-confirm paused/);
-  assert.match(buyerRun, /settlement paused for review/);
   assert.match(capture, /Camera only · video up to 15 seconds/);
   for (const source of [signIn, recovery]) {
     assert.match(source, /biometric-capture-v2/);

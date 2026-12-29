@@ -1,7 +1,6 @@
 import type { MarketDO } from "../do/market-do.js";
 import type { ProductDO } from "../do/product-do.js";
 import type { CartDO } from "../do/cart-do.js";
-import type { RunDO } from "../do/run/run-do.js";
 import type { ParticipantDO } from "../do/participant-do.js";
 
 /**
@@ -14,7 +13,6 @@ export interface Env {
   MARKET_DO: DurableObjectNamespace<MarketDO>;
   PRODUCT_DO: DurableObjectNamespace<ProductDO>;
   CART_DO: DurableObjectNamespace<CartDO>;
-  RUN_DO: DurableObjectNamespace<RunDO>;
   PARTICIPANT_DO: DurableObjectNamespace<ParticipantDO>;
   ARCHIVE_QUEUE: Queue;
   PAYMENT_QUEUE: Queue;
@@ -36,14 +34,6 @@ export interface Env {
   /** Durable notification read API and participant realtime callback. */
   NOTIFICATIONS_URL?: string;
   NOTIFICATION_INTERNAL_TOKEN?: string;
-  /**
-   * Checkout payment gate: when truthy ("1"/"true"), checkout.requested must
-   * carry `paymentRef` naming a payments-worker hold that covers the
-   * checkout total (goods + delivery), and the hold is bound to the run.
-   * UNSET/empty/"false" is the dev default: checkout works unpaid, exactly as
-   * before — demo flows and e2e tests run without a PSP.
-   */
-  PAYMENTS_REQUIRED?: string;
   /** Identity service base URL for the /auth/* proxy (dev default: http://localhost:8789). */
   IDENTITY_URL?: string;
   /** Native deployed Worker-to-Worker identity path; URL proxy remains the local fallback. */

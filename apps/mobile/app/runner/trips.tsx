@@ -1,4 +1,4 @@
-import { Fragment, useState } from "react";
+import { Fragment, useState, type ReactNode } from "react";
 import { Text } from "react-native";
 import {
   acceptRunnerTrip,
@@ -6,10 +6,12 @@ import {
   getRunnerTripSellerContacts,
   listRunnerTrips,
   usePoll,
+  useActiveParticipant,
   type RunnerProposedTrip,
   type RunnerTripSellerContacts,
 } from "../../src/api";
 import { partitionRunnerTrips, ProposedRunnerTripCard, RunnerCustodyControl, runnerTripToCard } from "../../src/features/logistics";
+import { PayoutAccountCard } from "../../src/features/seller";
 import { Button, Card, KeyValue, Page, Section, s } from "../../src/ui";
 
 type PendingAction = {
@@ -111,6 +113,31 @@ function RunnerTripSection({
                 onRecorded={onCustodyRecorded}
               />
             ) : null}
+            {assigned && trip.offer.route.leg === "second-mile" && trip.tripStatus === "in-progress" ? trip.offer.route.stops.flatMap((stop) => {
+              if (!stop.manifest || !stop.pointId) return [];
+              const controls: ReactNode[] = [];
+              if (stop.manifest.unloadPalletIds.length > 0) {
+                controls.push(<RunnerCustodyControl
+                  key={`${stop.id}:unload`}
+                  tripId={trip.offer.tripId}
+                  action={stop.kind === "sortation" ? "sortation-receipt" : "consolidation-receipt"}
+                  subjects={{ palletIds: stop.manifest.unloadPalletIds }}
+                  title={`${stop.kind === "sortation" ? "Exchange receipt" : "Consolidation receipt"} · ${stop.pointId}`}
+                  onRecorded={onCustodyRecorded}
+                />);
+              }
+              if (stop.manifest.loadPalletIds.length > 0) {
+                controls.push(<RunnerCustodyControl
+                  key={`${stop.id}:load`}
+                  tripId={trip.offer.tripId}
+                  action="load"
+                  subjects={{ palletIds: stop.manifest.loadPalletIds }}
+                  title={`Mid-trip load · ${stop.pointId}`}
+                  onRecorded={onCustodyRecorded}
+                />);
+              }
+              return controls;
+            }) : null}
             {assigned && trip.offer.route.leg === "last-mile" && trip.tripStatus === "assigned" ? (
               <RunnerCustodyControl
                 key={`${trip.offer.tripId}:collection`}
@@ -139,6 +166,7 @@ function RunnerTripSection({
 }
 
 export default function RunnerTrips() {
+  const { participant } = useActiveParticipant();
   const poll = usePoll(() => listRunnerTrips(), 10000);
   const { firstMile, secondMile, lastMile } = partitionRunnerTrips(poll.data);
   const [pending, setPending] = useState<PendingAction>(null);
@@ -179,7 +207,8 @@ export default function RunnerTrips() {
 
   return (
     <Page title="Runner Trips">
-      <Text style={s.body}>Review routed work and estimated earnings before accepting. Assigned First-Mile Trips include seller pickup details.</Text>
+      <Text style={s.body}>Review routed work, stop manifests, and fixed trip payables before accepting. Assigned First-Mile Trips include seller pickup details.</Text>
+      {participant ? <PayoutAccountCard participantId={participant.id} recipientRole="runner" /> : null}
       <Button title="Refresh proposals" secondary disabled={pending !== null} onPress={refresh} />
       {mutationError ? <Card><Text style={s.body}>{mutationError}</Text><Button title="Retry proposals" secondary onPress={refresh} /></Card> : null}
       <RunnerTripSection

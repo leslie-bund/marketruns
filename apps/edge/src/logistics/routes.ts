@@ -1,6 +1,6 @@
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { z } from "zod";
-import { BagCategorySchema } from "@market-runs/proto";
+import { BagCategorySchema, SellerTripListSchema } from "@market-runs/proto";
 import type { SlidingWindowLimiter, SlidingWindowResult } from "@market-runs/redis";
 import type { Env } from "../config/env.js";
 import { edgeRedis } from "../config/redis.js";
@@ -9,8 +9,6 @@ import { participant, requireTransactionRole, requireVerifiedParticipant } from 
 import { requireOpsFinance, requireOpsRole } from "../ops-console/auth.js";
 import { createCachedLogisticsDatabase, createLogisticsDatabase, logisticsDatabaseConfigured } from "./db.js";
 import { PostgresLogisticsRepository, LogisticsError } from "./repository.js";
-import { PostgresLogisticsRouteCache } from "./postgres-route-cache.js";
-import { planProposedRunnerRoute, ProposedRouteUnavailableError, type LogisticsRouteCache } from "./route-planner.js";
 import {
   operatorOrganizationIdentity,
   operatorOrganizationProxyAuth,
@@ -28,14 +26,14 @@ import {
   LogisticsPointCommandSchema,
   LogisticsPointPatchSchema,
   LogisticsPointWriteSchema,
-  LogisticsRouteWriteSchema,
+  RouteRestrictionMutationSchema,
+  MarketPalletPolicyMutationSchema,
   LogisticsService,
   ManualWorksheetSubmissionSchema,
   OfferDeclineSchema,
   PackagingDiscrepancyMutationSchema,
   PackagingDiscrepancyReviewSchema,
   RunnerContractMutationSchema,
-  RunnerPreferenceMutationSchema,
   type LogisticsDisplayRuntime,
   type LogisticsParticipant,
 } from "./service.js";
@@ -57,9 +55,6 @@ export interface LogisticsRouteOptions {
   governanceStore?: GovernanceStore;
   redis?: LogisticsDisplayRuntime | null;
   waitUntil?: (promise: Promise<unknown>) => void;
-  routeCache?: LogisticsRouteCache;
-  osrmBaseUrl?: string;
-  fetchImpl?: typeof fetch;
 }
 
 export interface FulfillmentLogisticsRouteOptions extends LogisticsRouteOptions {
@@ -71,7 +66,6 @@ type ServiceHandler = (c: LogisticsContext, service: LogisticsService, resources
 
 function failure(error: unknown): Response {
   if (error instanceof LogisticsError) return errorResponse(error.status, error.code, error.message);
-  if (error instanceof ProposedRouteUnavailableError) return errorResponse(503, "route-unavailable", "No current OSRM road route is available; choose different Points or retry when routing is available");
   if (error instanceof z.ZodError) return errorResponse(400, "invalid-request", "Request failed validation", { issues: error.issues });
   return errorResponse(503, "logistics-unavailable", error instanceof Error ? error.message : String(error));
 }
@@ -157,6 +151,12 @@ const buyerOnly: MiddlewareHandler<LogisticsHonoEnvironment> = async (c, next) =
   await next();
 };
 
+const sellerOnly: MiddlewareHandler<LogisticsHonoEnvironment> = async (c, next) => {
+  const denied = await requireTransactionRole(c as Context<{ Bindings: Env }>, "seller");
+  if (denied) return denied;
+  await next();
+};
+
 const runnerOnly: MiddlewareHandler<LogisticsHonoEnvironment> = async (c, next) => {
   const denied = await requireTransactionRole(c as Context<{ Bindings: Env }>, "runner");
   if (denied) return denied;
@@ -183,21 +183,7 @@ function opsIdentity(c: LogisticsContext): string {
   return identity.id;
 }
 
-const RoutePreviewInputSchema = z.object({
-  originPointId: z.string().trim().min(1).max(200),
-  destinationPointId: z.string().trim().min(1).max(200),
-}).strict().refine((input) => input.originPointId !== input.destinationPointId, {
-  message: "Choose distinct origin and destination Points",
-});
-const RoutePreviewPointSchema = z.object({
-  id: z.string().min(1),
-  candidateForNewRoutes: z.boolean(),
-  location: z.object({
-    latitude: z.number().finite().min(-90).max(90),
-    longitude: z.number().finite().min(-180).max(180),
-  }).strict(),
-  marketIds: z.array(z.string().min(1)),
-});
+
 
 export function opsLogisticsRoutes(options: LogisticsRouteOptions = {}): Hono<LogisticsHonoEnvironment> {
   const app = new Hono<LogisticsHonoEnvironment>();
@@ -208,6 +194,19 @@ export function opsLogisticsRoutes(options: LogisticsRouteOptions = {}): Hono<Lo
   app.get("/routes", handle(options, async (_c, service) => jsonResponse({ routes: await service.routes() })));
   app.get("/bag-categories", handleCached(options, async (_c, service) => jsonResponse({ items: await service.bagCategories() })));
   app.get("/runner-contracts", handle(options, async (_c, service) => jsonResponse({ items: await service.runnerContracts() })));
+  app.get("/route-restrictions", handle(options, async (_c, service) => jsonResponse({ items: await service.routeRestrictions() })));
+  app.post("/route-restrictions", requireOpsRole("admin"), handle(options, async (c, service) =>
+    jsonResponse(await service.saveRouteRestriction(opsIdentity(c), await jsonBody(c, RouteRestrictionMutationSchema)), 201)));
+  app.delete("/route-restrictions/:restrictionId", requireOpsRole("admin"), handle(options, async (c, service) => {
+    await service.retireRouteRestriction(opsIdentity(c), pathParam(c, "restrictionId"));
+    return jsonResponse({ restrictionId: pathParam(c, "restrictionId"), active: false });
+  }));
+  app.get("/pallet-policies", handle(options, async (_c, service) => jsonResponse({ items: await service.marketPalletPolicies() })));
+  app.put("/markets/:marketId/pallet-policy", requireOpsRole("admin"), handle(options, async (c, service) =>
+    jsonResponse(await service.saveMarketPalletPolicy(opsIdentity(c), MarketPalletPolicyMutationSchema.parse({
+      ...await c.req.json().catch(() => null),
+      marketId: pathParam(c, "marketId"),
+    })))));
   app.get("/dispatch-policies", handle(options, async (_c, service) => jsonResponse({ items: await service.dispatchPolicies() })));
   app.get("/discrepancies", handle(options, async (_c, service) => jsonResponse({ discrepancies: await service.discrepancies() })));
   app.get("/payout-worksheets", handle(options, async (_c, service) => jsonResponse({ worksheets: await service.manualWorksheets() })));
@@ -221,53 +220,6 @@ export function opsLogisticsRoutes(options: LogisticsRouteOptions = {}): Hono<Lo
   app.delete("/points/:pointId", requireOpsRole("admin"), handle(options, async (c, service) => {
     await service.closePoint(opsIdentity(c), pathParam(c, "pointId"));
     return jsonResponse({ pointId: pathParam(c, "pointId"), operationalState: "closed" });
-  }));
-
-  app.post("/routes/preview", requireOpsRole("admin"), handle(options, async (c, service, resources) => {
-    const input = await jsonBody(c, RoutePreviewInputSchema);
-    const points = z.array(RoutePreviewPointSchema).parse(await service.points());
-    const origin = points.find((point) => point.id === input.originPointId);
-    const destination = points.find((point) => point.id === input.destinationPointId);
-    if (!origin || !destination) throw new LogisticsError(404, "unknown-point", "Every Route endpoint must exist");
-    if (!origin.candidateForNewRoutes || !destination.candidateForNewRoutes) {
-      throw new LogisticsError(409, "point-not-operational", "Route previews require operational, verified Points");
-    }
-    const marketIds = origin.marketIds;
-    if (marketIds.length === 0) throw new LogisticsError(409, "route-market-mismatch", "The origin Point needs an explicit Market mapping");
-    const cache = options.routeCache ?? (resources ? new PostgresLogisticsRouteCache(resources.db) : undefined);
-    if (!cache) throw new LogisticsError(503, "route-cache-unconfigured", "A Postgres logistics route cache is required");
-    const now = options.now?.() ?? Date.now();
-    const route = await planProposedRunnerRoute({
-      baseUrl: options.osrmBaseUrl ?? c.env.OSRM_BASE_URL ?? "",
-      origin: { id: origin.id, location: origin.location },
-      stops: [{ id: destination.id, location: destination.location }],
-      cache,
-      now,
-      ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
-    });
-    return jsonResponse({
-      originPointId: origin.id,
-      destinationPointId: destination.id,
-      marketIds,
-      geometry: { type: "LineString", coordinates: route.geometry.map((point) => [point.longitude, point.latitude]) },
-      distanceMeters: route.distanceMeters,
-      durationMs: route.durationMs,
-      calculatedAt: route.calculatedAt,
-      expiresAt: route.expiresAt,
-    });
-  }));
-  app.post("/routes", requireOpsRole("admin"), handle(options, async (c, service) =>
-    jsonResponse(await service.saveRoute(opsIdentity(c), await jsonBody(c, LogisticsRouteWriteSchema)), 201)));
-  app.put("/routes/:routeId", requireOpsRole("admin"), handle(options, async (c, service) =>
-    jsonResponse(await service.patchRoute(opsIdentity(c), pathParam(c, "routeId"), await c.req.json().catch(() => null)))));
-  app.delete("/routes/:routeId", requireOpsRole("admin"), handle(options, async (c, service) => {
-    await service.retireRoute(opsIdentity(c), pathParam(c, "routeId"));
-    return jsonResponse({ routeId: pathParam(c, "routeId"), active: false });
-  }));
-  app.post("/routes/:routeId/legs/:legId/runner-preference", requireOpsRole("admin"), handle(options, async (c, service) => {
-    const input = await jsonBody(c, RunnerPreferenceMutationSchema);
-    await service.setRouteRunnerPreference(opsIdentity(c), pathParam(c, "routeId"), pathParam(c, "legId"), input.channel);
-    return jsonResponse({ routeId: pathParam(c, "routeId"), legId: pathParam(c, "legId"), preferredChannel: input.channel });
   }));
 
   app.post("/bag-categories", requireOpsRole("admin"), handle(options, async (c, service) =>
@@ -398,6 +350,9 @@ export function fulfillmentLogisticsRoutes(options: FulfillmentLogisticsRouteOpt
 
   app.get("/delivery-groups/:deliveryGroupId/buyer-status", buyerOnly, handle(options, async (c, service) =>
     jsonResponse(await service.buyerDeliveryGroupStatus(participantIdentity(c), pathParam(c, "deliveryGroupId")))));
+
+  app.get("/seller/trips", sellerOnly, handle(options, async (c, service) =>
+    jsonResponse(SellerTripListSchema.parse({ trips: await service.sellerTrips(participantIdentity(c)) }))));
 
   app.get("/runner/trips", runnerTripsRateLimit(options), runnerOnly, handle(options, async (c, service) => {
     const query = z.object({ leg: z.enum(["first-mile", "second-mile", "last-mile"]).optional() }).strict().parse({ leg: c.req.query("leg") });

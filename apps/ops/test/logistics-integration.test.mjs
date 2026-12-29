@@ -39,7 +39,6 @@ const worksheet = {
 const submission = {
   worksheetId: "worksheet:1", category: "second-mile", calculatedAmountKobo: 250000,
   adjustmentReason: "Reviewed actual weight and distance", approvalReference: "approval:1", approvalEvidenceRef: "evidence:approval",
-  externalReference: "transfer:1", externalEvidenceRef: "evidence:transfer",
 };
 
 async function withFetch(mock, run) {
@@ -63,9 +62,10 @@ test("App adds one Logistics route while preserving existing routes", async () =
   assert.equal((source.match(/path="logistics"/g) ?? []).length, 1);
   assert.match(source, /const LogisticsPage = lazy\(\(\) => import\("\.\/pages\/LogisticsPage"\)\)/);
   assert.match(source, /const RunnerContractsPage = lazy\(\(\) => import\("\.\/pages\/RunnerContractsPage"\)\)/);
-  for (const path of ["runs", "disputes", "settlements", "ledger", "payments", "markets", "stores", "runner-pools", "runner-contracts", "participants", "archive", "events", "telemetry", "access", "roles", "biometric-diagnostics"]) {
+  for (const path of ["disputes", "settlements", "ledger", "payments", "markets", "stores", "runner-pools", "runner-contracts", "participants", "archive", "events", "telemetry", "access", "roles", "biometric-diagnostics"]) {
     assert.match(source, new RegExp(`path="${path}"`), path);
   }
+  assert.doesNotMatch(source, /path="runs"/);
 });
 
 test("network reads use the real endpoint and adapt operational points and flat dispatch policies", async () => {
@@ -94,7 +94,7 @@ test("route reads accept items envelopes and convert complete GeoJSON geometry w
   assert.equal(result.length, 1);
   assert.equal(result[0].legs[0].kind, "second-mile");
   assert.deepEqual(result[0].legs[0].geometry, [{ latitude: 6.45, longitude: 3.39 }, { latitude: 6.46, longitude: 3.4 }]);
-  assert.equal(result[0].legs[0].runnerChannelPreference, null);
+  assert.equal("runnerChannelPreference" in result[0].legs[0], false);
   assert.deepEqual(result[0].carts, []);
 });
 
@@ -131,14 +131,12 @@ test("mutations POST explicit paths and exact validated bodies", async () => {
     calls.push({ path, init });
     return Response.json({ ok: true });
   }, async () => {
-    await api.updateRouteRunnerPreference({ routeId: "route:1", legId: "leg:second mile", channel: "gig" });
     await api.updateLogisticsDispatchPolicy({ marketId: "Balogun", legKind: "last-mile", preferredChannel: "internal", advantageWindowMs: 120000, openWindowMs: 480000 });
     await api.submitLogisticsPayoutWorksheet(submission);
   });
   assert.deepEqual(calls.map(({ path, init }) => ({ path, method: init.method, body: JSON.parse(init.body) })), [
-    { path: "/ops/api/logistics/routes/route%3A1/legs/leg%3Asecond%20mile/runner-preference", method: "POST", body: { channel: "gig" } },
     { path: "/ops/api/logistics/dispatch-policies", method: "POST", body: { marketId: "Balogun", leg: "last-mile", preferredChannel: "internal", advantageWindowMs: 120000, openWindowMs: 480000 } },
-    { path: "/ops/api/logistics/payout-worksheets/worksheet%3A1/submission", method: "POST", body: { category: "second-mile", calculatedAmountKobo: 250000, adjustmentReason: submission.adjustmentReason, approvalReference: "approval:1", approvalEvidenceRef: "evidence:approval", externalReference: "transfer:1", externalEvidenceRef: "evidence:transfer" } },
+    { path: "/ops/api/logistics/payout-worksheets/worksheet%3A1/submission", method: "POST", body: { category: "second-mile", calculatedAmountKobo: 250000, adjustmentReason: submission.adjustmentReason, approvalReference: "approval:1", approvalEvidenceRef: "evidence:approval" } },
   ]);
   assert.ok(calls.every(({ init }) => init.credentials === "same-origin"));
 });
@@ -164,7 +162,7 @@ test("edge failures propagate and the page only reports success after awaiting m
   assert.match(source, /await action\(\);[\s\S]*setNotice\(success\);[\s\S]*refresh\(\);/);
   assert.match(source, /setMutationError\(reason instanceof Error/);
   assert.match(source, /const canManage = user\.role === "operator" \|\| user\.role === "admin"/);
-  assert.match(source, /readOnly=\{!canManage \|\| Boolean\(busy\)\}/);
+  assert.doesNotMatch(source, /updateRouteRunnerPreference/);
   assert.match(source, /disabled=\{!canManage \|\| Boolean\(busy\)\}/);
   assert.doesNotMatch(source, /demo|fixture|Math\.random|setTimeout/);
 });

@@ -1,73 +1,58 @@
-import { useEffect, useState } from "react";
-import { useLocalSearchParams } from "expo-router";
-import { Text } from "react-native";
-import { getHandoffChallenge, useActiveStore } from "../../src/api";
-import type { RunHandoff } from "@market-runs/proto";
-import { HandoffQrCard, RunMap, StopList, TripSummaryCard, useSellerRun } from "../../src/features/run";
+import { useState } from "react";
+import { Text, View } from "react-native";
+import QRCode from "react-native-qrcode-svg";
+import {
+  issueSellerPickupChallenge,
+  listSellerTrips,
+  usePoll,
+  type RunnerCustodyChallenge,
+} from "../../src/api";
 import { Button, Card, Page, Section, s } from "../../src/ui";
 
-function SellerPickupQr({ runId, handoff, now }: { runId: string; handoff: RunHandoff; now: number }) {
-  const [challenge, setChallenge] = useState<string>();
-  useEffect(() => {
-    setChallenge(undefined);
-    void getHandoffChallenge(runId, handoff.id).then(setChallenge).catch(() => setChallenge(undefined));
-  }, [runId, handoff.id]);
-  return <HandoffQrCard handoff={handoff} runId={runId} challenge={challenge} now={now} prompt="Show QR to the runner" />;
-}
-
-function inStoreScope(subject: { storeId?: string | undefined; exchangePoint: string }, storeId: string | undefined, exchangePoint: string): boolean {
-  return subject.storeId !== undefined ? subject.storeId === storeId : subject.exchangePoint === exchangePoint;
-}
-
-/**
- * The seller's Run view through this store's lens. Canonical Store ids scope
- * current stops and handoffs; exchangePoint remains the legacy record fallback.
- * The pending handoff shows the one-time QR the runner scans.
- */
 export default function SellerTrip() {
-  const { exchangePoint, runId, storeId } = useLocalSearchParams<{ exchangePoint?: string; runId?: string; storeId?: string }>();
-  const { store } = useActiveStore();
-  const run = useSellerRun(store, 15000, runId);
-  const [now, setNow] = useState(Date.now());
+  const resource = usePoll(listSellerTrips, 15_000);
+  const [selectedTripId, setSelectedTripId] = useState<string>();
+  const [challenge, setChallenge] = useState<RunnerCustodyChallenge | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const trips = resource.data ?? [];
+  const selected = trips.find((trip) => trip.tripId === selectedTripId) ?? trips[0];
 
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, []);
+  const issue = async () => {
+    if (!selected) return;
+    setBusy(true);
+    setError("");
+    try {
+      setChallenge(await issueSellerPickupChallenge(selected));
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
 
-  const current = run.run;
-  const scope = exchangePoint ?? store?.exchangePoint ?? "";
-  const canonicalStoreId = storeId ?? store?.id;
-
-  if (current === null) {
-    return (
-      <Page title="Run">
-        <Card>
-          <Text style={s.body}>{run.error ? `Could not load Run: ${run.error}` : "No active Run"}</Text>
-          {run.error ? <Button title="Retry" onPress={run.refresh} /> : null}
-        </Card>
-      </Page>
-    );
-  }
-
-  const stops = current.stops.filter((stop) => inStoreScope(stop, canonicalStoreId, scope));
-  const handoffs = current.handoffs.filter((handoff) => handoff.type === "pickup" && inStoreScope(handoff, canonicalStoreId, scope));
-
-  return (
-    <Page title="Run">
-      {run.runs.length > 1 ? <Section title="Active Runs">{run.runs.map((entry) => <Button key={entry.runId} title={current.id === entry.runId ? `Selected · ${entry.runId}` : entry.runId} secondary={current.id !== entry.runId} onPress={() => run.selectRun(entry.runId)} />)}</Section> : null}
-      <RunMap run={current} onlyExchangePoint={scope} />
-      <TripSummaryCard run={current} />
-
-      <Section title="Store stop">
-        {stops.length === 0 ? <Card><Text style={s.muted}>No stop at {scope}.</Text></Card> : null}
-        <StopList stops={stops} />
-      </Section>
-
-      <Section title="Pickup handoff">
-        {handoffs.length === 0 ? <Card><Text style={s.muted}>No pickup Handoff.</Text></Card> : null}
-        {handoffs.map((handoff) => <SellerPickupQr key={handoff.id} runId={current.id} handoff={handoff} now={now} />)}
-      </Section>
-    </Page>
-  );
+  return <Page title="First-Mile pickup">
+    {resource.error ? <Card><Text style={s.body}>{resource.error}</Text><Button title="Retry" onPress={resource.refresh} /></Card> : null}
+    {!resource.data && !resource.error ? <Card><Text style={s.muted}>Loading assigned pickups…</Text></Card> : null}
+    {resource.data && trips.length === 0 ? <Card><Text style={s.muted}>No assigned First-Mile pickups.</Text></Card> : null}
+    {trips.length > 1 ? <Section title="Assigned pickups">{trips.map((trip) => <Button
+      key={trip.tripId}
+      title={selected?.tripId === trip.tripId ? `Selected · ${trip.tripId}` : trip.tripId}
+      secondary={selected?.tripId !== trip.tripId}
+      onPress={() => { setSelectedTripId(trip.tripId); setChallenge(null); }}
+    />)}</Section> : null}
+    {selected ? <Section title="Pickup manifest">
+      <Card>
+        <Text style={s.body}>{selected.bagCount} {selected.bagCount === 1 ? "Bag" : "Bags"} · {selected.marketIds.join(", ")}</Text>
+        <Text style={s.muted}>{selected.status === "assigned" ? "Runner assigned" : "Pickup in progress"}</Text>
+        <Text style={s.muted}>{selected.productIds.length} accepted {selected.productIds.length === 1 ? "Product" : "Products"} from your Seller Listings</Text>
+        {selected.status === "assigned" ? <Button title={busy ? "Issuing fresh QR…" : "Show pickup QR"} disabled={busy} onPress={() => void issue()} /> : null}
+        {error ? <Text style={s.body}>{error}</Text> : null}
+      </Card>
+      {challenge?.tripId === selected.tripId ? <Card>
+        <View style={{ alignItems: "center" }}><QRCode value={challenge.qrPayload} size={220} /></View>
+        <Text style={s.muted}>Show this fresh QR to the assigned Runner. It expires at {new Date(challenge.expiresAt).toLocaleTimeString()}.</Text>
+      </Card> : null}
+    </Section> : null}
+  </Page>;
 }

@@ -1,4 +1,4 @@
-import type { PlatformDeliveryPayableView, RunRecipientSnapshot } from "@market-runs/proto";
+import type { RunRecipientSnapshot } from "@market-runs/proto";
 
 export function maskRecipientAccountNumber(accountNumber: string): string {
   return accountNumber.length <= 4 ? "*".repeat(accountNumber.length) : `${"*".repeat(accountNumber.length - 4)}${accountNumber.slice(-4)}`;
@@ -21,8 +21,4 @@ export function maskRunRecipient(recipient: RunRecipientSnapshot): RunRecipientS
       accountNumber: maskRecipientAccountNumber(recipient.payoutAccount.accountNumber),
     },
   };
-}
-
-export function maskPlatformDeliveryPayable(payable: PlatformDeliveryPayableView): PlatformDeliveryPayableView {
-  return { ...payable, recipient: maskRunRecipient(payable.recipient) };
 }

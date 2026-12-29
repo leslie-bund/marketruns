@@ -1,9 +1,8 @@
 import { useState } from "react";
-import type { Intent, Product, Run, Store } from "@market-runs/proto";
+import type { Intent, Product, Store } from "@market-runs/proto";
 import { useActiveMarket, useActiveStore } from "../../api";
-import { discoverIntentsForItems } from "../../api";
+import { discoverIntentsForItems, listSellerTrips } from "../../api";
 import { useLiveEvents, usePoll } from "../../api";
-import { useSellerRun } from "../run";
 
 /**
  * Open demand in the market, scoped to the store's shop items (GLOSSARY: an
@@ -68,32 +67,12 @@ export function useSellerProducts(storeName: string | undefined, intervalMs = 40
   return { products: data ?? [], loading: data === null, refresh };
 }
 
-/**
- * Tab-bar badges for the seller phases: fresh demand in the store's scope,
- * negotiation threads mid-flight, and handoffs at the store's exchange point
- * waiting on the QR. The trip badge follows useSellerRun — a seller device
- * never has a stored run id, so discovery over the live run read is what
- * finds the run carrying this store's products; the run refreshes instantly
- * over its WebSocket scope.
- */
-export function sellerTripBadge(run: Run | null, store: Store | null): number {
-  return run?.handoffs.filter(
-    (handoff) =>
-      handoff.type === "pickup" &&
-      (handoff.storeId !== undefined
-        ? handoff.storeId === store?.id
-        : handoff.exchangePoint === store?.exchangePoint) &&
-      handoff.status === "pending" &&
-      handoff.scannedAt == null,
-  ).length ?? 0;
-}
-
 export function useSellerBadges(store: Store | null): { demand: number; threads: number; trip: number } {
   const intents = useOpenIntents(store?.shopItemRecords.filter((item) => item.active).map((item) => item.dictionaryId) ?? null, store?.id);
   const mine = useSellerProducts(store?.name);
-  const run = useSellerRun(store);
+  const trips = usePoll(listSellerTrips, 15_000);
 
   const demand = intents.data?.filter((intent) => intent.status === "open").length ?? 0;
   const threads = mine.products.filter((product) => product.status === "negotiating").length;
-  return { demand, threads, trip: sellerTripBadge(run.run, store) };
+  return { demand, threads, trip: trips.data?.filter((trip) => trip.status === "assigned").length ?? 0 };
 }

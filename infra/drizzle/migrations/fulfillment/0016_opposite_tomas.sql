@@ -1,0 +1,1 @@
+ALTER TABLE "execution_plans" ADD CONSTRAINT "execution_plans_id_version_pk" PRIMARY KEY("id","version");

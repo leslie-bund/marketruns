@@ -125,7 +125,7 @@ describe("Runner contracts and dispatch", () => {
     }).leg).toBe("first-mile");
     expect(RunnerContractSchema.parse({
       id: "contract:2", runnerId: "runner:2", channel: "internal", active: true, leg: "second-mile",
-      rate: { amountKobo: 1_000, weightAmount: 1_500, weightUnitKg: 0.001, distanceKm: 20 }, weightCapacityKg: 30,
+      rate: { amountKobo: 1_000, weightAmount: 1_500, weightUnitKg: 0.001, distanceKm: 20 }, weightCapacityKg: 30, volumeCapacityCm3: 100_000,
     }).leg).toBe("second-mile");
     expect(RunnerContractSchema.safeParse({
       id: "contract:invalid", runnerId: "runner:2", channel: "internal", active: true, leg: "second-mile",

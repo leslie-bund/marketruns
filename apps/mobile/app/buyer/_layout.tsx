@@ -54,9 +54,9 @@ function BuyerTabs() {
         }}
       />
       <Tabs.Screen
-        name="run"
+        name="fulfillment"
         options={{
-          title: "Track your Run",
+          title: "Delivery Status",
           tabBarLabel: "Track",
           ...badge(badges.track),
           tabBarIcon: ({ color, size }) => <Ionicons name="navigate-outline" color={color} size={size} />,
@@ -68,7 +68,6 @@ function BuyerTabs() {
       <Tabs.Screen name="products" options={{ href: null, title: "Products" }} />
       <Tabs.Screen name="negotiation" options={{ href: null, title: "Negotiation" }} />
       <Tabs.Screen name="checkout" options={{ href: null, title: "Checkout" }} />
-      <Tabs.Screen name="fulfillment" options={{ href: null, title: "Delivery Status" }} />
     </Tabs>
   );
 }

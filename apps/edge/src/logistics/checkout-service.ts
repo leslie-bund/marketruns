@@ -1,13 +1,11 @@
 import {
   estimateSecondMile,
-  planCartLogisticsRoute,
   quoteCartFulfillment,
   type CartFulfillmentQuote,
   type FloorRateInputs,
   type LogisticsCartRoutePlan,
-  type LogisticsNetwork,
-  type LogisticsNetworkEdge,
   type LogisticsPlanningReason,
+  type LogisticsTransportLeg,
 } from "@market-runs/domain";
 import {
   PackagingSnapshotSchema,
@@ -31,7 +29,6 @@ import {
   type CheckoutPlanningContext,
   type CheckoutPoint,
   type CheckoutQuoteSnapshot,
-  type CheckoutRoute,
   type CheckoutRepository,
   type StoredCheckoutQuote,
 } from "./checkout-repository.js";
@@ -39,13 +36,20 @@ import {
 export const CHECKOUT_QUOTE_TTL_MS = 5 * 60_000;
 
 export type CheckoutDestinationInput =
-  | { mode: "collection"; collectionPointId: string; instructions?: string | undefined }
+  | {
+      mode: "collection";
+      collectionPointId: string;
+      instructions?: string | undefined;
+      location: { latitude: number; longitude: number };
+      sortationPointId?: string | undefined;
+    }
   | {
       mode: "home";
       address: string;
       plusCode?: string | undefined;
       instructions?: string | undefined;
       location: { latitude: number; longitude: number };
+      sortationPointId?: string | undefined;
     };
 
 export interface CheckoutQuoteRequest {
@@ -56,7 +60,9 @@ export interface CheckoutQuoteRequest {
 
 export interface DeliveryOptionsRequest {
   cartId: string;
-  home?: Omit<Extract<CheckoutDestinationInput, { mode: "home" }>, "mode"> | undefined;
+  location: { latitude: number; longitude: number };
+  deliveryGroupId?: string | undefined;
+  home?: Omit<Extract<CheckoutDestinationInput, { mode: "home" }>, "mode" | "sortationPointId"> | undefined;
 }
 
 interface BuyerDeliveryEstimateBase {
@@ -64,6 +70,8 @@ interface BuyerDeliveryEstimateBase {
   deliveryKobo: number;
   totalKobo: number;
   estimateExpiresAt: number;
+  etaRange: { earliestAt: number; latestAt: number };
+  sortationPoint?: { id: string; name: string };
 }
 
 export type BuyerDeliveryOption =
@@ -168,6 +176,7 @@ function unique<T>(values: T[]): T[] {
 
 function sameDestination(left: CheckoutDestination, right: CheckoutDestination): boolean {
   if (left.mode !== right.mode || left.address !== right.address || left.instructions !== right.instructions) return false;
+  if (left.sortationPointId !== undefined && left.sortationPointId !== right.sortationPointId) return false;
   if (left.mode === "collection" && right.mode === "collection") return left.collectionPointId === right.collectionPointId;
   if (left.mode === "home" && right.mode === "home") {
     return left.plusCode === right.plusCode && left.location.latitude === right.location.latitude && left.location.longitude === right.location.longitude;
@@ -289,57 +298,113 @@ export class FulfillmentCheckoutService {
     const live = await this.liveCart(buyerId, input.cartId, now);
     this.productSnapshots(live);
     const context = await this.options.repository.planningContext(live.market, now, live.id);
+    const group = input.deliveryGroupId ? await this.options.repository.deliveryGroup(input.deliveryGroupId) : null;
+    if (input.deliveryGroupId && (!group || group.buyerId !== buyerId)) {
+      throw new CheckoutError(404, "delivery-group-not-found", "Delivery Group not found");
+    }
+    const groupMarketIds = unique([...(group?.marketIds ?? []), live.market]);
     const preloaded = { now, live, context };
     const options: BuyerDeliveryOption[] = [];
     let unavailableCount = 0;
-    const collectionPoints = context.points.filter((point) =>
-      point.kind === "consolidation" && point.marketIds.includes(live.market) && operational(point, now)
+    const nearest = await this.nearestConsolidations(
+      context,
+      input.location,
+      now,
+      groupMarketIds,
+      group?.consolidationPointId,
     );
-    for (const point of collectionPoints) {
-      try {
-        const estimate = await this.createQuote(buyerId, {
-          cartId: live.id,
-          destination: { mode: "collection", collectionPointId: point.id },
-        }, false, preloaded);
-        options.push({
-          kind: "collection",
-          collectionPoint: {
-            id: point.id,
-            name: point.name,
-            location: {
-              latitude: approximateCoordinate(point.location.latitude),
-              longitude: approximateCoordinate(point.location.longitude),
-            },
-            collectionHours: point.collectionHours ?? {},
-            ...(point.collectionInstructions ? { instructions: point.collectionInstructions } : {}),
-          },
-          goodsKobo: estimate.goodsKobo,
-          deliveryKobo: estimate.deliveryKobo,
-          totalKobo: estimate.totalKobo,
-          estimateExpiresAt: estimate.expiresAt,
-        });
-      } catch {
-        unavailableCount += 1;
+    const destinations: CheckoutDestinationInput[] = [];
+    for (const collectionPoint of nearest) destinations.push({
+      mode: "collection",
+      collectionPointId: collectionPoint.id,
+      location: input.location,
+    });
+    if (input.home) destinations.push({ mode: "home", ...input.home });
+    const convergenceChoices: Array<string | undefined> = group
+      ? context.points.filter((point) => point.kind === "sortation" && operational(point, now) && groupMarketIds.some((marketId) => point.marketIds.includes(marketId))).map((point) => point.id)
+      : [undefined];
+    const market = context.markets.find((candidate) => candidate.id === live.market)!;
+    for (const sortationPointId of convergenceChoices) {
+      for (const destination of destinations) {
+        try {
+          const estimate = await this.createQuote(buyerId, {
+            cartId: live.id,
+            ...(group ? { deliveryGroupId: group.id } : {}),
+            destination: { ...destination, ...(sortationPointId ? { sortationPointId } : {}) },
+          }, false, preloaded);
+          const durationMs = estimate.snapshot.cartPath.totalEstimatedDurationMs +
+            (estimate.snapshot.standaloneLastMileRoute?.durationMs ?? 0);
+          const earliestAt = now + durationMs;
+          const convergence = sortationPointId ? context.points.find((point) => point.id === sortationPointId) : undefined;
+          const fields = {
+            goodsKobo: estimate.goodsKobo,
+            deliveryKobo: estimate.deliveryKobo,
+            totalKobo: estimate.totalKobo,
+            estimateExpiresAt: estimate.expiresAt,
+            etaRange: { earliestAt, latestAt: earliestAt + market.bufferMs },
+            ...(convergence ? { sortationPoint: { id: convergence.id, name: convergence.name } } : {}),
+          };
+          if (destination.mode === "home") {
+            options.push({ kind: "home", ...fields });
+          } else {
+            const point = context.points.find((candidate) => candidate.id === destination.collectionPointId)!;
+            options.push({
+              kind: "collection",
+              ...fields,
+              collectionPoint: {
+                id: point.id,
+                name: point.name,
+                location: { latitude: approximateCoordinate(point.location.latitude), longitude: approximateCoordinate(point.location.longitude) },
+                collectionHours: point.collectionHours ?? {},
+                ...(point.collectionInstructions ? { instructions: point.collectionInstructions } : {}),
+              },
+            });
+          }
+        } catch {
+          unavailableCount += 1;
+        }
       }
     }
-    if (input.home) {
-      try {
-        const estimate = await this.createQuote(buyerId, {
-          cartId: live.id,
-          destination: { mode: "home", ...input.home },
-        }, false, preloaded);
-        options.push({
-          kind: "home",
-          goodsKobo: estimate.goodsKobo,
-          deliveryKobo: estimate.deliveryKobo,
-          totalKobo: estimate.totalKobo,
-          estimateExpiresAt: estimate.expiresAt,
-        });
-      } catch {
-        unavailableCount += 1;
-      }
+    const cheapest = new Map<string, BuyerDeliveryOption>();
+    for (const option of options.sort((left, right) => left.totalKobo - right.totalKobo || left.etaRange.earliestAt - right.etaRange.earliestAt)) {
+      const key = `${option.kind}:${option.sortationPoint?.id ?? "automatic"}`;
+      if (!cheapest.has(key)) cheapest.set(key, option);
     }
-    return { cartId: live.id, quoteRequired: true, options, unavailableCount };
+    return { cartId: live.id, quoteRequired: true, options: [...cheapest.values()], unavailableCount };
+  }
+
+  private async nearestConsolidations(
+    context: CheckoutPlanningContext,
+    buyerLocation: { latitude: number; longitude: number },
+    now: number,
+    marketIds: string[],
+    fixedPointId?: string,
+  ): Promise<CheckoutPoint[]> {
+    if (fixedPointId) {
+      const point = context.points.find((candidate) => candidate.id === fixedPointId && candidate.kind === "consolidation");
+      return point && operational(point, now) ? [point] : [];
+    }
+    const candidates = context.points.filter((point) =>
+      point.kind === "consolidation" && operational(point, now) && marketIds.every((marketId) => point.marketIds.includes(marketId))
+    );
+    let routed: Array<{ point: CheckoutPoint; durationMs: number }>;
+    try {
+      routed = await Promise.all(candidates.map(async (point) => {
+        const route = await this.plan({
+          origin: { id: "buyer", location: buyerLocation },
+          stops: [{ id: point.id, location: point.location }],
+          now,
+        });
+        return { point, durationMs: route.durationMs };
+      }));
+    } catch (error) {
+      throw new CheckoutError(503, "route-unavailable", "No current trustworthy OSRM route is available; no instant quote was issued", {
+        cause: error instanceof Error ? error.message : String(error),
+      });
+    }
+    const sorted = routed.sort((left, right) => left.durationMs - right.durationMs || left.point.id.localeCompare(right.point.id));
+    const nearestDuration = sorted[0]?.durationMs;
+    return sorted.filter((entry) => entry.durationMs === nearestDuration).map((entry) => entry.point);
   }
 
   private async createQuote(
@@ -369,7 +434,14 @@ export class FulfillmentCheckoutService {
 
     const destination = this.destination(input.destination, context, now);
     if (group && !sameDestination(group.destination, destination)) {
-      throw new CheckoutError(409, "group-destination-mismatch", "A group join requires the same destination and delivery mode");
+      throw new CheckoutError(409, "group-destination-mismatch", "A group join requires the same destination, Sortation convergence, and delivery mode");
+    }
+    const groupMarketIds = unique([...(group?.marketIds ?? []), live.market]);
+    const convergence = destination.sortationPointId ? context.points.find((point) => point.id === destination.sortationPointId) : null;
+    if (!group && convergence) throw new CheckoutError(409, "sortation-convergence-unavailable", "Sortation convergence requires an existing multi-Market Delivery Group");
+    if (group && (!convergence || convergence.kind !== "sortation" || !operational(convergence, now) ||
+        !groupMarketIds.some((marketId) => convergence.marketIds.includes(marketId)))) {
+      throw new CheckoutError(409, "sortation-convergence-unavailable", "Choose an eligible Sortation Point serving a Market in this Delivery Group");
     }
     const deliveryGroupId = group?.id ?? `group:${live.id}`;
     const planId = group?.planId ?? `plan:${live.id}`;
@@ -383,9 +455,20 @@ export class FulfillmentCheckoutService {
       point.kind === "sortation" && point.marketIds.includes(live.market) && operational(point, now) &&
       (context.usedBagsByPoint[point.id] ?? 0) + bagCount <= point.bagCapacity
     );
-    const consolidations = context.points.filter((point) =>
-      point.kind === "consolidation" && operational(point, now) &&
-      (group ? point.id === group.consolidationPointId : point.marketIds.includes(live.market)) &&
+    const selectedCollectionPointId = input.destination.mode === "collection" ? input.destination.collectionPointId : null;
+    const nearestConsolidations = selectedCollectionPointId
+      ? context.points.filter((point) => point.id === selectedCollectionPointId &&
+        point.kind === "consolidation" && operational(point, now) &&
+        groupMarketIds.every((marketId) => point.marketIds.includes(marketId)) &&
+        (!group || point.id === group.consolidationPointId))
+      : await this.nearestConsolidations(
+        context,
+        input.destination.location,
+        now,
+        groupMarketIds,
+        group?.consolidationPointId,
+      );
+    const consolidations = nearestConsolidations.filter((point) =>
       (input.destination.mode === "collection" ? point.id === input.destination.collectionPointId : true) &&
       (context.usedBagsByPoint[point.id] ?? 0) + bagCount <= point.bagCapacity
     );
@@ -420,37 +503,31 @@ export class FulfillmentCheckoutService {
     const lastFloorRate = standaloneLastMileAllocated ? this.singleLastMileFloorRate(lastContracts) : null;
     const stores = new Map(context.stores.map((store) => [store.id, store]));
     const points = new Map(context.points.map((point) => [point.id, point]));
-    const routes = new Map(context.routes.map((route) => [`${route.id}:${route.version}`, route]));
-    const network = this.logisticsNetwork({
-      cart: live,
-      context,
-      sortations,
-      referenceWeightKg,
-      firstMileTransportKobo: runnerPickupStoreIds.length * firstFee,
-      secondContracts,
-      now,
-    });
     const candidates: StoredCheckoutQuote[] = [];
     const rejectionReasons: LogisticsPlanningReason[] = [];
     let lastCandidateError: unknown = null;
 
     for (const sortation of sortations) {
       for (const consolidation of consolidations) {
-        const routePlan = planCartLogisticsRoute({
-          ...network,
-          cart: {
+        let routePlan: LogisticsCartRoutePlan;
+        try {
+          routePlan = await this.derivedRoutePlan({
             cartId: live.id,
-            buyerId,
-            paymentStatus: "paid",
-            originMarketId: live.market,
-            sortationPointId: sortation.id,
+            market,
+            sortation,
+            consolidation,
+            convergence: convergence ?? null,
+            context,
             bagCount,
-            bagVolumeCm3: declaredBagVolumeCm3,
             referenceWeightKg,
-          },
-          finalConsolidationPointId: consolidation.id,
-          now,
-        });
+            firstMileTransportKobo: runnerPickupStoreIds.length * firstFee,
+            secondContracts,
+            now,
+          });
+        } catch (error) {
+          lastCandidateError = error;
+          continue;
+        }
         if (routePlan.status === "no-path") {
           rejectionReasons.push(...routePlan.reasons);
           continue;
@@ -463,7 +540,6 @@ export class FulfillmentCheckoutService {
             runnerPickupStoreIds,
             stores,
             points,
-            routes,
             consolidation,
             destination,
             includeStandaloneLastMile: standaloneLastMileAllocated,
@@ -690,6 +766,7 @@ export class FulfillmentCheckoutService {
       ...(input.plusCode ? { plusCode: input.plusCode } : {}),
       ...(input.instructions ? { instructions: input.instructions } : {}),
       location: input.location,
+      ...(input.sortationPointId ? { sortationPointId: input.sortationPointId } : {}),
     };
     const point = context.points.find((candidate) => candidate.id === input.collectionPointId && candidate.kind === "consolidation");
     if (!point || !operational(point, now)) throw new CheckoutError(409, "collection-point-unavailable", "Collection requires an operational verified Consolidation Point");
@@ -698,6 +775,7 @@ export class FulfillmentCheckoutService {
       collectionPointId: point.id,
       address: point.name,
       ...(input.instructions ? { instructions: input.instructions } : {}),
+      ...(input.sortationPointId ? { sortationPointId: input.sortationPointId } : {}),
     };
   }
 
@@ -731,100 +809,122 @@ export class FulfillmentCheckoutService {
     });
   }
 
-  private logisticsNetwork(input: {
-    cart: Cart;
+  private async derivedRoutePlan(input: {
+    cartId: string;
+    market: CheckoutPlanningContext["markets"][number];
+    sortation: CheckoutPoint;
+    consolidation: CheckoutPoint;
+    convergence: CheckoutPoint | null;
     context: CheckoutPlanningContext;
-    sortations: CheckoutPoint[];
+    bagCount: number;
     referenceWeightKg: number;
     firstMileTransportKobo: number;
     secondContracts: Array<Extract<RunnerContract, { leg: "second-mile" }>>;
     now: number;
-  }): LogisticsNetwork {
-    const market = input.context.markets.find((candidate) => candidate.id === input.cart.market)!;
-    const points: LogisticsNetwork["points"] = [{
-      id: input.cart.market,
-      kind: "market",
-      operational: true,
-      verified: true,
-      verificationDueAt: null,
-      capacityBags: Number.MAX_SAFE_INTEGER,
-      occupiedBags: 0,
-      cutoffAt: market.cutoffAt,
-      receivingHours: [],
-    }, ...input.context.points.map((point) => ({
-      id: point.id,
-      kind: point.kind,
-      operational: point.operationalState === "active",
-      verified: point.verification === "verified",
-      verificationDueAt: point.verificationDueAt,
-      capacityBags: point.bagCapacity,
-      occupiedBags: input.context.usedBagsByPoint[point.id] ?? 0,
-      cutoffAt: point.cutoffAt ?? market.cutoffAt,
-      receivingHours: point.receivingHours ?? [],
-    }))];
+  }): Promise<LogisticsCartRoutePlan> {
+    const path = [input.sortation];
+    if (input.convergence && input.convergence.id !== input.sortation.id) path.push(input.convergence);
+    if (input.consolidation.id !== path.at(-1)!.id) path.push(input.consolidation);
     const rateSnapshotId = `second-mile-rate:${input.secondContracts.map((contract) => contract.id).sort().join(",")}`;
-    const firstMileEdges: LogisticsNetworkEdge[] = input.sortations.map((sortation) => ({
-      id: `first-mile:${input.cart.market}:${sortation.id}`,
-      version: 1,
-      kind: "first-mile",
-      originPointId: input.cart.market,
-      destinationPointId: sortation.id,
-      osrmDistanceMeters: 0,
-      osrmDurationMs: 0,
-      transportEstimateKobo: input.firstMileTransportKobo,
-      rateSnapshot: {
-        id: `first-mile-rate:${input.cart.market}`,
-        version: 1,
-        handlingPerBagKobo: market.sortationPerBagKobo,
-      },
-      active: true,
-    }));
-    const currentRoutes = new Map<string, CheckoutRoute>();
-    for (const route of input.context.routes) {
-      const current = currentRoutes.get(route.id);
-      if (!current || route.active || !current.active && route.version > current.version) currentRoutes.set(route.id, route);
-    }
-    const secondMileEdges = [...currentRoutes.values()].map((route): LogisticsNetworkEdge => {
-      const destination = input.context.points.find((point) => point.id === route.destinationPointId);
-      let transportEstimateKobo = 0;
-      try {
-        transportEstimateKobo = estimateSecondMile({
-          bags: [{ category: {
-            id: "routing-weight",
-            name: "routing-weight",
-            version: 1,
-            lengthCm: 1,
-            widthCm: 1,
-            heightCm: 1,
-            maxWeightKg: input.referenceWeightKg,
-            referenceWeightKg: input.referenceWeightKg,
-            svgRef: "routing-weight",
-            active: true,
-          }, quantity: 1 }],
-          routeKm: route.distanceMeters / 1_000,
-          contracts: input.secondContracts,
-        }).amountKobo;
-      } catch {
-        transportEstimateKobo = 0;
+    const firstMileEdgeId = `first-mile:${input.market.id}:${input.sortation.id}`;
+    const transportLegs: LogisticsTransportLeg[] = [];
+    const reasons: LogisticsPlanningReason[] = [];
+    let durationMs = 0;
+    for (const point of path) {
+      const arrivalAt = input.now + durationMs;
+      if (!operational(point, input.now)) reasons.push({ code: "point-not-operational", pointId: point.id });
+      if ((input.context.usedBagsByPoint[point.id] ?? 0) + input.bagCount > point.bagCapacity) {
+        reasons.push({ code: "point-over-capacity", pointId: point.id });
       }
-      return {
-        id: route.id,
-        version: route.version,
-        kind: destination?.kind === "consolidation" ? "consolidation-route" : "sortation-transfer",
-        originPointId: route.originPointId,
-        destinationPointId: route.destinationPointId,
-        osrmDistanceMeters: route.distanceMeters,
-        osrmDurationMs: route.durationMs,
-        transportEstimateKobo,
-        rateSnapshot: {
-          id: rateSnapshotId,
+      const cutoffAt = point.cutoffAt ?? input.market.cutoffAt;
+      if (arrivalAt >= cutoffAt) reasons.push({ code: "point-cutoff-ineligible", pointId: point.id });
+      const hours = point.receivingHours ?? [];
+      if (hours.length > 0 && !hours.some((window) => window.opensAt <= arrivalAt && arrivalAt < window.closesAt)) {
+        reasons.push({ code: "point-outside-receiving-hours", pointId: point.id });
+      }
+    }
+    if (reasons.length > 0) return {
+      cartId: input.cartId,
+      status: "no-path",
+      pointIds: [],
+      edgeIds: [],
+      firstMileSortationPointId: null,
+      transportLegs: [],
+      totalEstimatedCostKobo: null,
+      totalEstimatedDurationMs: null,
+      reasons: [...reasons, { code: "no-path" }],
+    };
+
+    for (const [origin, destination] of path.slice(0, -1).map((point, index) => [point, path[index + 1]!] as const)) {
+      const edgeId = `derived:${origin.id}:${destination.id}`;
+      if (input.context.routeRestrictions.some((restriction) =>
+        restriction.originPointId === origin.id && restriction.destinationPointId === destination.id
+      )) {
+        return {
+          cartId: input.cartId,
+          status: "no-path",
+          pointIds: [],
+          edgeIds: [],
+          firstMileSortationPointId: null,
+          transportLegs: [],
+          totalEstimatedCostKobo: null,
+          totalEstimatedDurationMs: null,
+          reasons: [{ code: "route-restricted", edgeId }, { code: "no-path" }],
+        };
+      }
+      const proposed = await this.plan({
+        origin: { id: origin.id, location: origin.location },
+        stops: [{ id: destination.id, location: destination.location }],
+        now: input.now,
+      });
+      const transportEstimateKobo = estimateSecondMile({
+        bags: [{ category: {
+          id: "routing-weight",
+          name: "routing-weight",
           version: 1,
-          handlingPerBagKobo: destination?.kind === "sortation" ? market.sortationPerBagKobo : 0,
-        },
-        active: route.active && route.distanceMeters > 0 && transportEstimateKobo >= 0,
-      };
-    });
-    return { points, edges: [...firstMileEdges, ...secondMileEdges] };
+          lengthCm: 1,
+          widthCm: 1,
+          heightCm: 1,
+          maxWeightKg: input.referenceWeightKg,
+          referenceWeightKg: input.referenceWeightKg,
+          svgRef: "routing-weight",
+          active: true,
+        }, quantity: 1 }],
+        routeKm: proposed.distanceMeters / 1_000,
+        contracts: input.secondContracts,
+      }).amountKobo;
+      const handlingKobo = destination.kind === "sortation" ? input.bagCount * input.market.sortationPerBagKobo : 0;
+      transportLegs.push({
+        edgeId,
+        edgeVersion: 1,
+        kind: destination.kind === "consolidation" ? "consolidation-route" : "sortation-transfer",
+        originPointId: origin.id,
+        destinationPointId: destination.id,
+        osrmDistanceMeters: proposed.distanceMeters,
+        osrmDurationMs: proposed.durationMs,
+        transportEstimateKobo,
+        handlingKobo,
+        dwellPenaltyKobo: 0,
+        riskPenaltyKobo: 0,
+        costKobo: transportEstimateKobo + handlingKobo,
+        rateSnapshotId,
+        rateSnapshotVersion: 1,
+        fulfillment: "second-mile",
+      });
+      durationMs += proposed.durationMs;
+    }
+    const firstMileHandlingKobo = input.bagCount * input.market.sortationPerBagKobo;
+    return {
+      cartId: input.cartId,
+      status: "planned",
+      pointIds: [input.market.id, ...path.map((point) => point.id)],
+      edgeIds: [firstMileEdgeId, ...transportLegs.map((leg) => leg.edgeId)],
+      firstMileSortationPointId: input.sortation.id,
+      transportLegs,
+      totalEstimatedCostKobo: input.firstMileTransportKobo + firstMileHandlingKobo + transportLegs.reduce((sum, leg) => sum + leg.costKobo, 0),
+      totalEstimatedDurationMs: durationMs,
+      reasons: [],
+    };
   }
 
   private pathPricing(
@@ -852,7 +952,6 @@ export class FulfillmentCheckoutService {
     runnerPickupStoreIds: string[];
     stores: Map<string, CheckoutPlanningContext["stores"][number]>;
     points: Map<string, CheckoutPoint>;
-    routes: Map<string, CheckoutRoute>;
     consolidation: CheckoutPoint;
     destination: CheckoutDestination;
     includeStandaloneLastMile: boolean;
@@ -889,10 +988,9 @@ export class FulfillmentCheckoutService {
     }
     const secondMileLegs: CheckoutCartPathSnapshot["secondMileLegs"] = [];
     for (const leg of input.routePlan.transportLegs) {
-      const routeRow = input.routes.get(`${leg.edgeId}:${leg.edgeVersion}`);
       const origin = input.points.get(leg.originPointId);
       const destination = input.points.get(leg.destinationPointId);
-      if (!routeRow || !origin || !destination) throw new ProposedRouteUnavailableError("The selected Directed Route version is unavailable");
+      if (!origin || !destination) throw new ProposedRouteUnavailableError("A derived route endpoint is unavailable");
       const route = await this.plan({
         origin: { id: origin.id, location: origin.location },
         stops: [{ id: destination.id, location: destination.location }],
@@ -921,8 +1019,8 @@ export class FulfillmentCheckoutService {
         transportEstimateKobo,
         costKobo: transportEstimateKobo + leg.handlingKobo + leg.dwellPenaltyKobo + leg.riskPenaltyKobo,
         route: routeSnapshot({
-          id: routeRow.id,
-          version: routeRow.version,
+          id: leg.edgeId,
+          version: leg.edgeVersion,
           leg: "second-mile",
           route,
           origin: { id: origin.id, location: origin.location, kind: origin.kind, pointId: origin.id },
