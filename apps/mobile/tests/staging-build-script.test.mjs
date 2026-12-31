@@ -18,7 +18,7 @@ test("staging APK build keeps one environment through prebuild and Gradle and va
   assert.ok(source >= 0 && source < prebuild && prebuild < gradle);
   assert.ok(script.includes("export EAS_BUILD_PROFILE=staging"));
   assert.ok(localhostGuard > gradle && stagingGuard > gradle);
-  assert.ok(script.includes('BUNDLE_TEXT=$(unzip -p "$APK" assets/index.android.bundle | strings)'));
+  assert.ok(script.includes('python3 - "$APK" "$EXPO_PUBLIC_EDGE_URL"'));
 });
 
 test("launch and authentication use production branding and plain language", () => {

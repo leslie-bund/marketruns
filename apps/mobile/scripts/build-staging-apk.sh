@@ -25,16 +25,20 @@ cd android
 ./gradlew -Dorg.gradle.jvmargs="-Xmx4096m -XX:MaxMetaspaceSize=512m" :app:assembleRelease
 
 APK=app/build/outputs/apk/release/app-release.apk
-BUNDLE_TEXT=$(unzip -p "$APK" assets/index.android.bundle | strings)
+python3 - "$APK" "$EXPO_PUBLIC_EDGE_URL" <<'PY'
+import sys
+from zipfile import ZipFile
 
-if [[ "$BUNDLE_TEXT" == *"http://localhost:8787"* ]]; then
-  echo "Refusing APK: development localhost is embedded" >&2
-  exit 1
-fi
-if [[ "$BUNDLE_TEXT" != *"$EXPO_PUBLIC_EDGE_URL"* ]]; then
-  echo "Refusing APK: required staging Edge URL is missing" >&2
-  exit 1
-fi
+apk, required_url = sys.argv[1], sys.argv[2].encode()
+with ZipFile(apk) as archive:
+    bundle = archive.read("assets/index.android.bundle")
+if b"http://localhost:8787" in bundle:
+    raise SystemExit("Refusing APK: development localhost is embedded")
+if required_url not in bundle:
+    raise SystemExit("Refusing APK: required staging Edge URL is missing")
+print("Verified staging Edge URL and no localhost in APK bundle")
+PY
+
 VERSION=$(git -C "$REPO_DIR" rev-parse --short HEAD)
 mkdir -p "$REPO_DIR/dist"
 cp "$APK" "$REPO_DIR/dist/Market-Runs-staging.apk"
