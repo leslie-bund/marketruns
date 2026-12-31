@@ -27,9 +27,9 @@ export default function OnboardingRole() {
   return (
     <Page eyebrow="MARKET RUNS" title="Who are you?">
       <Card style={{ backgroundColor: colors.ink, borderColor: colors.ink }}>
-        <Text style={{ color: "#DAF26B", fontWeight: "800" }}>EVERYONE VERIFIES</Text>
+        <Text style={{ color: "#DAF26B", fontWeight: "800" }}>A SECURE MARKETPLACE</Text>
         <Text style={{ color: "#D3DDD5", fontSize: 13, lineHeight: 19 }}>
-          Buyers, sellers, and runners create an email credential, then complete BVN/NIN verification with a facial capture.
+          Create your account and verify your identity before buying, selling, or delivering.
         </Text>
       </Card>
       <Section title="Continue as">

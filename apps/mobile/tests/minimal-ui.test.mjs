@@ -65,9 +65,9 @@ test("concise UI preserves evidence, consent, and availability meaning", () => {
   const recovery = read("app/device-reset.tsx");
   assert.match(capture, /Camera only · video up to 15 seconds/);
   for (const source of [signIn, recovery]) {
-    assert.match(source, /biometric-capture-v2/);
-    assert.match(source, /transit-only/);
-    assert.match(source, /1:N search/);
+    assert.match(source, /fresh photo/);
+    assert.match(source, /deleted afterward/);
+    assert.doesNotMatch(source, /biometric-capture-v2|Participant bearer/);
   }
   assert.match(sellerHome, /New Intent availability/);
   assert.match(sellerHome, /"Enabled"/);

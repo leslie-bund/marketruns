@@ -81,11 +81,11 @@ export default function Launch() {
   };
 
   return (
-    <Page eyebrow={`Market Runs · ${market}`} title="Market Runs">
+    <Page eyebrow="ERRANDS, COORDINATED" title="Market Runs">
       {!loading && !sessionLoading ? <View testID="auth-loaded" style={{ width: 1, height: 1 }} /> : null}
       <Card style={{ backgroundColor: colors.ink, borderColor: colors.ink, padding: 22 }}>
         <View style={{ flexDirection: "row", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-          <Pill active>{market.toUpperCase()} · LAGOS</Pill>
+          <Pill active>NIGERIA</Pill>
           <Pill active={!health.error}>{health.data ? "● LIVE" : health.error ? "● OFFLINE" : "…"}</Pill>
           {participant ? <Pill active={kycEligible}>{verificationLabel}</Pill> : null}
         </View>
@@ -93,11 +93,11 @@ export default function Launch() {
         <Text style={{ color: "#D3DDD5", fontSize: 13, lineHeight: 20 }}>
           {participant
             ? `${participant.role} · ${participant.markets.join(", ")}`
-            : "BVN/NIN verification and facial capture are required before transacting."}
+            : "Buy what you need, sell what you have, or deliver with us."}
         </Text>
         {health.error ? (
           <Text style={{ color: "#F2B8A0", fontSize: 12 }}>
-            Edge unreachable at {EDGE_URL} — start it with `infra/dev-servers.sh` (or set EXPO_PUBLIC_EDGE_URL).
+            We could not reach the service. Check your connection and try again.
           </Text>
         ) : null}
       </Card>

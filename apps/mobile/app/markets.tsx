@@ -56,8 +56,8 @@ export default function Markets() {
   };
 
   return (
-    <Page eyebrow="ZONES · LAGOS" title="Markets">
-      <Section title={role ? `Choose a market for ${role}` : "Open zones"}>
+    <Page eyebrow="MARKETPLACE" title="Markets">
+      <Section title={role ? `Choose a market for ${role}` : "Available markets"}>
         {(markets.data ?? []).map((market) => {
           const joined = participant?.markets.includes(market.id) ?? false;
           const isActive = active === market.id;

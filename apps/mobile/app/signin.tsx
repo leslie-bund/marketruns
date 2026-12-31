@@ -31,7 +31,7 @@ import {
 } from "../src/api";
 import { Button, Card, Field, Label, OptionGroup, Page, Section, colors, s } from "../src/ui";
 
-const NATIVE_CALLBACK_HELP = "Complete authorization on this device. The app accepts only a matching marketruns://auth/callback response and exchanges its one-time code; browser completion alone never signs you in.";
+const NATIVE_CALLBACK_HELP = "Finish authorization on this device. You will return to Market Runs to complete sign-in securely.";
 
 type EmailMode = "sign-in" | "sign-up";
 
@@ -76,7 +76,7 @@ export default function SignIn() {
     if (onboarding) {
       continueOnboarding(link.participantId);
     } else {
-      setNotice("Credential accepted. Complete fresh face sign-in before marketplace access or trusted-device registration.");
+      setNotice("Your email is confirmed. Complete face verification to access the marketplace and register this device.");
     }
   };
 
@@ -192,7 +192,7 @@ export default function SignIn() {
     try {
       const request = await requestParticipantMagicLink(email.trim());
       setNativeRequest(request);
-      setNotice("Magic link sent. Open it on this device and return through the app callback within five minutes. No credential is accepted until the one-time code exchange succeeds.");
+      setNotice("Magic link sent. Open it on this device within five minutes to continue.");
     } catch (error) {
       setProblem(message(error));
     } finally {
@@ -211,7 +211,7 @@ export default function SignIn() {
       authorizationStarted = true;
       setNativeRequest(request);
       await Linking.openURL(url);
-      setNotice(`${provider === "google" ? "Google" : "Apple"} authorization opened. Complete it on this device; the app will exchange the matching one-time callback code before continuing.`);
+      setNotice(`${provider === "google" ? "Google" : "Apple"} authorization opened. Complete it on this device to return to Market Runs and finish signing in.`);
     } catch (error) {
       if (authorizationStarted) {
         try {
@@ -244,7 +244,7 @@ export default function SignIn() {
         ? await awaitFaceJob({ jobId: verified.jobId, participantId })
         : verified;
       const faceSession = completed.session;
-      if (!faceSession) throw new AuthError(502, "face-session-required", "Face verification did not return a Participant bearer. Try again.");
+      if (!faceSession) throw new AuthError(502, "face-session-required", "Face verification did not create a marketplace session. Try again.");
       let participantSession = faceSession;
       const participantCredential = await getParticipantCredential();
       if (participantCredential) {
@@ -260,7 +260,7 @@ export default function SignIn() {
         participantSession = exchanged.session;
       }
       const fresh = await getParticipant(participantId);
-      if (!fresh) throw new Error("Face verification succeeded, but your Participant profile could not be loaded. Check your connection and retry.");
+      if (!fresh) throw new Error("Face verification succeeded, but your account details could not be loaded. Check your connection and retry.");
       await setActiveParticipant(fresh);
       await replaceAuthSession(participantSession);
       if (participantCredential && !hasDeviceKey) {
@@ -328,7 +328,7 @@ export default function SignIn() {
         <Label>Password · at least 12 characters</Label>
         <Field testID="auth-password-input" value={password} onChangeText={setPassword} secureTextEntry autoCapitalize="none" autoCorrect={false} editable={!busy} />
         <Button title={busy ? "Contacting identity…" : mode === "sign-up" ? "Create account and continue" : "Continue with email"} disabled={busy} onPress={() => void submitEmail()} />
-        <Text style={s.muted}>The email credential alone grants only basic account access. Fresh face verification is still required for a Participant bearer and trusted-device registration.</Text>
+        <Text style={s.muted}>After email sign-in, a fresh face check is required for full marketplace access and trusted-device registration.</Text>
       </Section>
 
       <Section title="Magic link and social sign-in">
@@ -341,7 +341,7 @@ export default function SignIn() {
 
       {faceParticipantId ? (
         <Section title="Fresh face sign-in">
-          <Text style={s.muted}>biometric-capture-v2 · One fresh frame is used only for private liveness and 1:1 sign-in. The image is transit-only, never sent to Smile ID, and never used for 1:N search.</Text>
+          <Text style={s.muted}>Take one fresh photo for secure sign-in. It is used only for your identity check and deleted afterward.</Text>
           <Button title={consented ? "Consent recorded for this capture" : "I consent to biometric sign-in"} secondary onPress={() => setConsented(true)} />
           {!permission?.granted ? <Button title="Allow camera" onPress={requestPermission} /> : <>
             <View style={{ height: 240, overflow: "hidden", borderRadius: 18 }}><CameraView ref={camera} style={{ flex: 1 }} facing="front" /></View>

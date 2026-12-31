@@ -9,6 +9,11 @@
     "userInterfaceStyle": "light",
     "newArchEnabled": true,
     "icon": "./assets/icon.png",
+    "splash": {
+      "image": "./assets/icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#111713"
+    },
     "plugins": [
       "expo-router",
       "expo-font",

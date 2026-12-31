@@ -59,18 +59,15 @@ npx eas-cli build --profile staging --platform ios
 npx eas-cli build --profile production --platform all
 ```
 
-For the existing local internal-artifact workflow, do not start a remote EAS build. With the non-public build values available in `apps/mobile/.env`, run:
+For the existing local internal-artifact workflow, do not start a remote EAS build. The build script sources the staging environment once and keeps it active through both Expo prebuild and the Gradle JavaScript bundle. It refuses to copy an APK containing localhost or missing the required staging Edge URL.
 
 ```bash
-export EAS_BUILD_PROFILE=staging
-export EXPO_PUBLIC_EDGE_URL="https://market-runs-edge-staging.leslie-bund.workers.dev"
-npx expo prebuild --no-install
-export JAVA_HOME=$(/usr/libexec/java_home -v 21)
-export PATH="$JAVA_HOME/bin:$PATH"
-cd android
-./gradlew -Dorg.gradle.jvmargs="-Xmx4096m -XX:MaxMetaspaceSize=512m" :app:assembleRelease
-cp app/build/outputs/apk/release/app-release.apk ../../dist/Market-Runs-staging.apk
+bash scripts/build-staging-apk.sh
+# Optional: use a different ignored environment file
+bash scripts/build-staging-apk.sh /path/to/staging.env
 ```
+
+The optional environment file must define `EXPO_PUBLIC_EDGE_URL`, `EXPO_PUBLIC_FLW_PUBLIC_KEY`, and `GOOGLE_MAPS_API_KEY`. The default is `infra/.staging/.dev.vars`.
 
 The current generated Android project uses its debug key for this internal artifact; it is not an upload/production-signed build. Use a separately secured release keystore before changing that posture.
 

@@ -22,7 +22,7 @@ export default function DeviceReset() {
       if (participant && participant.id !== recoveredId) await setActiveParticipant(null);
       await recoverDevice({ ...capture, participantId: recoveredId, deviceLabel: `${Platform.OS} replacement device` });
       const recoveredParticipant = await getParticipant(recoveredId);
-      if (!recoveredParticipant) throw new Error("Recovery succeeded, but your participant profile could not be loaded. Check your connection and reopen the app.");
+      if (!recoveredParticipant) throw new Error("Recovery succeeded, but your account details could not be loaded. Check your connection and reopen the app.");
       await setActiveParticipant(recoveredParticipant);
       Alert.alert("Device recovered", "Your old device keys and sessions were revoked. This device is now signed in.");
       router.replace("/");
@@ -34,13 +34,13 @@ export default function DeviceReset() {
 
   return (
     <Page title="Recover device">
-      <Card><Pill active>FRESH FACE + 1:1 MATCH</Pill><Text style={s.body}>
-        Email cannot recover your account. Enter your participant id and take one fresh face photo. Success revokes old keys and sessions before registering this device.
+      <Card><Pill active>VERIFY YOUR IDENTITY</Pill><Text style={s.body}>
+        Email alone cannot recover your account. Enter your Participant ID and take one fresh face photo. Success revokes old device access before registering this device.
       </Text></Card>
-      <Section title="Participant"><Label>Participant id</Label>
+      <Section title="Account"><Label>Participant ID</Label>
         <Field value={participantId} onChangeText={setParticipantId} autoCapitalize="none" placeholder="participant-…" /></Section>
       <Section title="Consent and capture">
-        <Text style={s.muted}>biometric-capture-v2 · One fresh frame goes only to the private identity service for liveness and 1:1 comparison with your enrolled face. The image is transit-only, never sent to Smile ID, and never used for 1:N search.</Text>
+        <Text style={s.muted}>Take one fresh photo for secure account recovery. It is used only for your identity check and deleted afterward.</Text>
         <Button title={consented ? "✓ Consent recorded for this capture" : "I consent to this biometric recovery"} secondary onPress={() => setConsented(true)} />
         {!permission?.granted ? <Button title="Allow camera" onPress={requestPermission} /> : <>
           <View style={{ height: 220, overflow: "hidden", borderRadius: 18 }}><CameraView ref={camera} style={{ flex: 1 }} facing="front" /></View>

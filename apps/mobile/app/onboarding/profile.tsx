@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { router, useLocalSearchParams } from "expo-router";
 import { Pressable, Text, View } from "react-native";
 import { listMarkets, usePoll } from "../../src/api";
@@ -13,7 +13,11 @@ export default function OnboardingProfile() {
   const { role, participantId } = useLocalSearchParams<{ role: string; participantId?: string }>();
   const markets = usePoll(listMarkets, 30000);
   const [name, setName] = useState("");
-  const [market, setMarket] = useState("Balogun");
+  const [market, setMarket] = useState("");
+
+  useEffect(() => {
+    if (!market && markets.data?.[0]) setMarket(markets.data[0].id);
+  }, [markets.data, market]);
 
   const proceed = () => {
     const registeredMarket = markets.data?.find((entry) => entry.id === market);
