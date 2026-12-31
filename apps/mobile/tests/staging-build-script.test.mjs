@@ -40,3 +40,11 @@ test("native splash uses the Market Runs icon and brand background", () => {
     backgroundColor: "#111713",
   });
 });
+
+test("Expo splash plugin uses the Market Runs icon instead of the SDK default", () => {
+  const plugin = appJson.expo.plugins.find((entry) => Array.isArray(entry) && entry[0] === "expo-splash-screen");
+  assert.ok(plugin);
+  assert.equal(plugin[1].image, "./assets/icon.png");
+  assert.equal(plugin[1].backgroundColor, "#111713");
+  assert.equal(plugin[1].resizeMode, "contain");
+});

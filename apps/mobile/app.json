@@ -16,8 +16,22 @@
     },
     "plugins": [
       "expo-router",
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/icon.png",
+          "resizeMode": "contain",
+          "backgroundColor": "#111713",
+          "imageWidth": 240
+        }
+      ],
       "expo-font",
-      ["@smileid/usesmileid_mlkit_face", { "kspVersion": "2.3.6" }],
+      [
+        "@smileid/usesmileid_mlkit_face",
+        {
+          "kspVersion": "2.3.6"
+        }
+      ],
       "@smileid/usesmileid_vision_face",
       [
         "expo-camera",
@@ -49,7 +63,9 @@
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false,
         "NSCameraUsageDescription": "Market Runs uses the camera for Smile ID identity verification, Handoff QR challenges, and required photo evidence.",
-        "UIBackgroundModes": ["location"]
+        "UIBackgroundModes": [
+          "location"
+        ]
       }
     },
     "android": {
