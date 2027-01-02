@@ -231,10 +231,10 @@ export default function SignIn() {
 
   const submitFace = async (capture: { image: string }) => {
     if (!faceParticipantId || !consented) return;
+    const participantId = faceParticipantId;
     setBusy(true);
     setProblem(null);
     try {
-      const participantId = faceParticipantId;
       if (nativeRequest) {
         await cancelParticipantNativeAuth();
         setNativeRequest(null);
@@ -268,6 +268,10 @@ export default function SignIn() {
       }
       router.replace("/");
     } catch (error) {
+      if (error instanceof AuthError && error.code === "face-not-enrolled") {
+        continueOnboarding(participantId);
+        return;
+      }
       if (error instanceof AuthError && error.code === "face-mismatch") setProblem("Not a close enough match — try again in better light.");
       else if (error instanceof AuthError && error.code === "too-many-attempts") setProblem("Too many failed attempts. Wait 15 minutes before trying again.");
       else setProblem(message(error));

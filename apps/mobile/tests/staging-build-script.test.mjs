@@ -8,6 +8,7 @@ const launch = read("app/index.tsx");
 const signIn = read("app/signin.tsx");
 const profile = read("app/onboarding/profile.tsx");
 const appJson = JSON.parse(read("app.json"));
+const appConfig = read("app.config.js");
 
 test("staging APK build keeps one environment through prebuild and Gradle and validates the bundle", () => {
   const source = script.indexOf('source "$ENV_FILE"');
@@ -47,4 +48,9 @@ test("Expo splash plugin uses the Market Runs icon instead of the SDK default", 
   assert.equal(plugin[1].image, "./assets/icon.png");
   assert.equal(plugin[1].backgroundColor, "#111713");
   assert.equal(plugin[1].resizeMode, "contain");
+});
+
+test("Android cookie networking matches Smile ID OkHttp through prebuild", () => {
+  assert.ok(appConfig.includes("withAppBuildGradle"));
+  assert.ok(appConfig.includes("com.squareup.okhttp3:okhttp-urlconnection:5.4.0"));
 });

@@ -73,3 +73,8 @@ test("consumer policy is visible and requires an explicit, versioned acknowledge
   assert.match(roleGate, /!policyAccepted/);
   assert.match(launch, /consumer-policy/);
 });
+
+test("a missing face enrollment returns the resolved Participant to initial onboarding", () => {
+  const signin = read("app/signin.tsx");
+  assert.match(signin, /error instanceof AuthError && error\.code === "face-not-enrolled"[\s\S]{0,400}continueOnboarding\(participantId\)/);
+});

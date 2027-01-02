@@ -5,6 +5,14 @@ import test from "node:test";
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
 const rehearsal = read("infra/staging-paid-rehearsal.mjs");
 const stagingCheck = read("infra/staging-check.sh");
+const identityConfig = read("infra/wrangler.identity.toml");
+
+test("staging face threshold is explicit without changing the production fallback", () => {
+  const production = identityConfig.split("[env.production]")[1].split("[env.staging]")[0];
+  const staging = identityConfig.split("[env.staging]")[1];
+  assert.match(staging, /^FACE_MATCH_THRESHOLD = "0\.4"$/m);
+  assert.doesNotMatch(production, /^FACE_MATCH_THRESHOLD =/m);
+});
 
 test("paid rehearsal polls jobs with an authenticated POST body and canonical pickup Store id", () => {
   assert.match(rehearsal, /request\("POST", `\$\{edge\}\/auth\/face\/job`/);

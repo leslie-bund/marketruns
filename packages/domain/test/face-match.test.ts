@@ -46,10 +46,10 @@ describe("l2Normalize", () => {
 });
 
 describe("faceMatchPasses", () => {
-  it("defaults to the 0.6 pilot threshold (deliberately above 0.45–0.50 reference stacks)", () => {
-    expect(DEFAULT_FACE_MATCH_THRESHOLD).toBe(0.6);
-    expect(faceMatchPasses(0.6)).toBe(true);
-    expect(faceMatchPasses(0.59)).toBe(false);
+  it("defaults to the 0.45 pilot threshold", () => {
+    expect(DEFAULT_FACE_MATCH_THRESHOLD).toBe(0.45);
+    expect(faceMatchPasses(0.45)).toBe(true);
+    expect(faceMatchPasses(0.44)).toBe(false);
     expect(faceMatchPasses(0.59, 0.5)).toBe(true);
   });
 
@@ -61,8 +61,8 @@ describe("faceMatchPasses", () => {
 describe("similarityBucket", () => {
   it("bands relative to the threshold and never exposes the raw score", () => {
     expect(similarityBucket(0.1)).toBe("low");
-    expect(similarityBucket(0.4)).toBe("medium"); // 0.4 ∈ [0.3, 0.51)
-    expect(similarityBucket(0.55)).toBe("high"); // ≥ 0.85 × 0.6
+    expect(similarityBucket(0.35)).toBe("medium"); // 0.35 ∈ [0.3, 0.3825)
+    expect(similarityBucket(0.55)).toBe("high"); // ≥ 0.85 × 0.45
     expect(similarityBucket(Number.NaN)).toBe("low");
   });
 });

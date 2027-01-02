@@ -176,7 +176,7 @@ describe("Identity public API against Docker Postgres", () => {
     const passed = await read(passedId);
     expect(passed).toMatchObject({ status: "complete", operation: "sign-in", outcome: "face-passed", imagesAvailable: true });
     expect(passed.liveness).toMatchObject({ score: 0.99, threshold: 0.8, outcome: "pass" });
-    expect(passed.faceMatch).toMatchObject({ score: 1, threshold: 0.6, outcome: "pass" });
+    expect(passed.faceMatch).toMatchObject({ score: 1, threshold: 0.45, outcome: "pass" });
     expect(JSON.stringify(passed)).not.toContain("embedding"); expect(JSON.stringify(passed)).not.toContain(enrollmentKey);
     const imageResponse = await call(`/internal/biometric-diagnostics/${passedId}/artifacts/enrollment-source`);
     expect(imageResponse.status).toBe(200); expect(imageResponse.headers.get("content-type")).toBe("image/jpeg");

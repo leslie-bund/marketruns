@@ -9,8 +9,14 @@ function loadConfig(env) {
   const module = { exports: {} };
   const evaluate = new Function("require", "process", "module", "exports", source);
   evaluate((id) => {
-    assert.equal(id, "./app.json");
-    return appJson;
+    if (id === "./app.json") return appJson;
+    assert.equal(id, "@expo/config-plugins");
+    return {
+      withAppBuildGradle: (config, callback) => callback({
+        ...config,
+        modResults: { contents: "dependencies {\n" },
+      }),
+    };
   }, { env }, module, module.exports);
   return module.exports();
 }

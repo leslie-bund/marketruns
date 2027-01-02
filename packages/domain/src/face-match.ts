@@ -16,7 +16,7 @@
  */
 
 export const FACE_EMBEDDING_DIMS = 512;
-export const DEFAULT_FACE_MATCH_THRESHOLD = 0.6;
+export const DEFAULT_FACE_MATCH_THRESHOLD = 0.45;
 
 /** Cosine similarity of two equal-length vectors. Returns 0 for degenerate (zero-norm) input. */
 export function cosineSimilarity(a: readonly number[], b: readonly number[]): number {

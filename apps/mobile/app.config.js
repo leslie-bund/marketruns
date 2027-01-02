@@ -1,3 +1,4 @@
+const { withAppBuildGradle } = require("@expo/config-plugins");
 const appJson = require("./app.json");
 
 const buildProfile = process.env.EAS_BUILD_PROFILE || process.env.APP_ENV || "development";
@@ -9,6 +10,19 @@ function requireBuildValue(name) {
     throw new Error(`${name} is required for ${buildProfile} builds; supply it through the build environment.`);
   }
   return value;
+}
+
+function withMatchingOkHttp(config) {
+  return withAppBuildGradle(config, (nextConfig) => {
+    const dependency = 'implementation("com.squareup.okhttp3:okhttp-urlconnection:5.4.0")';
+    if (!nextConfig.modResults.contents.includes(dependency)) {
+      nextConfig.modResults.contents = nextConfig.modResults.contents.replace(
+        "dependencies {",
+        `dependencies {\n    ${dependency}`,
+      );
+    }
+    return nextConfig;
+  });
 }
 
 module.exports = () => {
@@ -54,7 +68,7 @@ module.exports = () => {
     ? requireBuildValue("GOOGLE_MAPS_API_KEY")
     : process.env.GOOGLE_MAPS_API_KEY?.trim();
 
-  return {
+  return withMatchingOkHttp({
     ...base,
     plugins: [...new Set([...(base.plugins ?? []), "expo-video"])],
     ios: {
@@ -76,5 +90,5 @@ module.exports = () => {
           }
         : {}),
     },
-  };
+  });
 };
